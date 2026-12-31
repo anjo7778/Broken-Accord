@@ -8,10 +8,14 @@ class LocalCases:
         plain.mkdir()
         fast.mkdir()
         script = "compare-spectators.py"
-        direct = dict(mode="control", searches=0, rosterEntries=0, distances=0, predicates=0,
+        direct = dict(mode="control", searches=0, boundPasses=0, boundSearches=0,
+                      warmupBindings=0, warmupSetupNanos=0, bindings=0,
+                      rosterEntries=0, distances=0, predicates=0,
                       blockedNearest=0, selected=0, resizes=0, localDistances=9300, localPredicates=3540,
                       localSearchNanos=12_000_000, localSetupNanos=0, serverAllocatedBytes=45678)
-        indexed = dict(mode="nearest", searches=600, rosterEntries=9400, distances=4750, predicates=715,
+        indexed = dict(mode="nearest", searches=600, boundPasses=215, boundSearches=600,
+                       warmupBindings=1, warmupSetupNanos=963210, bindings=0,
+                       rosterEntries=9400, distances=4750, predicates=715,
                        blockedNearest=126, selected=500, resizes=0, localDistances=0, localPredicates=0,
                        localSearchNanos=6_000_000, localSetupNanos=1_200_000)
         self.write_activity(plain, local=direct)
@@ -27,6 +31,8 @@ class LocalCases:
         self.invoke(script, "--activity-pair", plain, fast, failure="Activity pair requires")
         for folder, name, cases in (
                 (fast, "nearest", [(dict(searches=599), "coverage"), (dict(selected=499), "coverage"),
+                                   (dict(boundPasses=0), "coverage"), (dict(boundSearches=599), "coverage"),
+                                   (dict(warmupBindings=2), "coverage"), (dict(bindings=1), "coverage"),
                                    (dict(rosterEntries=4700), "coverage"), (dict(localDistances=1), "coverage"),
                                    (dict(predicates=4900), "coverage"), (dict(blockedNearest=601), "coverage"),
                                    (dict(resizes=False), "Invalid local"), (dict(localSetupNanos=0), "Invalid local")]),

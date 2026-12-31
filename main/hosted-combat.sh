@@ -2,8 +2,8 @@
 # One actor per fresh GitHub-hosted private demo. Run vanilla first.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
-export BA_RAGDOLL_COMBAT=${1:?expected vanilla or soldier}
-[[ "$BA_RAGDOLL_COMBAT" == vanilla || "$BA_RAGDOLL_COMBAT" == soldier ]]
+export BA_RAGDOLL_COMBAT=${1:?expected vanilla, soldier or roster}
+[[ "$BA_RAGDOLL_COMBAT" == vanilla || "$BA_RAGDOLL_COMBAT" == soldier || "$BA_RAGDOLL_COMBAT" == roster ]]
 export BA_CLIENT_HOME BA_ISOLATED_SCENE=true BA_RAGDOLL_CONTROL=false BA_LATE_OBSERVATION=false
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 BA_CLIENT_HOME=$(mktemp -d "${RUNNER_TEMP:?}/ba-client-isolated-XXXXXXXX")
@@ -49,6 +49,10 @@ fi
    $(grep -Fc 'BA_CLIENT COMBAT_INPUT phase=verify firing=false attack=false shoot=false bindings=1 ' "$log") == 1 &&
    $(grep -Fc 'BA_CLIENT COMBAT_CLEAN mode=verify phase=done confirmed=true natural=true discarded=false absent=true restored=true stopped=true owner=true fixed=true' "$log") == 1 ]]
 grep -Fq 'BA_CLIENT GUNPLAY PASS weapon=tacz item=tacz:m4a1 role=NATO ' "$log"
+if [[ "$BA_RAGDOLL_COMBAT" == roster ]]; then
+  [[ $(grep -Fc 'BA_CLIENT COMBAT_ROSTER subject=' "$log") == 1 &&
+     $(grep -Ec 'BA_CLIENT COMBAT_PAIR id=[0-9]+ shots=1 orders=[1-9][0-9]* deaths=1 pending=1 allyRemoved=true fallbacks=0' "$log") == 1 ]]
+fi
 review="$BA_CLIENT_HOME/review.log"
 java -Djava.awt.headless=true ragdoll-control/src/clientSmoke/java/org/brokenaccord/smoke/control/CombatReview.java \
   "$output" | tee "$review"

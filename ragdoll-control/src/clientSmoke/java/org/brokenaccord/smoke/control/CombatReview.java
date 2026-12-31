@@ -23,7 +23,7 @@ public final class CombatReview {
     static int targetMs(int i) { return TARGET[i]; }
     static int endMs(int i) { return TARGET[i] + (i < 5 ? 325 : 425); }
     private static final Pattern SUBJECT = Pattern.compile(
-            "subject=([0-9a-f-]{36}) id=(\\d+) role=(vanilla|soldier) tick=(\\d+) "
+            "subject=([0-9a-f-]{36}) id=(\\d+) role=(vanilla|soldier|roster) tick=(\\d+) "
             + "source=tacz:(?:bullet|bullet_ignore_armor) projectile=([0-9a-f-]{36}) gun=tacz:m4a1 "
             + "shots=[1-9]\\d* damageParts=[1-9]\\d* confirmed=true");
     private static final Pattern FRAME = Pattern.compile(
@@ -38,7 +38,7 @@ public final class CombatReview {
                 && "true".equals(System.getenv("BA_ISOLATED_SCENE"))
                 && "false".equals(System.getenv("BA_RAGDOLL_CONTROL"))
                 && "false".equals(System.getenv("BA_LATE_OBSERVATION"))
-                && ("vanilla".equals(role) || "soldier".equals(role)), "Expected combat opt-in");
+                && ("vanilla".equals(role) || "soldier".equals(role) || "roster".equals(role)), "Expected combat opt-in");
         return role;
     }
 
@@ -106,8 +106,16 @@ public final class CombatReview {
                 "Inconclusive single-subject identity");
         int distance = range(lines, id, death);
         require(distance > 0 && distance <= 1200, "Expected close combat");
+        if (role.equals("roster")) {
+            var roster = Pattern.compile("match=1 bots=1 side=EDC gun=tacz:ak47 outgoing=[1-9]\\d* "
+                    + "firstTick=(\\d+) orders=[1-9]\\d* processedTick=(\\d+) deaths=1 live=1 pending=1")
+                    .matcher(one(lines, "COMBAT_ROSTER subject=" + uuid + " id=" + id + " "));
+            require(roster.matches() && n(roster, 1) > 0 && n(roster, 1) <= death
+                    && n(roster, 2) >= death && n(roster, 2) <= death + 5
+                    && n(roster, 2) <= prevTick, "Unverified roster casualty");
+        }
         System.out.println("BA_COMBAT_TRACE role=" + role + " subject=" + uuid + " distanceCm=" + distance
-                + " render=" + trace(lines, id, death, role.equals("soldier")) + " physics=unconfirmed");
+                + " render=" + trace(lines, id, death, !role.equals("vanilla")) + " physics=unconfirmed");
         System.out.println("BA_COMBAT_SEQUENCE frames=9 review=pending");
     }
 

@@ -213,6 +213,29 @@ server ticks or authoritative effects. No renderer or third-party hook is instal
 
 ### Optional live fallback search
 
+The follow-up nearest trial uses this factory once per match. It avoids resolving
+a reflective call with boxed arguments on each new order pass.
+
+```java
+BiFunction<List<? extends LivingEntity>, int[], BiFunction<LivingEntity, Integer, LivingEntity>>
+    bindLocalSearch(ServerLevel level, double range, BiPredicate<LivingEntity, LivingEntity> enemy)
+```
+
+Resolve by the erased parameters ServerLevel, double and BiPredicate. Bind on the
+first request using the same Battle's fixed RANGE and this::enemy. Retain the
+factory only in the owning Targeting instance. Clear it on failure or close.
+A null binding requests the direct loop. Call `factory.apply(actors, teams)`
+for each order pass with the live roster. Do not reuse the returned lookup on
+a later pass. An older provider may expose only the per-pass entry point below.
+Keep v1 working when either optional method is missing. Only the bound path
+qualifies for the follow-up measurement. `boundPasses` counts successful new
+passes and `boundSearches` must match all fallback lookups in the measured
+window. Include binding in setup timing when it occurs. The nearest trial
+requires exactly one binding before the measured window, zero additional bindings
+during it and positive measured pass preparation. Report warmup setup separately.
+
+The original per-pass API remains available.
+
 ```java
 BiFunction<LivingEntity, Integer, LivingEntity> localSearch(
     ServerLevel level, List<? extends LivingEntity> actors, int[] teams, double range,
@@ -226,8 +249,8 @@ Use `-Dbrokenaccord.localSearch=false` in control and `-Dbrokenaccord.localSearc
 in nearest. Keep normal timing and search switches off. Missing optional methods or
 a disabled provider leave the existing v1 path and ordinary local loop available.
 
-Resolve the factory once by reflection using ServerLevel, List, int[], double and
-BiPredicate. Call once per Battle.orders pass on the server thread after v1 update
+The older per-pass API uses ServerLevel, List, int[], double and BiPredicate.
+Prepare once per Battle.orders pass on the server thread after v1 update
 with the same live roster, side ordinals, RANGE and this::enemy. Support a stable
 random-access roster of 1–2048 actors and sides 0 and 1. No membership, ordering
 or side reassignment during a pass. The engine owns only reusable primitive

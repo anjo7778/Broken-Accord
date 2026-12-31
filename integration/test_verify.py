@@ -30,7 +30,7 @@ PASS frozen timing boundary and first roster fault
 PASS casualty-only slot and world recovery
 BA_LOCAL_ORACLE maxRoster=2048 mismatches=0 fullDistances=24491072 fullPredicates=380361 local={distances=12245536, rosterEntries=24491072, searches=17836, blockedNearest=6077, resizes=8, selected=17835, predicates=75683}
 BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2
-[Server thread/INFO] BA_LOCAL_SIGHT open=true blocked=true restored=true {selected=2, searches=3, distances=3, predicates=3, rosterEntries=6, resizes=1, blockedNearest=1}
+[Server thread/INFO] BA_LOCAL_SIGHT open=true blocked=true restored=true {selected=2, searches=3, distances=3, predicates=3, rosterEntries=6, resizes=1, bindings=1, boundPasses=1, boundSearches=3, blockedNearest=1}
 BA_VISIBILITY PASS positiveLive=true negativeCached=true directed=true moved=true invalidated=true expired=true
 BA_VALIDATION passed {workers=2, candidates=1, grid=0, adaptive=0, completed=4, applied=2, invalidated=6, invalidSeeker=1, invalidTarget=1, outsideRange=2, predicateVeto=2, alternateApplied=0, pending=0, expired=0, failed=0}
 BA_SYNC rounds=20
@@ -213,7 +213,7 @@ class EvidenceTests(unittest.TestCase):
             package = Path("org/brokenaccord/smoke")
             isolated = build / "clientSmoke/classes" / package
             isolated.mkdir(parents=True)
-            expected = ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedAdvance",
+            expected = ("HostedClientSmoke", "HostedMidRoundQuit", "smoke/HostedDeployment", "HostedAdvance",
                         "HostedLaneMotion", "HostedBootTrace", "FrameReview",
                         "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
@@ -225,11 +225,13 @@ class EvidenceTests(unittest.TestCase):
                         "control/HostedRagdollStatus", "control/HostedRagdollStatus$Sink",
                         "control/HostedCombatObservation", "control/CombatReview",
                         "HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
-                        "HostedPlayerCrossing")
+                        "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedSquadDeployment")
             for name in expected:
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene",
                                                      "HostedControlScene", "HostedCombatScene",
-                                                     "HostedPlayerCrossing") else isolated
+                                                     "HostedPlayerCrossing", "HostedDeployment",
+                                                     "HostedCapacity", "HostedSquadDeployment",
+                                                     "smoke/HostedDeployment") else isolated
                 path = folder / f"{name}.class"
                 path.parent.mkdir(exist_ok=True)
                 # Nested class names contain a literal dollar sign in the Java binary name.
@@ -249,6 +251,7 @@ class EvidenceTests(unittest.TestCase):
                 leaked.rmdir()
                 for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
                               "HostedCombatScene", "HostedPlayerCrossing", "HostedBotReload",
+                              "HostedDeployment", "HostedCapacity", "HostedSquadDeployment",
                               "HostedSquadTrial", "HostedLaneTrial"):
                     nested = leaked.parent / f"{scene}$Placement.class"
                     nested.touch()
@@ -370,7 +373,8 @@ class EvidenceTests(unittest.TestCase):
                          ("distances=12245536", "distances=0"), ("blockedNearest=6077", "blockedNearest=0"),
                          ("blocked=true", "blocked=false"), ("restored=true", "restored=false"),
                          ("selected=2,", "selected=1,"), ("searches=3,", "searches=2,"),
-                         ("blockedNearest=1}", "blockedNearest=0}")):
+                         ("bindings=1", "bindings=2"), ("boundPasses=1", "boundPasses=0"),
+                         ("boundSearches=3", "boundSearches=2"), ("blockedNearest=1}", "blockedNearest=0}")):
             with self.subTest(field=old), self.assertRaises(ValueError):
                 verify.targeting(LIVE.replace(old, new), ACTIVE)
 
@@ -455,7 +459,13 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 569)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 572)
+            layout = directory / "TEST-DeploymentLayoutTest.xml"
+            original = layout.read_text()
+            layout.write_text(original.replace("DeploymentLayoutTest", "UnrelatedTest"))
+            with self.assertRaisesRegex(ValueError, "DeploymentLayoutTest"):
+                verify.junit(directory)
+            layout.write_text(original)
             fire = directory / "TEST-firelane.FireLaneGuardTest.xml"
             original = fire.read_text()
             # Six methods can share the same two labels. Preserve the class
@@ -490,7 +500,7 @@ class EvidenceTests(unittest.TestCase):
             fire.write_text(original)
             for cls in ("pathrecovery.PathRecoveryTest", "editorpreview.EditorPreviewServiceTest",
                         "editorgateway.EditorSessionGatewayTest", "griddeployment.GridDeploymentTest",
-                        "wavesampling.WaveSamplerTest",
+                        "battlefield.SpawnPreviewTest", "wavesampling.WaveSamplerTest",
                         "cover.CoverSelectorTest", "spawnreview.SpawnReviewTest",
                         "coversampling.CoverSamplerTest", "firelane.FireLaneGuardTest",
                         "squadcontroller.SquadControllerTest",

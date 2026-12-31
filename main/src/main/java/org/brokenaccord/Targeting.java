@@ -11,7 +11,8 @@ import net.neoforged.fml.ModList;
 final class Targeting {
     private final UUID id = UUID.randomUUID();
     private final ServerLevel level;
-    private Method submit, drain, cancel, localFactory;
+    private Method submit, drain, cancel, localFactory, localBinder;
+    private BiFunction<List<? extends LivingEntity>, int[], BiFunction<LivingEntity, Integer, LivingEntity>> bound;
     private boolean enabled;
     int accepted, applied, failures;
 
@@ -27,8 +28,13 @@ final class Targeting {
         } catch (ReflectiveOperationException | LinkageError error) { disable(error); }
         if (!enabled || !Boolean.getBoolean("brokenaccord.localSearch")) return;
         try {
-            localFactory = Class.forName("dev.brokenaccord.performance.TargetingApi").getMethod(
-                    "localSearch", ServerLevel.class, List.class, int[].class, double.class, BiPredicate.class);
+            var api = Class.forName("dev.brokenaccord.performance.TargetingApi");
+            try {
+                localBinder = api.getMethod("bindLocalSearch", ServerLevel.class, double.class, BiPredicate.class);
+            } catch (NoSuchMethodException older) {
+                localFactory = api.getMethod("localSearch", ServerLevel.class, List.class, int[].class,
+                        double.class, BiPredicate.class);
+            }
         } catch (NoSuchMethodException absent) {
             // Older v1 jars can still service the ordinary targeting queue.
         } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
@@ -36,13 +42,22 @@ final class Targeting {
         }
     }
 
-    boolean hasLocalFactory() { return enabled && localFactory != null; }
+    boolean hasLocalFactory() { return enabled && (bound != null || localBinder != null || localFactory != null); }
 
     /** Borrow a synchronous lookup for this pass only. Null requests the direct loop. */
     @SuppressWarnings("unchecked")
     BiFunction<LivingEntity, Integer, LivingEntity> localSearch(List<LivingEntity> actors, int[] teams,
             double range, BiPredicate<LivingEntity, LivingEntity> enemy) {
         try {
+            // This Targeting belongs to a single battle with fixed range and enemy policy.
+            // Bind inside the first timed setup. Only this pass may borrow actors and teams.
+            if (localBinder != null) {
+                bound = (BiFunction<List<? extends LivingEntity>, int[], BiFunction<LivingEntity, Integer, LivingEntity>>)
+                        localBinder.invoke(null, level, range, enemy);
+                localBinder = null;
+            }
+            if (bound != null) return bound.apply(actors, teams);
+            if (localFactory == null) return null;
             return (BiFunction<LivingEntity, Integer, LivingEntity>)
                     localFactory.invoke(null, level, actors, teams, range, enemy);
         } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
@@ -51,8 +66,14 @@ final class Targeting {
         }
     }
 
-    void disableLocal(Throwable error) {
+    private void clearLocal() {
+        bound = null;
+        localBinder = null;
         localFactory = null;
+    }
+
+    void disableLocal(Throwable error) {
+        clearLocal();
         failures++;
         BrokenAccord.LOG.warn("Using direct roster scan for remaining fallback searches", error);
     }
@@ -67,12 +88,14 @@ final class Targeting {
     }
 
     void close() {
+        clearLocal();
         if (cancel == null) return;
         try { cancel.invoke(null, level, id); }
         catch (ReflectiveOperationException | LinkageError | RuntimeException error) { disable(error); }
     }
 
     private void disable(Throwable error) {
+        clearLocal();
         failures++;
         enabled = false;
         BrokenAccord.LOG.warn("Using local targeting", error);

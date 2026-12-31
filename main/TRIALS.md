@@ -2,6 +2,12 @@
 
 The opt-ins use the existing GitHub Actions candidate workflow. Integration runs them in separate fresh Linux jobs. They do not enable features in ordinary worlds. Keep normal gameplay checks and both single-player client checks on the same commit.
 
+## Capacity
+
+Run `bash main/hosted-capacity.sh standalone` and `bash main/hosted-capacity.sh mods` in separate GitHub-hosted Linux graphical jobs. Keep the ordinary 8v8 checks. Each capacity trial uses an empty private Quick demo, no performance provider, no squad controller, no lane checks and the standard Survival NATO selection. It attempts 257 via the setup widget and the real client bridge, then chooses 256, 1000 NATO tickets and the default 120 seconds per sector. The larger ticket pool is specific to the trial. The server also parses start commands for zero, 8, 32, 33, 256 and 257 under the actual owner's permissions.
+
+Review the originals and steps.log in `evidence/capacity-standalone/` and `evidence/capacity-mods/`. Require the rejected 257, accepted setup and deployed HUD. The fifth game tick must have 256 live soldiers on each side, 513 distinct feet positions including the player, and 512 normal orders. The observer tracks initial soldiers moving more than half a block horizontally on each side. It records per-side failed attempts, current retry backlog, first deployments, simultaneous peaks, local targeting and combat. Require actual shots, hits, deaths, a replacement and a NATO ticket debit before stopping after at least 240 ticks. The client uses the normal Respawn button if needed. The owner issues stop, checks the round summary and remaining living roster, then resets and checks for an idle default setup. This short functional check provides no frame-rate or sustained-load guarantee.
+
 ## Friendly fire
 
 The [lane launcher](hosted-lane.sh) runs `standalone` with bows and `mods` with the pinned TaCZ and Gore Ragdoll files. The two [lane GameTests](src/laneTrial/java/org/brokenaccord/HostedLaneTrial.java) use separate battles and batches, one for each shooting side. The ordinary four controls still run with the guard off. Only the two opt-in battles create `Battle.Lanes`. The production path from Battle.orders through Soldier.order to Weapons.fire reads the same-side roster immediately before each rifle or bow attempt. A refusal or predicted obstruction delays firing until the next order. Each check uses a fresh sample, including a bow attempt after a rifle error. The existing friendly damage cancellation stays in force.
@@ -31,6 +37,18 @@ The control and squad games share their arena, bot count, equipment, sectors and
 Compare `BA_SQUAD CONTROL`, `BA_SQUAD OBSERVED`, `BA_SQUAD CLEAN` and `BA_SQUAD PASS` in the job's steps.log. Require both sides to receive and follow orders, reach the point, score positive NATO capture progress, exchange fire, suffer casualties, end naturally and release all soldiers, arrows and controller history. The per-side movement counts record at least 0.25 block of horizontal improvement toward the objective on the observation after an accepted move. They count observations, so one soldier can contribute repeatedly. Peak points are the highest sampled progress within a sector. The near-target scan remains the normal fallback when the performance mod is absent. Controller fallbacks are separate and must be zero.
 
 Probes count block reads including rechecks. Paths count terrain walk queries. A positive count alone does not prove successful cover use. Timings include controller work and application. They exclude the prior targeting pass and other server work. Avoid inferring a frame rate or a recommended battle size. A server run can verify live commands to AI soldiers. Player experience with a new controller still needs an integrated client run.
+
+### Integrated NATO squad deployment
+
+Run `bash main/hosted-squad-deploy.sh` as a separate GitHub-hosted graphical job from the repository root. The launcher provisions TaCZ and Gore and creates an empty client home. Only this smoke mode asks the game JVM for `brokenaccord.squadOrders=true`. A fresh controller is created in the real single-player start path. This opt-in refuses more than 16 bots per side before creating a match. The ordinary capacity trial leaves it off. The observer reads orders and scoring and cannot issue orders.
+
+Review setup.png, hud.png and result.png alongside `evidence/squad-deploy/steps.log` to verify the Quick demo, 8v8 and the NATO Survival player, two issued inventory slots, 30 tickets and 35-second sectors. The client confirms deployment through the ordinary menu and uses the respawn button when defeated. Require positive movement by bots on both sides, live rifle combat, NATO progress, no controller or weapon fallbacks, a natural result matching the server and no remaining controller history. The separate symmetric GameTest is the control for AI-only behavior.
+
+## Ordered rifle casualty
+
+Run `bash main/hosted-combat.sh roster` with the matching roster observer on GitHub Actions. Preserve `evidence/client-combat-roster/` including all nine originals and steps.log. Use a fresh Survival demo. The player joins NATO and receives the normal M4A1 kit. One real soldier on each side receives an ordinary order before staging. The ally stays outside the lane with navigation and fire held. The EDC soldier keeps the original helmet, rifle, health, AI and orders. Place it at the intended objective destination eight blocks from the viewer. Register the subject before releasing its cooldown for one genuine AK-47 shot. Hold further shots and temporarily raise the viewer's knockback resistance so the camera remains stationary. No health edits or scripted damage.
+
+Require the same UUID and ID for outgoing fire, player-owned M4A1 kill, natural removal and exactly one processed roster death. The surviving ally must be removed at stop, with one EDC replacement still pending before stop and zero fallbacks. Review all nine full views and details for limb movement, settling, duplicate models or geometry clipping. The shot limit and placement isolate death rendering. This trial cannot establish unrestricted firefight behavior.
 
 ## Matched pillager comparison
 

@@ -27,7 +27,7 @@ public final class BattleSetupScreen extends BattleScreen {
         int x = left + 8;
         int column = (right - left - 24) / 2;
         bots = addRenderableWidget(new BattleStepper(x, contentTop, column,
-                BattleTheme.text("setup.bots", "Bots per side"), 1, 32, 1, 4,
+                BattleTheme.text("setup.bots", "Bots per side"), 1, org.brokenaccord.BattleMenu.MAX_BOTS_PER_SIDE, 1, 4,
                 value -> edit(new Settings(value, draft.settings.tickets(), draft.settings.secondsPerSector()))));
         tickets = addRenderableWidget(new BattleStepper(x, contentTop + 23, column,
                 BattleTheme.text("setup.tickets", "NATO tickets"), 1, 1000, 1, 10,

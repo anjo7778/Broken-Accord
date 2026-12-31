@@ -38,6 +38,8 @@ jobs:
         run: |
           bash -n main/hosted-client.sh
           bash -n main/hosted-crossing.sh
+          bash -n main/hosted-capacity.sh
+          bash -n main/hosted-squad-deploy.sh
           bash -n main/hosted-combat.sh
           bash -n main/hosted-isolated.sh
           bash -n main/hosted-lane.sh
@@ -294,6 +296,103 @@ jobs:
           path: |
             evidence/client-combat-soldier/steps.log
             evidence/client-combat-soldier/combat-*.png
+          retention-days: 14
+          if-no-files-found: error
+  combat-roster:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[combat-roster]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          bash -n main/hosted-combat.sh
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Observe an ordered EDC rifleman in close combat with the player
+        run: bash main/hosted-combat.sh roster
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-combat-roster-${{ github.run_attempt }}
+          path: |
+            evidence/client-combat-roster/steps.log
+            evidence/client-combat-roster/combat-*.png
+          retention-days: 14
+          if-no-files-found: error
+  capacity:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[capacity]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [standalone, mods]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          bash -n main/hosted-capacity.sh
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Check the setup limit, deploy 256 per side and verify cleanup
+        run: bash main/hosted-capacity.sh "${{ matrix.variant }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capacity-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: |
+            evidence/capacity-${{ matrix.variant }}/steps.log
+            evidence/capacity-${{ matrix.variant }}/*.png
+          retention-days: 14
+          if-no-files-found: error
+  squad-deploy:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[squad-deploy]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          bash -n main/hosted-squad-deploy.sh
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Deploy the NATO owner with 8v8 squad orders and follow a natural result
+        run: bash main/hosted-squad-deploy.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: squad-deploy-${{ github.run_attempt }}
+          path: |
+            evidence/squad-deploy/steps.log
+            evidence/squad-deploy/*.png
           retention-days: 14
           if-no-files-found: error
   lane-player:

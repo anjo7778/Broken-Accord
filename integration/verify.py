@@ -24,13 +24,13 @@ BLOCKOUT = "assets/brokenaccord/equipment/blockout.properties"
 JUNIT_MINIMUMS = {
     "ShotPolicyTest": 3, "BattleMenuTest": 4, "RiflemanTest": 4,
     "battlefield.BattlefieldPlanTest": 7, "battlefield.PresetTest": 4,
-    "battlefield.SpawnPreviewTest": 4, "infantry.InfantryTacticsTest": 14,
+    "DeploymentLayoutTest": 1, "battlefield.SpawnPreviewTest": 5, "infantry.InfantryTacticsTest": 14,
     "infantry.SquadOrdersTest": 6, "squadcontroller.SquadControllerTest": 23,
     "squadruntime.SquadSessionTest": 10, "squadruntime.WalkingTerrainTest": 7,
     "client.editor.BattlefieldDraftTest": 10,
     "client.BattleMapTest": 9, "editorpreview.EditorPreviewServiceTest": 20,
     "editorgateway.EditorSessionGatewayTest": 25, "griddeployment.GridDeploymentTest": 20,
-    "wavesampling.WaveSamplerTest": 22,
+    "wavesampling.WaveSamplerTest": 23,
     "village.VillageBlueprintTest": 13,
     "villageadapter.VillageAdapterTest": 13, "terrainsampling.SamplingPolicyTest": 15,
     "placement.VillagePlacementTest": 15, "presetcatalog.PresetCatalogTest": 8,
@@ -109,7 +109,7 @@ def inspect_jar(project):
                 "editorpreview/EditorPreviewService", "editorpreview/EditorPreviewService$Preview",
                 "editorpreview/EditorPreviewService$Confirmed",
                 "editorgateway/EditorSessionGateway", "editorgateway/EditorSessionGateway$Session",
-                "griddeployment/GridDeployment", "griddeployment/GridDeployment$Batch",
+                "DeploymentLayout", "griddeployment/GridDeployment", "griddeployment/GridDeployment$Batch",
                 "wavesampling/WaveSampler", "wavesampling/ServerWaveSampler",
                 "village/VillageBlueprint", "village/VillageBlueprint$Material",
                 "villageadapter/VillageAdapter", "villageadapter/ServerArena",
@@ -156,6 +156,9 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedControlScene",
                                          "org/brokenaccord/HostedCombatScene",
                                          "org/brokenaccord/HostedPlayerCrossing",
+                                         "org/brokenaccord/HostedDeployment",
+                                         "org/brokenaccord/HostedCapacity",
+                                         "org/brokenaccord/HostedSquadDeployment",
                                          "org/brokenaccord/HostedSquadTrial",
                                          "org/brokenaccord/HostedLaneTrial",
                                          "org/brokenaccord/HostedBotReload",
@@ -406,7 +409,8 @@ def targeting(log, marker):
             "Inconsistent local search oracle work")
     # The same two actors are queried before, during and after a wall edit.
     expect(sight, open="true", blocked="true", restored="true", searches=3,
-           selected=2, blockedNearest=1, distances=3, predicates=3, rosterEntries=6)
+           selected=2, blockedNearest=1, distances=3, predicates=3, rosterEntries=6,
+           bindings=1, boundPasses=1, boundSearches=3)
     return targeting_trial(log, marker, ranked=False) | {"localOracle": oracle, "localSight": sight}
 
 
@@ -464,7 +468,7 @@ def heavy(log):
 
 def smoke_outputs(build):
     scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
-              "HostedPlayerCrossing")
+              "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedSquadDeployment")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
         ordinary = build / "classes/java" / source_set / package
@@ -473,7 +477,8 @@ def smoke_outputs(build):
                                                   for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
-    for name in ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedAdvance",
+    # The mid-round quit helper and the deployment observer share a simple name.
+    for name in ("HostedClientSmoke", "HostedMidRoundQuit", "smoke/HostedDeployment", "HostedAdvance",
                  "HostedLaneMotion", "HostedBootTrace", "FrameReview",
                  "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
@@ -484,7 +489,7 @@ def smoke_outputs(build):
                  "control/HostedRagdollControl", "control/ControlReview", "control/HostedRagdollStatus",
                  "control/HostedRagdollStatus$Sink", "control/HostedCombatObservation",
                  "control/CombatReview", *scenes):
-        folder = package.parent if name in scenes else package
+        folder = package.parent if name in scenes or name.startswith("smoke/") else package
         path = build / "clientSmoke/classes" / folder / f"{name}.class"
         require(path.is_file() and path.stat().st_size > 0,
                 f"Missing compileClientSmoke output for {name}")

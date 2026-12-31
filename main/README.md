@@ -10,6 +10,12 @@
 
 For AI vs AI, choose **Watch with HUD** in Survival. You remain vulnerable. For free flight, enter Spectator mode near ground level before opening setup, then choose **Spectate**. Broken Accord leaves your game mode unchanged.
 
+### Large battles
+
+**Bots per side** accepts 1–256. Type 256 for 512 NPC slots plus your own player. The default stays at 8 per side. The setup does not increase NATO tickets for you. At high casualty rates, 30 tickets can end the round quickly.
+
+For a first large battle, use the flat Quick demo. Through 32 bots the camps keep their existing five columns. Larger formations use up to 29 columns and nine rows, two blocks apart, with the player position reserved in front. For the standard two sectors, allow at least 28 blocks on each side of the axis, 29 behind the first point and 29 beyond the second. The game tries nearby loaded ground when blocked and retries failed placements after 40 game ticks. Terrain, deaths and replacement delays can keep live counts below the selected capacity. No terrain edits are required. The [hosted capacity trial](TRIALS.md#capacity) records the first wave separately from later losses. Performance and the full roster on irregular terrain still need verification.
+
 ## Start from a command
 
 Use a disposable single-player world on Easy, Normal or Hard. Start on flat, clear ground in an area with at least 25 blocks of clear space behind you and 55 ahead. Stand at the first objective and face the direction of attack. Leave two inventory slots empty and select an empty hotbar slot if convenient.
@@ -49,7 +55,7 @@ Use `/ba play edc` to defend with the fictional EDC and its AK-47 or bow. Either
 | `/ba deploy` | Teleport to the current faction spawn. Respawning there is automatic in the battle dimension when space is clear. |
 | `/ba leave` | Remove membership or observer HUD. Logout also removes membership. |
 | `/ba sector <radius>` | Append a sector of radius 3–10 at your position and facing. Up to 12 in one dimension. |
-| `/ba start <bots> <tickets> <seconds>` | Start a defined plan in its dimension. 0–32 bots per side, 1–1000 tickets and 10–3600 seconds per sector. These input limits do not imply tested capacity. |
+| `/ba start <bots> <tickets> <seconds>` | Start a defined plan in its dimension. 0–256 bots per side, 1–1000 tickets and 10–3600 seconds per sector. These input limits do not imply tested capacity. |
 | `/ba kit` | Issue an extra kit to two free slots. Requires cheats. Repeatable, with no inventory rollback. |
 | `/ba stop` | End the battle, remove live soldiers and tracked arrows, release the active chunk ticket and retain the plan. |
 | `/ba reset` | Stop and forget all sectors. |

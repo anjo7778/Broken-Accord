@@ -12,7 +12,13 @@ final class LocalSearch {
     private double[] squared = new double[0];
     private int size, split;
     private long pass;
-    private boolean busy;
+    private boolean busy, bound;
+    private long bindings, boundPasses, boundSearches;
+
+    void recordBinding() {
+        checkThread();
+        bindings++;
+    }
     private long searches, rosterEntries, distances, predicates, blockedNearest, selected, resizes;
 
     private void checkThread() {
@@ -20,6 +26,10 @@ final class LocalSearch {
     }
 
     long begin(int[] teams) {
+        return begin(teams, false);
+    }
+
+    long begin(int[] teams, boolean bound) {
         checkThread();
         if (busy) throw new IllegalStateException("Recursive local search");
         invalidate();
@@ -38,6 +48,8 @@ final class LocalSearch {
             else if (teams[i] == 1) order[--right] = i;
             else return 0;
         }
+        this.bound = bound;
+        if (bound) boundPasses++;
         split = left;
         size = teams.length;
         return pass;
@@ -71,6 +83,7 @@ final class LocalSearch {
         int step = team == 0 ? -1 : 1;
         int end = team == 0 ? split - 1 : split;
         searches++;
+        if (bound) boundSearches++;
         rosterEntries += size;
         distances += team == 0 ? size - split : split;
         double nearest = Double.MAX_VALUE;
@@ -115,6 +128,7 @@ final class LocalSearch {
     Map<String, Long> stats() {
         checkThread();
         return Map.of("searches", searches, "rosterEntries", rosterEntries, "distances", distances,
-                "predicates", predicates, "blockedNearest", blockedNearest, "selected", selected, "resizes", resizes);
+                "predicates", predicates, "blockedNearest", blockedNearest, "selected", selected, "resizes", resizes,
+                "bindings", bindings, "boundPasses", boundPasses, "boundSearches", boundSearches);
     }
 }

@@ -178,7 +178,7 @@ public final class BattlefieldEditorScreen extends Screen {
             case GAP -> "1 to 32 blocks from the capture edge to row one.";
             case RIGHT -> "From -32 to 32. Positive goes right when facing the NATO advance.";
             case UP -> "From -16 to 16 relative to the sector center.";
-            case COLUMNS -> "Choose an odd width from 1 to 9.";
+            case COLUMNS -> "Choose an odd width from 1 to " + org.brokenaccord.DeploymentLayout.MAX_COLUMNS + ".";
             case ROWS -> "1 to 9 rows extending away from the objective.";
             case MIN_Y, MAX_Y, Y -> "Whole block height from -2048 to 2047. World limits may be tighter.";
             default -> "Whole block coordinate from -29999984 to 29999984.";

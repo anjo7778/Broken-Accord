@@ -197,7 +197,9 @@ class EditorPreviewServiceTest {
             rejected(service.confirm(changed, submit(), preview.ticket(), observe()));
         }
         assertThrows(IllegalArgumentException.class, () -> new Roster(0, 1, Optional.empty()));
-        assertThrows(IllegalArgumentException.class, () -> new Roster(1, 33, Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> new Roster(1, 257, Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> new Roster(257, 1, Optional.empty()));
+        assertEquals(256, new Roster(256, 256, Optional.empty()).natoBots());
     }
 
     @Test void missingFinalSectorPlayerSlotStaysUnknownAndCannotBeApplied() {

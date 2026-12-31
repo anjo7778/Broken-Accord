@@ -48,7 +48,7 @@ public interface EditorGateway {
     record Grid(SpawnPreview.Result result, int bots, boolean player) {
         public Grid {
             Objects.requireNonNull(result);
-            if (bots < 1 || bots > 32) throw new IllegalArgumentException("Invalid roster size.");
+            if (bots < 1 || bots > org.brokenaccord.BattleMenu.MAX_BOTS_PER_SIDE) throw new IllegalArgumentException("Invalid roster size.");
         }
 
         Status capacity() { return result.capacity(bots, player); }

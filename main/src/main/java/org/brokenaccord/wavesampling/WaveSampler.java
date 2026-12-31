@@ -20,7 +20,8 @@ import org.brokenaccord.griddeployment.GridDeployment.Slot;
 
 /** Synchronous, single-round observation stream. Main owns all placement and lifecycle decisions. */
 public final class WaveSampler {
-    public static final int MAX_SAMPLES = 2 * 81 * 9;
+    public static final int MAX_SAMPLES = 2 * org.brokenaccord.DeploymentLayout.MAX_COLUMNS
+            * org.brokenaccord.DeploymentLayout.MAX_ROWS * 9;
 
     /** Actual round and level instances, compared by identity. */
     public record Active(Object round, Object level, Front front) {}
@@ -69,7 +70,7 @@ public final class WaveSampler {
         requireServerThread();
         cancel();
         if (sampling || expected == null || expected.roster() == null
-                || due == null || due.isEmpty() || due.size() > 65) return Optional.empty();
+                || due == null || due.isEmpty() || due.size() > 2 * org.brokenaccord.DeploymentLayout.MAX_BOTS_PER_SIDE + 1) return Optional.empty();
 
         var teams = EnumSet.noneOf(Team.class);
         var distinct = new HashSet<Slot>();

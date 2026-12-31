@@ -192,6 +192,30 @@ class WaveSamplerTest {
         assertEquals(315, world.reads.size());
     }
 
+    @Test void maximumBattleCanReserveAll512SoldiersAndOneOwner() {
+        var area = new Deployment(7, 0, 0, 29, 9);
+        var sector = new Sector("Bridge", new Point(0, 64, 0), Facing.NORTH, 6, area, area);
+        var plan = new BattlefieldPlan("Full", DIM, WORLD, List.of(sector));
+        var roster = new Roster(256, 256, Optional.of(EDC));
+        var front = new Front(0, plan, DIM, WORLD, 0, roster);
+        active = new Active(round, world.level, front);
+        var slots = new ArrayList<Slot>();
+        slots.add(Slot.player(EDC));
+        for (Team team : Team.values())
+            for (int i = 0; i < 256; i++) slots.add(new Slot(team, i));
+        due.addAll(slots);
+        var batch = sampler.wave(front, slots).orElseThrow();
+        assertEquals(513, batch.slots().size());
+        assertEquals(4698, world.reads.size());
+        for (Slot slot : List.of(Slot.player(EDC), new Slot(NATO, 255), new Slot(EDC, 255))) {
+            world.reads.clear();
+            Point actual = sampler.claim(batch, slot).orElseThrow();
+            assertEquals(4698, world.reads.size());
+            assertNull(world.changes.put(actual, OCCUPIED));
+            due.remove(slot);
+        }
+    }
+
     @Test void largestGridsAnd65ActorsStayWithinTheSingleSectorBound() {
         var area = new Deployment(7, 0, 0, 9, 9);
         var sector = new Sector("Bridge", new Point(0, 64, 0), Facing.NORTH, 6, area, area);

@@ -11,7 +11,7 @@ import net.minecraft.server.level.ServerLevel;
 /** Read optional fallback counters only at the two measured window boundaries. */
 final class LocalTrace {
     private static final List<String> PROVIDER = List.of("searches", "rosterEntries", "distances",
-            "predicates", "blockedNearest", "selected", "resizes");
+            "predicates", "blockedNearest", "selected", "resizes", "boundPasses", "boundSearches");
 
     private final ServerLevel level;
     private final com.sun.management.ThreadMXBean bean;
@@ -64,6 +64,9 @@ final class LocalTrace {
             out.put("serverAllocatedBytes", current - initialAllocation);
         var after = read();
         out.put("mode", Boolean.getBoolean("brokenaccord.localSearch") ? "nearest" : "control");
+        out.put("warmupBindings", before.getOrDefault("bindings", -1L));
+        out.put("warmupSetupNanos", firstBattle.getOrDefault("localSetupNanos", -1L));
+        out.put("bindings", delta("bindings", before, after));
         for (String key : PROVIDER) out.put(key, delta(key, before, after));
         for (String key : List.of("localDistances", "localPredicates"))
             out.put(key, delta(key, firstBattle, lastBattle));

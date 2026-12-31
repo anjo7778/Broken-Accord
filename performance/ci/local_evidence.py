@@ -1,7 +1,8 @@
 """Check additive live fallback work against the measured spectator battle."""
 import sys
 
-PROVIDER = ("searches", "rosterEntries", "distances", "predicates", "blockedNearest", "selected", "resizes")
+PROVIDER = ("searches", "rosterEntries", "distances", "predicates", "blockedNearest", "selected",
+            "resizes", "boundPasses", "boundSearches", "warmupBindings", "warmupSetupNanos", "bindings")
 DIRECT = ("localDistances", "localPredicates")
 TIMING = ("localSetupNanos", "localSearchNanos")
 
@@ -31,6 +32,8 @@ def check_local(row, mode):
             sys.exit("Missing or contaminated original loop")
     elif (any(data[k] for k in DIRECT)
           or data["searches"] != count or data["selected"] != found
+          or data["boundSearches"] != count or not 0 < data["boundPasses"] <= row["ticks"]
+          or data["warmupBindings"] != 1 or not data["warmupSetupNanos"] or data["bindings"] != 0
           or not found <= data["predicates"] <= data["distances"]
           or not data["distances"] + count <= data["rosterEntries"] <= count * 16
           or data["blockedNearest"] > min(count, data["predicates"])

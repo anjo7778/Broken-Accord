@@ -68,8 +68,10 @@ public class TargetingGameTests {
         var to = target.position();
         int tick = level.getServer().getTickCount();
         var memo = TargetingApi.visibilityForPass(level);
-        var local = TargetingApi.localSearch(level, List.of(source, target), new int[]{0, 1}, 3,
+        var prepare = TargetingApi.bindLocalSearch(level, 3,
                 (a, b) -> a.isAlive() && b.isAlive() && a.hasLineOfSight(b));
+        helper.assertTrue(prepare != null, "Missing bound search factory");
+        var local = prepare.apply(List.of(source, target), new int[]{0, 1});
         helper.assertTrue(local != null && local.apply(source, 0) == target, "Local search missed open lane");
         var reset = new VisibilityMemo(level);
         var wall = BlockPos.containing(source.getEyePosition().lerp(target.getEyePosition(), 0.5));
@@ -94,7 +96,8 @@ public class TargetingGameTests {
         helper.assertTrue(level.getBlockState(wall).equals(original), "Control wall restoration failed");
         helper.assertTrue(local.apply(source, 0) == target, "Local search reused stale obstruction");
         var counts = TargetingApi.localStats(level);
-        helper.assertTrue(counts.get("searches") >= 3 && counts.get("blockedNearest") > 0,
+        helper.assertTrue(counts.get("searches") >= 3 && counts.get("blockedNearest") > 0
+                        && counts.get("boundPasses") == 1 && counts.get("boundSearches") == 3,
                 "Missing observed local search work");
         System.out.println("BA_LOCAL_SIGHT open=true blocked=true restored=true " + counts);
         // Deliberately keep one old memo across an edit to prove it cached a rejection.
@@ -159,7 +162,8 @@ public class TargetingGameTests {
         if (workers == 0) {
             helper.assertTrue(!accepted && TargetingApi.stats(level).isEmpty(), "Expected fallback");
             helper.assertTrue(TargetingApi.localSearch(level, List.of(a, b), teams, 3,
-                    (x, y) -> true) == null && TargetingApi.localStats(level).isEmpty(), "Local branch with no engine");
+                    (x, y) -> true) == null && TargetingApi.bindLocalSearch(level, 3, (x, y) -> true) == null
+                    && TargetingApi.localStats(level).isEmpty(), "Local branch with no engine");
             for (var pig : List.of(a,b,c,d)) pig.discard();
             complete(helper, "mode=disabled workers=0");
             return;

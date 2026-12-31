@@ -16,9 +16,11 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.entity.projectile.Projectile;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.GameType;
@@ -35,6 +37,7 @@ import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDamageEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import org.brokenaccord.BrokenAccord;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.slf4j.Logger;
@@ -44,6 +47,7 @@ public final class HostedCombatObservation implements AutoCloseable {
     private static final Logger LOG = LogUtils.getLogger();
     private static final long MS = 1_000_000;
     private record Identity(UUID uuid, int id) {}
+    private record Roster(int outgoing, int firstTick, long orders, int processedTick) {}
     private record Death(int tick, long time, Vec3 center, String source, UUID projectile) {}
     private record Rejection(int tick, int id, String type, float amount, String direct,
                              boolean registered, boolean ownerMatch, boolean causeMatch,
@@ -62,11 +66,14 @@ public final class HostedCombatObservation implements AutoCloseable {
     private volatile String limit;
     private volatile RuntimeException failure;
     private volatile Rejection rejected;
+    private volatile Roster roster;
+    private boolean rosterMode;
     // Server only. A TaCZ hit can report multiple damage portions from one projectile.
     private Pillager target;
     private final IdentityHashMap<Projectile, Integer> shots = new IdentityHashMap<>();
     private UUID lastImpact;
     private int impactTick, parts, lethalShots, lethalParts;
+    private int outgoing, firstShotTick, processedTick;
 
     private ClientLevel level;
     private LocalPlayer viewer;
@@ -79,6 +86,7 @@ public final class HostedCombatObservation implements AutoCloseable {
 
     public void begin(Minecraft mc) throws IOException {
         role = CombatReview.role();
+        rosterMode = role.equals("roster");
         require(server == null && Boolean.getBoolean("brokenaccord.clientSmoke")
                 && Boolean.getBoolean("brokenaccord.expectCompat") && ModList.get().isLoaded("tacz")
                 && ModList.get().isLoaded("activeragdoll"), "Hosted mods only");
@@ -126,10 +134,26 @@ public final class HostedCombatObservation implements AutoCloseable {
         require((role.equals("vanilla") ? actor.getClass() == Pillager.class
                         : actor.getClass().getName().equals("org.brokenaccord.Soldier"))
                 && actor.getType() == EntityType.PILLAGER && server.overworld().getEntity(actor.getId()) == actor
-                && !actor.isNoAi() && actor.getMainHandItem().is(Items.CROSSBOW) && actor.isAlive()
+                && !actor.isNoAi() && equipped(actor) && actor.isAlive()
                 && actor.hurtTime == 0 && actor.getHealth() == actor.getMaxHealth(), "Wrong live subject");
         target = actor;
         identity = new Identity(actor.getUUID(), actor.getId());
+    }
+
+    private boolean equipped(Pillager actor) {
+        if (!rosterMode) return actor.getMainHandItem().is(Items.CROSSBOW);
+        if (actor.getCustomName() == null || !"EDC".equals(actor.getCustomName().getString())
+                || !actor.getItemBySlot(EquipmentSlot.HEAD).is(Items.GOLDEN_HELMET)) return false;
+        // Same read-only IGun calls as the hosted gunplay checks, with no optional compile dependency.
+        try {
+            var stack = actor.getMainHandItem();
+            Class<?> api = Class.forName("com.tacz.guns.api.item.IGun");
+            var gun = api.getMethod("getIGunOrNull", ItemStack.class).invoke(null, stack);
+            return gun != null && "tacz:ak47".equals(String.valueOf(
+                    api.getMethod("getGunId", ItemStack.class).invoke(gun, stack)));
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("COMBAT_OBS cannot identify AK-47", e);
+        }
     }
 
     public boolean ready() { return active && armed && death == null && failure == null && limit == null; }
@@ -138,16 +162,21 @@ public final class HostedCombatObservation implements AutoCloseable {
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void joined(EntityJoinLevelEvent event) {
         if (!active || !server.isSameThread() || event.getLevel() != server.overworld()
-                || !(event.getEntity() instanceof Projectile shot) || shot.getOwner() == null
-                || !owner.equals(shot.getOwner().getUUID())) return;
+                || !(event.getEntity() instanceof Projectile shot) || shot.getOwner() == null) return;
+        boolean fromSubject = rosterMode && shot.getOwner() == target;
+        if (!fromSubject && !owner.equals(shot.getOwner().getUUID())) return;
         try {
-            if (!armed || event.loadedFromDisk() || shot.tickCount != 0 || shots.size() >= 64
+            String gunId = fromSubject ? "tacz:ak47" : "tacz:m4a1";
+            if ((!fromSubject && (!armed || shots.size() >= 64)) || event.loadedFromDisk() || shot.tickCount != 0
                     || !shot.getClass().getName().equals("com.tacz.guns.entity.EntityKineticBullet")
-                    || !"tacz:m4a1".equals(String.valueOf(shot.getClass().getMethod("getGunId").invoke(shot)))) {
+                    || !gunId.equals(String.valueOf(shot.getClass().getMethod("getGunId").invoke(shot)))) {
                 stop("unexpected_projectile");
                 return;
             }
-            shots.put(shot, server.getTickCount());
+            if (fromSubject) {
+                if (death != null || !target.isAlive()) stop("shot_after_death");
+                else if (outgoing++ == 0) firstShotTick = server.getTickCount();
+            } else shots.put(shot, server.getTickCount());
         } catch (ReflectiveOperationException problem) {
             stop("unverified_weapon");
         }
@@ -224,6 +253,7 @@ public final class HostedCombatObservation implements AutoCloseable {
             checkServer();
             if (identity == null) return;
             int now = server.getTickCount();
+            if (rosterMode) observeRoster(now);
             if (death == null) {
                 if (target.isNoAi() || !target.isAlive() || server.overworld().getEntity(identity.id) != target)
                     stop("lost_live_actor");
@@ -240,6 +270,26 @@ public final class HostedCombatObservation implements AutoCloseable {
             tick = now;
         } catch (RuntimeException problem) {
             failure = problem;
+        }
+    }
+
+    private void observeRoster(int now) {
+        var counters = BrokenAccord.profileCounters(server.overworld());
+        require(counters.getOrDefault("matchId", -1L) == 1 && counters.getOrDefault("botsPerSide", -1L) == 1,
+                "Lost 1v1 roster");
+        long deaths = counters.getOrDefault("soldierDeaths", -1L);
+        if (death == null) {
+            if (deaths != 0) stop("prior_casualty");
+            return;
+        }
+        if (deaths == 0 && processedTick == 0 && now - death.tick <= 5) return;
+        long orders = counters.getOrDefault("orders", 0L);
+        if (deaths != 1 || counters.getOrDefault("liveSoldiers", -1L) != 1
+                || counters.getOrDefault("pendingReplacements", -1L) != 1) stop("unexpected_roster_loss");
+        else if (outgoing == 0 || orders <= 0) stop("no_ordered_rifle_fire");
+        else if (processedTick == 0) {
+            processedTick = now;
+            roster = new Roster(outgoing, firstShotTick, orders, now);
         }
     }
 
@@ -281,7 +331,7 @@ public final class HostedCombatObservation implements AutoCloseable {
         if (d == null) {
             if (!(current instanceof Pillager p) || !p.isAlive() || p.tickCount < 6) return;
             if (index > 0 && renderStart - frames.getLast().end < 70 * MS) return;
-            if (index == 0 && (!p.getMainHandItem().is(Items.CROSSBOW) || p.isNoAi() || p.hurtTime != 0)) return;
+            if (index == 0 && (!equipped(p) || p.isNoAi() || p.hurtTime != 0)) return;
             center = p.getBoundingBox().getCenter();
             state = p.hurtTime > 0 ? "hurt" : "live";
         } else {
@@ -338,7 +388,7 @@ public final class HostedCombatObservation implements AutoCloseable {
         checkClient(mc);
         if (failure != null) throw failure;
         if (System.nanoTime() - start >= 25_000 * MS) stop("timeout");
-        if (limit == null && (!confirmed || frames.size() < CombatReview.COUNT)) return true;
+        if (limit == null && (!confirmed || frames.size() < CombatReview.COUNT || (rosterMode && roster == null))) return true;
         try {
             save();
             if (failure != null) throw failure;
@@ -354,6 +404,12 @@ public final class HostedCombatObservation implements AutoCloseable {
 
     private void save() throws IOException {
         Death d = death;
+        Roster observed = roster;
+        if (observed != null) {
+            LOG.info("BA_CLIENT COMBAT_ROSTER subject={} id={} match=1 bots=1 side=EDC gun=tacz:ak47 "
+                            + "outgoing={} firstTick={} orders={} processedTick={} deaths=1 live=1 pending=1",
+                    identity.uuid, identity.id, observed.outgoing, observed.firstTick, observed.orders, observed.processedTick);
+        }
         Rejection r = rejected;
         if (r != null) {
             LOG.warn("BA_CLIENT COMBAT_REJECT tick={} id={} type={} amount={} direct={} registered={} "

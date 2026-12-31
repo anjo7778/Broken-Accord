@@ -23,8 +23,9 @@ import org.brokenaccord.battlefield.SpawnPreview.Status;
 public final class EditorPreviewService {
     public record Roster(int natoBots, int edcBots, Optional<Team> player) {
         public Roster {
-            if (natoBots < 1 || natoBots > 32 || edcBots < 1 || edcBots > 32)
-                throw new IllegalArgumentException("Choose 1 to 32 bots per side.");
+            int cap = org.brokenaccord.DeploymentLayout.MAX_BOTS_PER_SIDE;
+            if (natoBots < 1 || natoBots > cap || edcBots < 1 || edcBots > cap)
+                throw new IllegalArgumentException("Choose 1 to " + cap + " bots per side.");
             Objects.requireNonNull(player);
         }
 

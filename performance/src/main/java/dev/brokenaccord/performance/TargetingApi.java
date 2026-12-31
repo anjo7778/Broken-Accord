@@ -176,14 +176,30 @@ public final class TargetingApi {
             BiPredicate<LivingEntity, LivingEntity> enemy) {
         var server = level.getServer();
         var engine = engine(server);
-        if (engine == null || !(actors instanceof RandomAccess) || teams == null || enemy == null
-                || actors.size() != teams.length || !(range > 0 && range <= 256)
+        if (engine == null || enemy == null || !(range > 0 && range <= 256)) return null;
+        return prepareLocal(level, engine, actors, teams, range * range, enemy, false);
+    }
+
+    /** Resolve once for the match. Only the returned pass borrows the current roster. */
+    public static BiFunction<List<? extends LivingEntity>, int[], BiFunction<LivingEntity, Integer, LivingEntity>>
+    bindLocalSearch(ServerLevel level, double range, BiPredicate<LivingEntity, LivingEntity> enemy) {
+        var engine = engine(level.getServer());
+        if (engine == null || enemy == null || !(range > 0 && range <= 256)) return null;
+        engine.localSearch().recordBinding();
+        double limit = range * range;
+        return (actors, teams) -> prepareLocal(level, engine, actors, teams, limit, enemy, true);
+    }
+
+    private static BiFunction<LivingEntity, Integer, LivingEntity> prepareLocal(
+            ServerLevel level, TargetingEngine engine, List<? extends LivingEntity> actors,
+            int[] teams, double limit, BiPredicate<LivingEntity, LivingEntity> enemy, boolean bound) {
+        var scratch = engine.localSearch(); // Checks owner and shutdown before touching the borrowed roster.
+        var server = level.getServer();
+        if (!(actors instanceof RandomAccess) || teams == null || actors.size() != teams.length
                 || server.getLevel(level.dimension()) != level) return null;
-        var scratch = engine.localSearch();
-        long pass = scratch.begin(teams);
+        long pass = scratch.begin(teams, bound);
         if (pass == 0) return null;
         int tick = server.getTickCount();
-        double limit = range * range;
         return (source, team) -> {
             if (!server.isSameThread() || tick != server.getTickCount() || source.level() != level)
                 throw new IllegalStateException("Local targeting outside current level or tick");

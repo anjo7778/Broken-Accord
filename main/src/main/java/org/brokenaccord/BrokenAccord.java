@@ -226,7 +226,7 @@ public final class BrokenAccord {
                     return startCommand(c.getSource(), p, 8, 30, 120);
                 }))
                 .then(literal("start").requires(s -> s.hasPermission(2))
-                        .then(argument("bots", IntegerArgumentType.integer(0, 32))
+                        .then(argument("bots", IntegerArgumentType.integer(0, BattleMenu.MAX_BOTS_PER_SIDE))
                         .then(argument("tickets", IntegerArgumentType.integer(1, 1000))
                         .then(argument("seconds", IntegerArgumentType.integer(10, 3600))
                                 .executes(c -> {
@@ -286,6 +286,13 @@ public final class BrokenAccord {
 
     // Only confirmed actions enter here. A failed check must not pin an automatic route or open a round.
     String start(ServerPlayer player, int bots, int tickets, int seconds) {
+        // Commands allow a zero-bot practice round. The interactive setup requires at least one.
+        if (bots < 0 || bots > BattleMenu.MAX_BOTS_PER_SIDE)
+            return "Choose 0 to " + BattleMenu.MAX_BOTS_PER_SIDE + " bots per side.";
+        boolean squads = bots > 0 && Boolean.getBoolean("brokenaccord.squadOrders");
+        if (squads && bots > org.brokenaccord.squadcontroller.SquadController.MAX_MEMBERS)
+            return "Squad orders support up to " + org.brokenaccord.squadcontroller.SquadController.MAX_MEMBERS
+                    + " soldiers per side. Disable squad orders for a larger battle.";
         if (battle != null) return "Stop the current battle first.";
         var level = player.serverLevel();
         if (field != null && field != level) return "Return to the planned dimension or use /ba reset.";
@@ -293,12 +300,14 @@ public final class BrokenAccord {
         if (bots > 0) {
             if (level.getDifficulty() == Difficulty.PEACEFUL) return "Choose Easy, Normal or Hard for AI soldiers.";
             for (Side side : Side.values()) {
-                if (route.getFirst().spawn(level, side, 2) == null)
+                if (route.getFirst().spawnOwner(level, side, bots, null) == null)
                     return "No clear " + side + " spawn. " + (plan.isEmpty()
                             ? "Choose a flatter area." : "Clear the first sector's spawn area or use /ba reset.");
             }
         }
         Battle next = new Battle(level, route, bots, tickets, seconds);
+        if (squads)
+            next.squads = new org.brokenaccord.squadruntime.SquadRuntime(level);
         if (plan.isEmpty()) plan.addAll(route);
         field = level;
         battle = next;

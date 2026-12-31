@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerPlayer;
 /** Shared immutable data only. No client class references on a GameTest server. */
 public final class BattleMenu {
     private BattleMenu() {}
+    public static final int MAX_BOTS_PER_SIDE = DeploymentLayout.MAX_BOTS_PER_SIDE;
     public static final String RESPAWN_PENDING = "Respawn deployment pending.";
     public enum Role { NONE, NATO, EDC, SPECTATE }
     public enum Action { READ, NATO, EDC, SPECTATE, REDEPLOY, SUPPLY, LEAVE, END }
@@ -15,7 +16,8 @@ public final class BattleMenu {
     public record Settings(int botsPerSide, int tickets, int secondsPerSector) {
         public static final Settings DEFAULT = new Settings(8, 30, 120);
         public String problem() {
-            if (botsPerSide < 1 || botsPerSide > 32) return "Choose 1 to 32 bots per side.";
+            if (botsPerSide < 1 || botsPerSide > MAX_BOTS_PER_SIDE)
+                return "Choose 1 to " + MAX_BOTS_PER_SIDE + " bots per side.";
             if (tickets < 1 || tickets > 1000) return "Choose 1 to 1000 tickets.";
             if (secondsPerSector < 10 || secondsPerSector > 3600) return "Choose 10 to 3600 seconds per sector.";
             return "";

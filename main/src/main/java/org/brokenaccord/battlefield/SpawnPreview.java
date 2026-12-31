@@ -34,7 +34,8 @@ public final class SpawnPreview {
         }
 
         public Status capacity(int bots, boolean includePlayer) {
-            if (bots < 1 || bots > 32) throw new IllegalArgumentException("Choose 1 to 32 bots per side.");
+            if (bots < 1 || bots > org.brokenaccord.DeploymentLayout.MAX_BOTS_PER_SIDE)
+                throw new IllegalArgumentException("Choose 1 to " + org.brokenaccord.DeploymentLayout.MAX_BOTS_PER_SIDE + " bots per side.");
             int needed = bots + (includePlayer ? 1 : 0);
             int clear = 0, unknown = 0;
             for (Column column : columns) {

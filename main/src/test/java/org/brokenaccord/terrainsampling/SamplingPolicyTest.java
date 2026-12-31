@@ -160,7 +160,7 @@ class SamplingPolicyTest {
 
     @Test void rejectsOverBudgetBeforeCheckingEvenMissingChunks() {
         assertThrows(IllegalArgumentException.class, () -> new SamplingPolicy(world, 0));
-        assertThrows(IllegalArgumentException.class, () -> new SamplingPolicy(world, 17497));
+        assertThrows(IllegalArgumentException.class, () -> new SamplingPolicy(world, 56377));
         world.missing.add(new Chunk(-1, 0));
         assertThrows(IllegalArgumentException.class, () -> new SamplingPolicy(world, 17).sample(live, PLAN));
         assertTrue(world.checked.isEmpty());
@@ -168,13 +168,13 @@ class SamplingPolicyTest {
     }
 
     @Test void handlesMaximumLegalNonOverlappingGridsWithinHardBound() {
-        var grid = new Deployment(1, 0, 0, 9, 9);
+        var grid = new Deployment(1, 0, 0, 29, 9);
         var sectors = new ArrayList<Sector>();
         for (int i = 0; i < 12; i++)
             sectors.add(new Sector("Sector " + i, new Point(i * 100, 64, 0), Facing.EAST, 3, grid, grid));
         var full = new BattlefieldPlan("Full", DIM, WORLD, sectors);
-        assertEquals(17496, sampler.sample(live, full).samples().size());
-        assertEquals(17496, world.visits.size());
+        assertEquals(56376, sampler.sample(live, full).samples().size());
+        assertEquals(56376, world.visits.size());
     }
 
     @Test void requiresDrySupportAndTwoDryAirCells() {

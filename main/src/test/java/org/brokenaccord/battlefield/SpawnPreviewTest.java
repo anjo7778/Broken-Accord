@@ -38,6 +38,26 @@ class SpawnPreviewTest {
                 () -> new SpawnPreview(demo, "other:world", demo.bounds(), 0, Team.NATO));
     }
 
+    @Test void fullCampReservesAnExtraColumnForTheOwnerInEveryDirection() {
+        var grid = new Deployment(7, 0, 0, 29, 9);
+        for (Facing direction : Facing.values()) {
+            var base = BattlefieldPlan.checkpointToVillage(DIMENSION, START, direction);
+            var plan = base.replace(0, new Sector("Front", START, direction, 6, grid, grid));
+            for (Team team : Team.values()) {
+                var camp = request(plan, team);
+                var clear = new HashMap<Point, Sample>();
+                for (var column : camp.columns().subList(0, 256)) clear.put(column.getFirst(), CLEAR_SITE);
+                var incomplete = camp.inspect(clear);
+                assertEquals(CLEAR, incomplete.capacity(256, false));
+                assertEquals(UNKNOWN, incomplete.capacity(256, true));
+                clear.put(camp.columns().get(256).getFirst(), CLEAR_SITE);
+                assertEquals(CLEAR, camp.inspect(clear).capacity(256, true));
+                assertThrows(IllegalArgumentException.class, () -> incomplete.capacity(257, false));
+                assertEquals(BLOCKED, request(base, team).inspect(clear).capacity(256, false));
+            }
+        }
+    }
+
     @Test void boundsClipVerticalSearchAndProtectFloorAndHead() {
         var grid = new Deployment(1, 3, 7, 1, 1);
         var single = demo.replace(0, new Sector("Hill", START, Facing.NORTH, 6, grid, Deployment.DEFAULT));
@@ -84,6 +104,6 @@ class SpawnPreviewTest {
         samples.put(preview.columns().get(32).getFirst(), CLEAR_SITE);
         assertEquals(CLEAR, preview.inspect(samples).capacity(32, true));
         assertEquals(UNKNOWN, result.capacity(32, true));
-        assertThrows(IllegalArgumentException.class, () -> result.capacity(33, false));
+        assertThrows(IllegalArgumentException.class, () -> result.capacity(257, false));
     }
 }

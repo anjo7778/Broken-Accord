@@ -10,7 +10,10 @@ final class BattleMenuTest {
         assertEquals("", Settings.DEFAULT.problem());
         assertEquals("", new Settings(1, 1, 10).problem());
         assertEquals("", new Settings(32, 1000, 3600).problem());
-        for (Settings invalid : List.of(new Settings(0, 30, 120), new Settings(33, 30, 120),
+        assertEquals(8, Settings.DEFAULT.botsPerSide());
+        assertEquals("", new Settings(33, 30, 120).problem());
+        assertEquals("", new Settings(256, 30, 120).problem());
+        for (Settings invalid : List.of(new Settings(0, 30, 120), new Settings(257, 30, 120),
                 new Settings(8, 0, 120), new Settings(8, 1001, 120),
                 new Settings(8, 30, 9), new Settings(8, 30, 3601))) {
             assertFalse(invalid.problem().isBlank());

@@ -103,7 +103,8 @@ public record BattlefieldPlan(String name, String dimension, Bounds bounds, List
 
         boolean valid() {
             return gap >= 1 && gap <= 32 && right >= -32 && right <= 32 && up >= -16 && up <= 16
-                    && columns >= 1 && columns <= 9 && columns % 2 == 1 && rows >= 1 && rows <= 9;
+                    && columns >= 1 && columns <= org.brokenaccord.DeploymentLayout.MAX_COLUMNS && columns % 2 == 1
+                    && rows >= 1 && rows <= org.brokenaccord.DeploymentLayout.MAX_ROWS;
         }
     }
 
@@ -227,7 +228,7 @@ public record BattlefieldPlan(String name, String dimension, Bounds bounds, List
                 Deployment area = side == Team.NATO ? s.nato : s.edc;
                 if (!area.valid()) {
                     problems.add(new Issue(i, side.name(),
-                            "Use gap 1–32, right ±32, up ±16, odd columns 1–9 and rows 1–9."));
+                            "Use gap 1–32, right ±32, up ±16, odd columns 1–29 and rows 1–9."));
                 } else if (s.grid(side).stream().anyMatch(p -> !bounds.containsStandingColumn(p))) {
                     problems.add(new Issue(i, side.name(), "Keep the entire grid, floor and headroom inside bounds."));
                 }

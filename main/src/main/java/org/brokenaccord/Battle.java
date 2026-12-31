@@ -31,7 +31,7 @@ final class Battle {
         long localDistances, localPredicates, localSearchNanos, localSetupNanos;
     }
     final Activity activity = Boolean.getBoolean("brokenaccord.activity") ? new Activity() : null;
-    // Assigned only by the opt-in hosted squad GameTest before its first tick.
+    // Optional squad orders install one controller per battle before the first tick.
     SquadRuntime squads;
 
     // Optional hosted comparison. Observe exactly the counts used for scoring before any sector release.
@@ -62,6 +62,7 @@ final class Battle {
     private static final int REDEPLOY_DELAY = 20;
     private int ticks, lastAdvanceTick, rosterRestoredTick;
     int deaths, hits, spawns, replacements, playerDeaths, playerCombatDeaths;
+    int natoSpawnRetries, edcSpawnRetries;
     private int remainingArrows, remainingSoldiers;
     int natoDeployed, edcDeployed, natoOnPoint, edcOnPoint, contestedSeconds;
     int natoKills, edcKills;
@@ -227,7 +228,7 @@ final class Battle {
         Side side = team(player);
         if (side == null || !player.isAlive() || player.isSpectator() || player.level() != level
                 || rifleman.arriving(player.getUUID()) || player.connection == null || player.connection.player != player) return false;
-        Vec3 pos = front().spawn(level, side, 2, activity);
+        Vec3 pos = front().spawnOwner(level, side, slots.size() / 2, activity);
         if (pos == null) return false;
         Vec3 aim = Vec3.atBottomCenterOf(front().center()).subtract(pos);
         float yaw = (float)Math.toDegrees(Math.atan2(-aim.x, aim.z));
@@ -264,14 +265,20 @@ final class Battle {
     }
 
     private void spawn(Slot slot) {
-        Vec3 point = front().spawn(level, slot.side, slot.number, activity);
+        Vec3 point = front().spawnBot(level, slot.side, slot.number, slots.size() / 2, activity);
         slot.casualty = false;
         slot.retry = true;
         slot.due = ticks + 40;
-        if (point == null) return;
+        if (point == null) {
+            countFailedAttempt(slot.side);
+            return;
+        }
         Soldier bot = new Soldier(this, slot.side);
         bot.moveTo(point.x, point.y, point.z, 0, 0);
-        if (!level.addFreshEntity(bot)) return;
+        if (!level.addFreshEntity(bot)) {
+            countFailedAttempt(slot.side);
+            return;
+        }
         slot.retry = false;
         slot.soldier = bot;
         weapons.equip(bot);
@@ -285,6 +292,11 @@ final class Battle {
         }
         slot.lastGeneration = generation;
         spawns++;
+    }
+
+    private void countFailedAttempt(Side side) {
+        if (side == Side.NATO) natoSpawnRetries++;
+        else edcSpawnRetries++;
     }
 
     private List<LivingEntity> roster() {

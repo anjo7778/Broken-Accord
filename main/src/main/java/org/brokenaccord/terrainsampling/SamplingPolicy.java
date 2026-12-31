@@ -14,8 +14,9 @@ import org.brokenaccord.editorpreview.EditorPreviewService.Terrain;
 
 /** Session-local traversal and observation numbering. No game classes required. */
 final class SamplingPolicy {
-    // Two teams, 9 by 9 slots and at most nine candidate heights per slot.
-    static final int MAX_SAMPLES = BattlefieldPlan.MAX_SECTORS * 2 * 81 * 9;
+    // Two teams, 29 by 9 slots and at most nine candidate heights per slot.
+    static final int MAX_SAMPLES = BattlefieldPlan.MAX_SECTORS * 2 * org.brokenaccord.DeploymentLayout.MAX_COLUMNS
+            * org.brokenaccord.DeploymentLayout.MAX_ROWS * 9;
 
     interface Source {
         boolean isServerThread();

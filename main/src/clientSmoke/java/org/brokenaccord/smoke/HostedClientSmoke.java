@@ -36,6 +36,7 @@ import org.brokenaccord.HostedIsolatedScene;
 import org.brokenaccord.HostedControlScene;
 import org.brokenaccord.HostedCombatScene;
 import org.brokenaccord.HostedPlayerCrossing;
+import org.brokenaccord.HostedDeployment;
 import org.brokenaccord.smoke.control.HostedCombatObservation;
 import org.brokenaccord.smoke.control.HostedRagdollControl;
 import org.brokenaccord.smoke.control.HostedRagdollStatus;
@@ -66,7 +67,7 @@ public final class HostedClientSmoke {
         SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
-        ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING,
+        ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING, CAPACITY_LIMIT, DEPLOYMENT_SETUP, DEPLOYMENT_HUD, SQUAD_BATTLE, CAPACITY_BATTLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
@@ -102,8 +103,13 @@ public final class HostedClientSmoke {
     private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));
     private static final boolean CONTROL_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_RAGDOLL_CONTROL"));
     private static final boolean COMBAT_MODE = ISOLATED_MODE && System.getenv("BA_RAGDOLL_COMBAT") != null;
+    private static final boolean ROSTER_COMBAT = COMBAT_MODE && "roster".equals(System.getenv("BA_RAGDOLL_COMBAT"));
     private static final boolean CROSSING_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_CROSSING"));
     private static HostedPlayerCrossing crossing;
+    private static final boolean SQUAD_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_SQUAD_DEPLOY"));
+    private static final boolean CAPACITY_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_CAPACITY"));
+    private static HostedDeployment deployment;
+    private static CompletableFuture<Reply> invalidDeployment;
     private static final HostedCombatObservation COMBAT = new HostedCombatObservation();
     private static volatile HostedCombatScene combatScene;
     private static boolean firing;
@@ -115,7 +121,7 @@ public final class HostedClientSmoke {
     // Give the existing 12 s observation window room before a first-sector timeout.
     // Only the modded hosted spectator pair needs the extra time.
     private static final Settings OBSERVER = new Settings(8, 30, MODS ? 15 : 10);
-    private static final Settings DUEL = new Settings(CONTROL_MODE || COMBAT_MODE ? 0 : 1, 30, 30);
+    private static final Settings DUEL = new Settings(CONTROL_MODE || (COMBAT_MODE && !ROSTER_COMBAT) ? 0 : 1, 30, 30);
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
     private static long visibleSince;
@@ -221,9 +227,10 @@ public final class HostedClientSmoke {
                 LOG.warn("BA_CLIENT failure frame unavailable", frameError);
             }
             step = Step.DONE;
-            if (scene != null || controlScene != null || combatScene != null || crossing != null) {
+            if (scene != null || controlScene != null || combatScene != null || crossing != null || deployment != null) {
                 try {
-                    (crossing != null ? crossing.abort(mc) : combatScene != null ? combatScene.closeAsync(false)
+                    (deployment != null ? deployment.abort() : crossing != null ? crossing.abort(mc)
+                            : combatScene != null ? combatScene.closeAsync(false)
                             : controlScene != null ? controlScene.closeAsync() : scene.closeAsync()).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                             .whenComplete((unused, problem) -> mc.execute(() -> {
                                 if (problem != null) LOG.error("BA_CLIENT FAIL scene cleanup", problem);
@@ -262,7 +269,8 @@ public final class HostedClientSmoke {
                         .filter(key -> "key.brokenaccord.battle_menu".equals(key.getName())).findFirst().orElseThrow();
                 if (ISOLATED_MODE) {
                     Path home = mc.gameDirectory.toPath().toRealPath();
-                    require((CROSSING_MODE ? !CONTROL_MODE && !COMBAT_MODE : MODS)
+                    require((CAPACITY_MODE ? !CONTROL_MODE && !COMBAT_MODE && !CROSSING_MODE && !SQUAD_MODE
+                            : CROSSING_MODE ? !CONTROL_MODE && !COMBAT_MODE : MODS)
                             && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
                             && "Linux".equals(System.getenv("RUNNER_OS"))
                             && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
@@ -289,6 +297,19 @@ public final class HostedClientSmoke {
                         && view.settings().equals(Settings.DEFAULT) && view.ragdoll() == MODS,
                         "Unexpected setup " + view);
                 require(!mc.player.isCreative() && !mc.player.isSpectator(), "Expected Survival");
+                if (SQUAD_MODE || CAPACITY_MODE) {
+                    initialFree = view.freeSlots();
+                    deployment = new HostedDeployment(mc, CAPACITY_MODE);
+                    if (CAPACITY_MODE) {
+                        typeSetting(mc, "Bots per side", 8, 257);
+                        invalidDeployment = BattleClient.submit(view, Action.NATO, new Settings(257, 30, 120));
+                        next(Step.CAPACITY_LIMIT);
+                    } else {
+                        typeSetting(mc, "Seconds per sector", 120, HostedDeployment.SETTINGS.secondsPerSector());
+                        next(Step.DEPLOYMENT_SETUP);
+                    }
+                    return;
+                }
                 if (ISOLATED_MODE) {
                     initialFree = view.freeSlots();
                     press(mc, "Back", Step.ISOLATED_SWITCH);
@@ -297,6 +318,64 @@ public final class HostedClientSmoke {
                 if (run == 0 && ACCESS.beginSetup(view)) return;
                 initialFree = view.freeSlots();
                 press(mc, "Choose side", Step.SIDE);
+            }
+            case CAPACITY_LIMIT -> {
+                if (!visible(mc, "BattleSetupScreen") || !paused(mc) || !invalidDeployment.isDone()) return;
+                Reply rejected = invalidDeployment.join();
+                require(!rejected.accepted() && rejected.view().stage() == Stage.SETUP
+                        && rejected.message().equals(new Settings(257, 30, 120).problem())
+                        && rejected.view().settings().equals(Settings.DEFAULT) && !BattleClient.pending(),
+                        "Server accepted or failed to validate 257");
+                var screen = mc.screen;
+                var button = screen.children().stream().filter(c -> c instanceof AbstractButton w
+                        && w.getMessage().getString().equals("Choose side")).map(AbstractButton.class::cast)
+                        .findFirst().orElseThrow();
+                deploymentFrame(mc, "limit");
+                require(button.getTooltip() != null && screen.mouseClicked(button.getX() + button.getWidth() / 2.0,
+                        button.getY() + button.getHeight() / 2.0, 0) && mc.screen == screen, "Limit button");
+                LOG.info("BA_CLIENT CAPACITY LIMIT default=8 rejected=257 ui=true server=true");
+                typeSetting(mc, "NATO tickets", 30, 1000);
+                typeSetting(mc, "Bots per side", 257, 256);
+                next(Step.DEPLOYMENT_SETUP);
+            }
+            case DEPLOYMENT_SETUP -> {
+                if (!visible(mc, "BattleSetupScreen") || !paused(mc)) return;
+                deploymentFrame(mc, "setup");
+                press(mc, "Choose side", Step.SIDE);
+            }
+            case DEPLOYMENT_HUD -> {
+                deployment.tick(mc);
+                if (!visible(mc, "", 650) || mc.isPaused() || !mc.player.isAlive()) return;
+                deploymentFrame(mc, "hud");
+                deployment.sawHud();
+                next(CAPACITY_MODE ? Step.CAPACITY_BATTLE : Step.SQUAD_BATTLE);
+            }
+            case CAPACITY_BATTLE -> {
+                if (deployment.tick(mc) != Role.NONE) return;
+                View view = read();
+                if (view == null) return;
+                require(view.stage() == Stage.SETUP && view.role() == Role.NONE && view.objective() == null
+                        && view.settings().equals(Settings.DEFAULT) && view.result() == null
+                        && !BattleClient.pending(), "Capacity reset mismatch");
+                deployment.close();
+                LOG.info("BA_CLIENT CAPACITY PASS bots=512 defaults=8 respawns={} cleaned=true", deployment.respawns());
+                step = Step.DONE;
+                mc.stop();
+            }
+            case SQUAD_BATTLE -> {
+                Role winner = deployment.tick(mc);
+                if (winner == null || !visible(mc, "BattleResultScreen") || !paused(mc)) return;
+                View view = read();
+                if (view == null) return;
+                require(view.stage() == Stage.RESULT && view.settings().equals(HostedDeployment.SETTINGS)
+                        && view.result() != null && view.result().winner() == winner && view.result().sectors() == 2
+                        && view.result().elapsedSeconds() > 0 && view.result().elapsedSeconds() <= 70
+                        && !BattleClient.pending(), "Squad result mismatch");
+                deploymentFrame(mc, "result");
+                deployment.close();
+                LOG.info("BA_CLIENT SQUAD PASS winner={} respawns={} cleaned=true", winner, deployment.respawns());
+                step = Step.DONE;
+                mc.stop();
             }
             case SIDE -> {
                 if (!visible(mc, "BattleDeployScreen") || !paused(mc)) return;
@@ -309,7 +388,8 @@ public final class HostedClientSmoke {
                 press(mc, role == Role.SPECTATE ? "Watch with HUD" : "Deploy", Step.ACTIVE);
             }
             case ACTIVE -> {
-                if (!visible(mc, "") || mc.isPaused() || mc.player == null) return;
+                if (deployment != null) deployment.tick(mc);
+                if (!visible(mc, "", deployment != null ? 0 : 1000) || mc.isPaused() || mc.player == null) return;
                 View view = read();
                 if (view == null) return;
                 require(view.stage() == Stage.ACTIVE && view.role() == role && view.objective() != null
@@ -317,6 +397,15 @@ public final class HostedClientSmoke {
                 int expected = role == Role.SPECTATE ? 0 : 2;
                 require(initialFree - view.freeSlots() == expected, "Unexpected issued slots " + view.freeSlots());
                 if (expected > 0 && !kitVisible(mc)) return;
+                if (deployment != null) {
+                    var expectedSettings = CAPACITY_MODE ? HostedDeployment.CAPACITY : HostedDeployment.SETTINGS;
+                    require(role == Role.NATO && view.settings().equals(expectedSettings)
+                            && view.route().size() == 2 && !mc.player.isCreative() && !mc.player.isSpectator(),
+                            "Hosted deployment mismatch");
+                    LOG.info("BA_CLIENT {} ACTIVE role=NATO slots=2 survival=true", CAPACITY_MODE ? "CAPACITY" : "SQUAD");
+                    next(Step.DEPLOYMENT_HUD);
+                    return;
+                }
                 checkMap(mc, view);
                 if (run == 0) ACCESS.accepted();
                 LOG.info("BA_CLIENT role={} sector={} issuedSlots={} pausedSetup=true", role, view.objective().sector(), expected);
@@ -1070,7 +1159,7 @@ public final class HostedClientSmoke {
                 && row.remainingSoldiers() == 0 && row.remainingArrows() == 0
                 && row.soldierFallbacks() == 0 && row.targetingFailures() == 0
                 && (!MODS || row.arrowsFired() == 0)
-                && (!(CONTROL_MODE || COMBAT_MODE) || row.rifleShots() == 0)
+                && (!(CONTROL_MODE || COMBAT_MODE) || row.rifleShots() == (ROSTER_COMBAT ? 1 : 0))
                 && (winner == Role.NONE || row.spectatorSeconds() > 0 && row.natoPlayerSeconds() == 0
                         && row.edcPlayerSeconds() == 0 && row.watcherSeconds() == 0),
                 "Unexpected final observations " + row);
@@ -1181,6 +1270,13 @@ public final class HostedClientSmoke {
         try (NativeImage frame = replayOpening) {
             replayOpening = null;
             frame.writeToFile(Path.of(System.getenv("BA_CLIENT_HOME"), "frames", run + "-REPLAY_ACTIVE.png"));
+        }
+    }
+
+    private static void deploymentFrame(Minecraft mc, String name) throws IOException {
+        require(deployment != null && (SQUAD_MODE ^ CAPACITY_MODE), "Unexpected deployment frame");
+        try (var frame = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+            frame.writeToFile(Path.of(System.getenv("BA_CLIENT_HOME"), "frames", name + ".png"));
         }
     }
 
