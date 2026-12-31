@@ -16,6 +16,9 @@ profiles = {
     "culling": [(8942303,"entityculling-neoforge-1.11.2-mc1.21.1.jar")],
     "ferrite": [(5850121,"ferritecore-7.0.2-neoforge.jar")],
 }
+pins={"5830452":"5e7752c97876d87411e3760bcc573cc431f43c453722e6959fa7fe54db1b01ca","5850121":"235e2081dfe050d7642b0d432a786668f079168505ba5d6bf0ec70c962a36539","5991573":"3ce905a272dee92696f0b45e58671f53d93e8c86877dd1c2cdc0e22b0481c14d","7014357":"72daad5bc9d5ba9b2e66b59b566db9937c222ace45b2426f94973fd0eaa92b08","7389814":"dbe5de45f5cd60c0e5e47af14e6d564534a98456e973cf670cb881f6938eee92","8043123":"a9c9b429d6980aec20ceaf2ce35858d3505ec1463904906b7a94e91767f72057","8661706":"38d7df6ef4912283c2271f180d8f34918ba456b589648f48295e77c6715ff498","8942303":"3983b981da4a0583c7e58184a8631a23e56cc3b81f4cb53491ca600382879b82","10062610":"f9be461836d5253d07636e67212874cc8b028b307933ce0c4a6bb6c48110783b","10218629":"86735c7895658d6cdfb39495551fcea2255e620618af4a1fe04d8f2383d55d2e"}
+profiles["play"]=profiles["movement"]+profiles["sound"]+profiles["culling"]+profiles["ferrite"]
+profiles["builder"]=profiles["play"]+profiles["worldedit"]
 profile=sys.argv[1]
 folder=Path(os.environ["RUNNER_TEMP"])/"compat"
 evidence=Path("evidence/optional.txt")
@@ -29,6 +32,7 @@ for num,name in profiles[profile]:
     jar=folder/name
     url=f"https://edge.forgecdn.net/files/{num//1000}/{num%1000}/{quote(name)}"
     subprocess.run(["curl","-gfsSL","--retry","2","--max-time","120","--proto","=https","--max-filesize","80000000",url,"-o",str(jar)],check=True)
+    if hashlib.sha256(jar.read_bytes()).hexdigest()!=pins[str(num)]: raise ValueError("unexpected file digest")
     with zipfile.ZipFile(jar) as z:
         meta=tomllib.loads(z.read("META-INF/neoforge.mods.toml").decode("utf-8-sig"))
     mod=meta["mods"][0]["modId"]
@@ -67,13 +71,3 @@ probe="""for (var k : mc.options.keyMappings) {
                 });
                 """
 replace(driver,before,probe+before)
-if profile in ("hitmarkers","control"):
-    before="playerShots++;"
-    replace(driver,before,"""if (playerShots < 3) {
-                              try (var optionalFrame=Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
-                                  optionalFrame.writeToFile(Path.of(System.getenv("BA_CLIENT_HOME"),"aim"+playerShots+".png"));
-                              }
-                          }
-                          """+before)
-    replace("main/hosted-combat.sh",'log="$output/steps.log"',"""trap 'for aim in "$BA_CLIENT_HOME"/aim*.png; do if [[ -f "$aim" ]]; then cp "$aim" "$output/"; fi; done' EXIT
-log="$output/steps.log" """)
