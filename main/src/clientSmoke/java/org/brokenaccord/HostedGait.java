@@ -32,7 +32,9 @@ import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.event.RenderLivingEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.living.LivingDamageEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.brokenaccord.client.RiflemanRenderer;
 import org.brokenaccord.locomotion.client.PillagerLocomotion.Outcome;
@@ -57,6 +59,9 @@ public final class HostedGait {
     private Soldier subject, ally;
     private Pillager control;
     private int elapsed, dead, discharges, deathEvents;
+    private int damageSequence;
+    private final java.util.IdentityHashMap<net.minecraft.world.damagesource.DamageSource, Integer> damageSources =
+            new java.util.IdentityHashMap<>();
     private boolean returningFire, casualtyVerified, profileVerified;
     private BlockPos point;
     private Vec3 from;
@@ -165,10 +170,43 @@ public final class HostedGait {
         actor.moveTo(pos.x, pos.y, pos.z, forward.getOpposite().toYRot(), 0);
     }
 
+    // Observe the original hits even if another listener causes a nested, unattributed death.
+    // A preceding hit must never substitute for the actual killer.
+    @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
+    public void incoming(LivingIncomingDamageEvent event) {
+        if (server.isSameThread() && event.getEntity() == subject)
+            damage("incoming", event.getSource(), event.getAmount(), event.isCanceled());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void applied(LivingDamageEvent.Post event) {
+        if (server.isSameThread() && event.getEntity() == subject)
+            damage("post", event.getSource(), event.getNewDamage(), false);
+    }
+
+    private void damage(String stage, net.minecraft.world.damagesource.DamageSource source, float amount, boolean canceled) {
+        var direct = source.getDirectEntity();
+        var projectile = direct instanceof net.minecraft.world.entity.projectile.Projectile p ? p : null;
+        var owner = projectile == null ? null : projectile.getOwner();
+        int serial = damageSources.computeIfAbsent(source, ignored -> damageSources.size() + 1);
+        BrokenAccord.LOG.info("BA_CLIENT GAIT DAMAGE seq={} stage={} tick={} age={} subject={} source={} type={} attacker={} direct={} directId={} projectile={} owner={} owned={} amount={} health={} canceled={}",
+                ++damageSequence, stage, server.getTickCount(), elapsed, subject.getUUID(), serial, source.getMsgId(),
+                actor(source.getEntity()), direct == null ? "none" : direct.getClass().getSimpleName(),
+                direct == null ? -1 : direct.getId(), projectile == null ? -1 : projectile.getId(), actor(owner),
+                owner != null && owner == ally, amount, subject.getHealth(), canceled);
+    }
+
+    private String actor(net.minecraft.world.entity.Entity entity) {
+        if (entity == null) return "none";
+        if (entity == ally || entity == subject) return entity.getUUID().toString();
+        return "other";
+    }
+
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
     public void casualty(LivingDeathEvent event) {
         if (!server.isSameThread() || event.getEntity() != subject) return;
         var source = event.getSource();
+        damage("death", source, 0, event.isCanceled());
         var direct = source.getDirectEntity();
         boolean owned = direct instanceof net.minecraft.world.entity.projectile.Projectile p && p.getOwner() == ally;
         BrokenAccord.LOG.info("BA_CLIENT GAIT SOURCE count={} age={} type={} attacker={} direct={} projectileOwner={} canceled={}",
