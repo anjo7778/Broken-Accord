@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from profile_evidence import check_resources, extras
+from profile_evidence import check_resources, extras, paired_trial, timed_empty_ticks
 
 if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("Hosted Actions only")
@@ -146,11 +146,15 @@ for directory in sys.argv[1:]:
             sys.exit(f"Cannot match {variant}: different {key}")
     samples[variant] = row
 
-deltas = {}
+deltas, pairs = {}, {}
 for left, right in (("lithium", "baseline"), ("targeting", "baseline"),
                     ("both", "lithium"), ("both", "targeting")):
-    deltas[left + "_minus_" + right] = {
+    name = left + "_minus_" + right
+    deltas[name] = {
         k: round(samples[left][k] - samples[right][k], 3)
-        for k in ("tickP95Ms", "frameIntervalP95Ms")}
+        for k in ("tickP95Ms", "frameIntervalP95Ms", "tickP99Ms", "frameIntervalP99Ms")}
+    pairs[name] = paired_trial(samples[left], samples[right])
+empty = {variant: timed_empty_ticks(row) for variant, row in samples.items()}
 print(json.dumps(dict(scope="hosted spectator diagnostic only", origin=origin, conditions=conditions,
-                      observedDeltaMs=deltas, variants=samples), indent=2, allow_nan=False))
+                      observedDeltaMs=deltas, observedPairs=pairs, timedEmptyTicks=empty, variants=samples),
+                 indent=2, allow_nan=False))

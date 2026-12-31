@@ -192,21 +192,23 @@ final class Battle {
         return player.level() == level && player.position().distanceToSqr(pos) < 0.01;
     }
 
-    String supply(ServerPlayer player, boolean override) {
+    record Supply(boolean issued, String message) {}
+
+    Supply supply(ServerPlayer player, boolean override) {
         UUID id = player.getUUID();
         Side side = team(player);
         if (side == null || player.level() != level || player.isSpectator() || player.isCreative() || !player.isAlive())
-            return "Join in Survival or Adventure in the battle dimension.";
-        if (rifleman.arriving(id)) return BattleMenu.RESPAWN_PENDING;
-        if (!override && !rifleman.pending(id)) return "No pending rifleman kit.";
+            return new Supply(false, "Join in Survival or Adventure in the battle dimension.");
+        if (rifleman.arriving(id)) return new Supply(false, BattleMenu.RESPAWN_PENDING);
+        if (!override && !rifleman.pending(id)) return new Supply(false, "No pending rifleman kit.");
         var inventory = player.getInventory();
         boolean[] empty = new boolean[inventory.items.size()];
         for (int i = 0; i < empty.length; i++) empty[i] = inventory.getItem(i).isEmpty();
         Rifleman.Slots slots = Rifleman.slots(inventory.selected, empty);
-        if (slots == null) return "Free two inventory slots, then use " + (override ? "/ba kit." : "/ba supply.");
+        if (slots == null) return new Supply(false, "Free two inventory slots, then use " + (override ? "/ba kit." : "/ba supply."));
         Weapons.Kit kit = weapons.kit(side);
         if (kit.supply().getCount() > kit.supply().getMaxStackSize())
-            return "The ammo stack exceeds the installed pack limit. No items changed.";
+            return new Supply(false, "The ammo stack exceeds the installed pack limit. No items changed.");
         inventory.setItem(slots.weapon(), kit.weapon());
         inventory.setItem(slots.ammunition(), kit.supply());
         inventory.setChanged();
@@ -214,7 +216,8 @@ final class Battle {
         rifleman.issued(id);
         String weapon = kit.rifle() ? (side == Side.NATO ? "M4A1" : "AK-47") : "Bow";
         String location = slots.weapon() < 9 ? "hotbar slot " + (slots.weapon() + 1) : "your inventory";
-        return weapon + " in " + location + " with " + kit.supply().getCount() + (kit.rifle() ? " spare rounds." : " arrows.");
+        return new Supply(true, weapon + " in " + location + " with " + kit.supply().getCount()
+                + (kit.rifle() ? " spare rounds." : " arrows."));
     }
 
     private void spawn(Slot slot) {

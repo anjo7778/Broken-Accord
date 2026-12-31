@@ -107,15 +107,8 @@ final class MenuController {
             return new Reply(false, live, requested == null ? "Select battle settings." : requested.problem());
         Side side = action == Action.NATO ? Side.NATO : action == Action.EDC ? Side.EDC : null;
         if (start) {
-            // Preflight only after confirmation. Previewing must not generate chunks or issue equipment.
-            Sector first = game.preview(p).getFirst();
-            for (Side team : Side.values()) {
-                if (first.spawn(p.serverLevel(), team, 2) == null)
-                    return new Reply(false, live, "No clear " + team + " spawn. Choose a flatter area.");
-            }
-            if (game.plan.isEmpty()) game.defaultPlan(p);
-            if (game.start(source, requested.botsPerSide(), requested.tickets(), requested.secondsPerSector()) == 0)
-                return new Reply(false, snapshot(p), "Could not start a battle here.");
+            String problem = game.start(p, requested.botsPerSide(), requested.tickets(), requested.secondsPerSector());
+            if (!problem.isEmpty()) return new Reply(false, live, problem);
             match = BrokenAccord.battle;
         }
         boolean accepted = true;
@@ -142,8 +135,9 @@ final class MenuController {
                 if (!accepted) notice = "Spawn blocked. Try again when there is space.";
             }
             case SUPPLY -> {
-                notice = match.supply(p, false);
-                accepted = !match.rifleman.pending(p.getUUID());
+                var supply = match.supply(p, false);
+                notice = supply.message();
+                accepted = supply.issued();
             }
             case LEAVE -> match.leave(p.getUUID());
             case END -> game.stop();

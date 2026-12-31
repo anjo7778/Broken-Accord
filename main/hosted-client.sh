@@ -169,6 +169,7 @@ java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/F
 echo "::endgroup::"
 [[ $(grep -Fc 'BA_CLIENT SETTINGS PASS saved=4 defaultsRestored=true vanilla=true pausedBattleUnchanged=true' "$output/steps.log") == 1 ]] || exit 1
 [[ $(grep -Fc 'BA_CLIENT NAVIGATION PASS savedWorld=true stopped=true standardTitle=true restoredTitle=true' "$output/steps.log") == 1 ]] || exit 1
+[[ $(grep -Fc 'BA_CLIENT COMMANDS PASS blockedStarts=3 missingPlan=1 supplyDenied=5 directSwitchDenied=1 sides=NATO,EDC,NATO kits=1' "$output/steps.log") == 1 ]] || exit 1
 [[ $(grep -Fc 'BA_CLIENT PREFLIGHT PASS scripted=true blocked=1 moved=1 duplicateDeploy=1 slots=0,1,2 kits=1 rejoined=true' "$output/steps.log") == 1 ]] || exit 1
 [[ $(grep -Fc 'BA_CLIENT MIDROUND PASS role=NATO sameSave=true stopped=true idle=true minSpanTicks=40 staleActors=0' "$output/steps.log") == 1 ]] || exit 1
 arrow_count=0

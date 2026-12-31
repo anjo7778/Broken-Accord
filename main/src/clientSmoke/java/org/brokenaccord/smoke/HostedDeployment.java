@@ -43,6 +43,16 @@ final class HostedDeployment {
                     : reply.message().equals(previous.reason(action))), name);
     }
 
+    private void command(String command, int expected) {
+        var source = player.createCommandSourceStack().withSuppressedOutput();
+        try {
+            int result = server.getCommands().getDispatcher().execute(command, source);
+            check(result == expected, command + " returned " + result);
+        } catch (com.mojang.brigadier.exceptions.CommandSyntaxException error) {
+            throw new IllegalStateException("Could not dispatch " + command, error);
+        }
+    }
+
     private List<ItemStack> copy() {
         return player.getInventory().items.stream().map(ItemStack::copy).toList();
     }
@@ -68,7 +78,13 @@ final class HostedDeployment {
         check(sky.allows(Action.NATO) && !blocked.accepted() && blocked.message().contains("No clear NATO spawn")
                 && blocked.view().stage() == Stage.SETUP && blocked.view().revision().equals(sky.revision()),
                 "unsupported_spawn");
+        command("ba play", 0);
+        command("ba play edc", 0);
+        command("ba demo", 0);
+        check(sky.equals(read()), "failed_start_mutated_setup");
         player.teleportTo(level, anchor.x() + 0.5, anchor.y(), anchor.z() + 0.5, 0, 0);
+        // An explicit start needs an authored plan even when automatic deployment would succeed.
+        command("ba start 4 31 120", 0);
         rejected(sky, Action.NATO, "moved_preview");
         var empty = read();
         check(empty.stage() == Stage.SETUP && empty.freeSlots() >= 4 && !empty.route().equals(sky.route())
@@ -98,12 +114,16 @@ final class HostedDeployment {
                     && joined.view().reason(Action.SUPPLY).contains("two inventory slots"), "full");
             rejected(full, Action.NATO, "duplicate_deploy");
             rejected(joined.view(), Action.SUPPLY, "zero_slots");
+            command("ba supply", 0);
+            command("ba kit", 0);
             unchanged(packed, -1, -1);
 
             inv.setItem(a, ItemStack.EMPTY);
             var one = read();
             check(one.freeSlots() == 1 && !one.allows(Action.SUPPLY), "one_slot");
             rejected(one, Action.SUPPLY, "partial_kit");
+            command("ba supply", 0);
+            command("ba kit", 0);
             check(inv.getItem(a).isEmpty(), "partial_write");
             unchanged(packed, a, -1);
 
@@ -144,6 +164,23 @@ final class HostedDeployment {
         check(match != null && match.equals(BrokenAccord.profileCounters(level).get("matchId"))
                 && inv.selected == selected, "same_match");
         unchanged(after, -1, -1);
+        command("ba supply", 0);
+        command("ba play edc", 0);
+        check(read().role() == Role.NATO, "unauthorized_switch");
+        command("ba leave", 1);
+        command("ba play edc", 1);
+        var defender = read();
+        check(defender.role() == Role.EDC && !defender.allows(Action.SUPPLY), "defend");
+        unchanged(after, -1, -1);
+        command("ba leave", 1);
+        command("ba play", 1);
+        var attacker = read();
+        check(attacker.role() == Role.NATO && !attacker.allows(Action.SUPPLY)
+                && attacker.objective().tickets() == workload.tickets() && attacker.route().equals(back.view().route())
+                && match.equals(BrokenAccord.profileCounters(level).get("matchId")) && inv.selected == selected,
+                "attack");
+        unchanged(after, -1, -1);
+        LogUtils.getLogger().info("BA_CLIENT COMMANDS PASS blockedStarts=3 missingPlan=1 supplyDenied=5 directSwitchDenied=1 sides=NATO,EDC,NATO kits=1");
         LogUtils.getLogger().info("BA_CLIENT PREFLIGHT PASS scripted=true blocked=1 moved=1 duplicateDeploy=1 slots=0,1,2 kits=1 rejoined=true");
     }
 

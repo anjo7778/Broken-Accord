@@ -2,7 +2,7 @@
 import json
 import os
 import sys
-from profile_evidence import check_battle, check_fixture, check_sample, expected
+from profile_evidence import check_battle, check_fixture, check_sample, expected, paired_trial, timed_empty_ticks
 from target_evidence import OUTCOMES
 from pathlib import Path
 from statistics import median
@@ -58,6 +58,7 @@ for variant in variants:
     summary["variants"][variant] = {
         "medianOfP95Ms": {k: median(row[k] for row in rows) for k in metrics},
         "tickBudgetExceeded": any(row["tickP95Ms"] > 50 for row in rows),
+        "timedEmptyTicks": [timed_empty_ticks(row) for row in rows],
         "processCpuSeconds": [row.get("processCpuSeconds") for row in rows],
         "rosterEvidence": [{k: row.get(k) for k in ("sampleId", "matchId", "rosterTrace",
                             "startBattleTick", "endBattleTick", "startSector", "endSector",
@@ -76,29 +77,6 @@ for variant in variants:
     }
 
 
-def paired_trial(left, right, repeat):
-    # Compare the actual work alongside each timing pair. An order that requires
-    # a local scan counts even if that scan finds no valid target.
-    a, b = left["battle"], right["battle"]
-    cpu_a, cpu_b = left.get("processCpuSeconds"), right.get("processCpuSeconds")
-    return {
-        "repeat": repeat,
-        "leftSample": left["sampleId"],
-        "rightSample": right["sampleId"],
-        "delta": {
-            "onePercentLowFps": round(left["onePercentLowFps"] - right["onePercentLowFps"], 3),
-            "processCpuSeconds": None if None in (cpu_a, cpu_b) else round(cpu_a - cpu_b, 3),
-            "sampledHeapBytes": left["sampledHeapBytes"] - right["sampledHeapBytes"],
-            "startBattleTick": left["startBattleTick"] - right["startBattleTick"],
-            "ticks": left["ticks"] - right["ticks"],
-            "endSector": left["endSector"] - right["endSector"],
-            "orders": a["orders"] - b["orders"],
-            "fallbackPercentagePoints": round(100 * (a["fallbackScans"] / a["orders"]
-                                                       - b["fallbackScans"] / b["orders"]), 3),
-        },
-    }
-
-
 for left, right in (("lithium", "baseline"), ("targeting", "baseline"),
                     ("both", "lithium"), ("both", "targeting")):
     name = left + "_minus_" + right
@@ -107,6 +85,6 @@ for left, right in (("lithium", "baseline"), ("targeting", "baseline"),
         for k in (*metrics, "tickP99Ms", "frameIntervalP99Ms")
     }
     summary["pairedTrials"][name] = [
-        paired_trial(samples[left, i], samples[right, i], i) for i in repeats
+        {"repeat": i, **paired_trial(samples[left, i], samples[right, i])} for i in repeats
     ]
 print(json.dumps(summary, indent=2, allow_nan=False))

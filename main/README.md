@@ -21,7 +21,9 @@ Use a disposable single-player world on Easy, Normal or Hard. Start on flat, cle
 
 Use `/ba play edc` to defend with the fictional EDC and its AK-47 or bow. Either play command can join a round already in progress. When a plan exists without a running battle, play reuses its positions and starts with the default 8 bots per side, 30 tickets and 120-second timer. Use `/ba reset` to start somewhere else.
 
-**Inventory effects.** One standard issue per life in a battle. Leaving and rejoining does not refresh it. Starting a new battle can grant another kit. Issued weapons and supplies remain ordinary items when the round ends, so this changes survival progression. No additional armor or equipment mod is required.
+**Spawn checks.** For a battle with bots, the menu and commands look for at least one clear position on each side of the first sector before starting. A failed automatic start leaves you free to move and try again. With a custom plan, clear the blocked spawn or use `/ba reset` to replace the plan. Later sectors, room for a full wave and the path to the objective still depend on terrain.
+
+**Inventory effects.** One standard issue per life in a battle. To switch sides, leave first. You keep your current gear when you switch or rejoin. Neither action grants a second kit. Starting a new battle can grant another kit. Issued weapons and supplies remain ordinary items when the round ends, so this changes survival progression. No additional armor or equipment mod is required.
 
 ### Other ways to play
 
@@ -39,7 +41,7 @@ Use `/ba play edc` to defend with the fictional EDC and its AK-47 or bow. Either
 | Command | Effect |
 | --- | --- |
 | `/ba play`, `/ba play nato`, `/ba play edc` | Start or join as a rifleman. NATO is the default. |
-| `/ba supply` | Collect an outstanding rifleman kit after freeing two slots. |
+| `/ba supply` | Collect an outstanding rifleman kit after freeing two slots. Both supply commands report failure if no kit is issued. |
 | `/ba demo` | Start a two-sector AI-only demonstration. Requires cheats and an empty plan. |
 | `/ba watch` | Follow the HUD only, without camera movement. |
 | `/ba spectate` | While in Spectator mode, leave your faction and follow the active sector from above. |
@@ -47,7 +49,7 @@ Use `/ba play edc` to defend with the fictional EDC and its AK-47 or bow. Either
 | `/ba deploy` | Teleport to the current faction spawn. Respawning there is automatic in the battle dimension when space is clear. |
 | `/ba leave` | Remove membership or observer HUD. Logout also removes membership. |
 | `/ba sector <radius>` | Append a sector of radius 3–10 at your position and facing. Up to 12 in one dimension. |
-| `/ba start <bots> <tickets> <seconds>` | 0–32 bots per side, 1–1000 tickets and 10–3600 seconds per sector. These input limits do not imply tested capacity. |
+| `/ba start <bots> <tickets> <seconds>` | Start a defined plan in its dimension. 0–32 bots per side, 1–1000 tickets and 10–3600 seconds per sector. These input limits do not imply tested capacity. |
 | `/ba kit` | Issue an extra kit to two free slots. Requires cheats. Repeatable, with no inventory rollback. |
 | `/ba stop` | End the battle, remove live soldiers and tracked arrows, release the active chunk ticket and retain the plan. |
 | `/ba reset` | Stop and forget all sectors. |
@@ -78,7 +80,9 @@ One in-memory battle and sector plan in the current single-player world. No terr
 
 The hosted GameTests include two more controlled checks. One removes both soldiers, then checks the living world roster and slot accounting every tick through the 80-tick NATO and 140-tick EDC replacements. Both delays start at the next roster update. Early or late recovery, missing observations, a sector change or a spawn retry fails that fixture. The other puts one NATO soldier and one stationary, high-health EDC target on either side of a solid wall in the disposable arena. It requires no shots before the wall clears and real damage afterward. With TaCZ it reads the magazine plus chamber across a full 30-round cycle and requires a fresh gun, a 50-tick wait and another shot. This checks the mod's replacement mechanic. Native TaCZ reload animation remains unverified.
 
-[857fef8](https://github.com/anjo7778/Broken-Accord/actions/runs/52955539276/job/163957140586) subsequently advanced to main with 224 Jupiter cases and both ordinary clients passing. [Standalone](https://github.com/anjo7778/Broken-Accord/actions/runs/52955539276/job/163955492097) and [modded](https://github.com/anjo7778/Broken-Accord/actions/runs/52955539276/job/163955492233) clients checked map geometry from actual menu replies without drawing a live map. A [separate renderer check](https://github.com/anjo7778/Broken-Accord/actions/runs/52953515149/job/163948675353) used synthetic positions. On [7d32468](https://github.com/anjo7778/Broken-Accord/actions/runs/52957677542), the [standalone](https://github.com/anjo7778/Broken-Accord/actions/runs/52957677542/job/163962563633) and [modded](https://github.com/anjo7778/Broken-Accord/actions/runs/52957677542/job/163962563554) development clients quit during an active NATO round with four soldiers per side. Both reopened the same disposable save with idle setup and found no surviving battle actors in the sampled area across at least 40 ticks. The [additional inventory and stale preview checks](MENU.md#save-and-quit-during-an-active-nato-round) await hosted verification.
+[857fef8](https://github.com/anjo7778/Broken-Accord/actions/runs/52955539276/job/163957140586) subsequently advanced to main with 224 Jupiter cases and both ordinary clients passing. [Standalone](https://github.com/anjo7778/Broken-Accord/actions/runs/52955539276/job/163955492097) and [modded](https://github.com/anjo7778/Broken-Accord/actions/runs/52955539276/job/163955492233) clients checked map geometry from actual menu replies without drawing a live map. A [separate renderer check](https://github.com/anjo7778/Broken-Accord/actions/runs/52953515149/job/163948675353) used synthetic positions. On [7d32468](https://github.com/anjo7778/Broken-Accord/actions/runs/52957677542), the [standalone](https://github.com/anjo7778/Broken-Accord/actions/runs/52957677542/job/163962563633) and [modded](https://github.com/anjo7778/Broken-Accord/actions/runs/52957677542/job/163962563554) development clients quit during an active NATO round with four soldiers per side. Both reopened the same disposable save with idle setup and found no surviving battle actors in the sampled area across at least 40 ticks.
+
+On [67af2ed](https://github.com/anjo7778/Broken-Accord/actions/runs/52959695524), both [standalone](https://github.com/anjo7778/Broken-Accord/actions/runs/52959695524/job/163969243492) and [modded](https://github.com/anjo7778/Broken-Accord/actions/runs/52959695524/job/163969243514) clients passed the [deployment and supply checks](MENU.md#save-and-quit-during-an-active-nato-round). A blocked menu start left setup intact. A full inventory deferred the kit until two slots were available, and rejoining NATO left the inventory unchanged. Both clients then repeated the active Save and Quit check. The new command checks await hosted verification.
 
 ### Optional native soldier reload experiment
 

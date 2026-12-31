@@ -86,6 +86,37 @@ def check_sample(data, variant, seconds, mode, trial="none", *, allow_casualties
         sys.exit("Unusable sample: " + ", ".join(failures))
 
 
+def paired_trial(left, right):
+    # Compare the actual work alongside each timing pair. An order that requires
+    # a local scan counts even if that scan finds no valid target.
+    a, b = left["battle"], right["battle"]
+    cpu_a, cpu_b = left.get("processCpuSeconds"), right.get("processCpuSeconds")
+    return {
+        "leftSample": left["sampleId"],
+        "rightSample": right["sampleId"],
+        "delta": {
+            "onePercentLowFps": round(left["onePercentLowFps"] - right["onePercentLowFps"], 3),
+            "processCpuSeconds": None if None in (cpu_a, cpu_b) else round(cpu_a - cpu_b, 3),
+            "sampledHeapBytes": left["sampledHeapBytes"] - right["sampledHeapBytes"],
+            "startBattleTick": left["startBattleTick"] - right["startBattleTick"],
+            "ticks": left["ticks"] - right["ticks"],
+            "endSector": left["endSector"] - right["endSector"],
+            "orders": a["orders"] - b["orders"],
+            "fallbackPercentagePoints": round(100 * (a["fallbackScans"] / a["orders"]
+                                                       - b["fallbackScans"] / b["orders"]), 3),
+        },
+    }
+
+
+def timed_empty_ticks(data):
+    """Only use validated traces. Count [advance, due) inside (start, end]."""
+    stop = data["endBattleTick"] + 1
+    transfers = sum(min(stop, gap["due"]) - gap["advance"] for gap in data["redeployments"])
+    # Casualty intervals, when permitted, must finish in the measured window.
+    casualties = sum(gap["emptyTicks"] for gap in data.get("casualtyGaps", []))
+    return {"redeployment": transfers, "casualties": casualties}
+
+
 def check_resources(data):
     heap, limit = data.get("sampledHeapBytes"), data.get("heapLimit")
     if type(heap) is not int or type(limit) is not int or not 0 < heap <= limit:

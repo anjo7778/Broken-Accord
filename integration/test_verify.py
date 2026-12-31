@@ -385,8 +385,9 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 303)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 348)
             for cls in ("pathrecovery.PathRecoveryTest", "editorpreview.EditorPreviewServiceTest",
+                        "editorgateway.EditorSessionGatewayTest", "griddeployment.GridDeploymentTest",
                         "cover.CoverSelectorTest", "spawnreview.SpawnReviewTest",
                         "client.BattleMapTest", "terrainsampling.SamplingPolicyTest", "villageadapter.VillageAdapterTest"):
                 suite = directory / f"TEST-{cls}.xml"

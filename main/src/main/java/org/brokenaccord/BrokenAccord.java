@@ -147,7 +147,7 @@ public final class BrokenAccord {
         }
         player.sendSystemMessage(Component.literal("Rejoined " + match.team(player) + "."));
         if (match.rifleman.pending(player.getUUID()))
-            player.sendSystemMessage(Component.literal(match.supply(player, false)));
+            player.sendSystemMessage(Component.literal(match.supply(player, false).message()));
     }
 
     private void logout(PlayerEvent.PlayerLoggedOutEvent event) {
@@ -223,15 +223,18 @@ public final class BrokenAccord {
                 .then(literal("demo").requires(s -> s.hasPermission(2)).executes(c -> {
                     var p = c.getSource().getPlayerOrException();
                     if (battle != null || !plan.isEmpty()) return fail(c.getSource(), "Use /ba reset before a demo.");
-                    defaultPlan(p);
-                    return start(c.getSource(), 8, 30, 120);
+                    return startCommand(c.getSource(), p, 8, 30, 120);
                 }))
                 .then(literal("start").requires(s -> s.hasPermission(2))
                         .then(argument("bots", IntegerArgumentType.integer(0, 32))
                         .then(argument("tickets", IntegerArgumentType.integer(1, 1000))
                         .then(argument("seconds", IntegerArgumentType.integer(10, 3600))
-                                .executes(c -> start(c.getSource(), IntegerArgumentType.getInteger(c, "bots"),
-                                        IntegerArgumentType.getInteger(c, "tickets"), IntegerArgumentType.getInteger(c, "seconds")))))))
+                                .executes(c -> {
+                                    if (plan.isEmpty()) return fail(c.getSource(), "Define sectors first with /ba sector.");
+                                    return startCommand(c.getSource(), c.getSource().getPlayerOrException(),
+                                            IntegerArgumentType.getInteger(c, "bots"), IntegerArgumentType.getInteger(c, "tickets"),
+                                            IntegerArgumentType.getInteger(c, "seconds"));
+                                })))))
                 .then(literal("stop").executes(c -> {
                     if (battle == null) return fail(c.getSource(), "No battle.");
                     stop();
@@ -250,27 +253,17 @@ public final class BrokenAccord {
                 new Sector(p.blockPosition().relative(p.getDirection(), 32), p.getDirection(), 6));
     }
 
-    void defaultPlan(ServerPlayer p) {
-        if (!plan.isEmpty()) return;
-        field = p.serverLevel();
-        plan.addAll(preview(p));
-        menu.invalidate();
-    }
-
     int play(CommandSourceStack source, ServerPlayer p, Side side) {
         if (!p.isAlive() || p.isCreative() || p.isSpectator())
             return fail(source, "Play in Survival or Adventure. For observation use /ba demo.");
         if (battle == null) {
-            if (field != null && field != p.level()) return fail(source, "Return to the planned dimension or use /ba reset.");
-            if (p.level().getDifficulty() == Difficulty.PEACEFUL) return fail(source, "Choose Easy, Normal or Hard for AI soldiers.");
-            if (plan.isEmpty()) defaultPlan(p);
-            if (start(source, 8, 30, 120) == 0) return 0;
+            if (startCommand(source, p, 8, 30, 120) == 0) return 0;
         }
         if (battle.level != p.level()) return fail(source, "Return to the active battle dimension.");
         if (battle.team(p) != null && battle.team(p) != side) return fail(source, "Use /ba leave before changing sides.");
         if (battle.team(p) == null && join(source, p, side) == 0) return 0;
         battle.rifleman.enlist(p.getUUID());
-        if (battle.rifleman.pending(p.getUUID())) p.sendSystemMessage(Component.literal(battle.supply(p, false)));
+        if (battle.rifleman.pending(p.getUUID())) p.sendSystemMessage(Component.literal(battle.supply(p, false).message()));
         return ok(source, side == Side.NATO ? "Advance with NATO. Capture the marked sector."
                 : "Hold the marked sector with EDC.");
     }
@@ -285,16 +278,34 @@ public final class BrokenAccord {
         return ok(source, "Sector " + plan.size() + " at " + center.toShortString() + " toward " + p.getDirection());
     }
 
-    int start(CommandSourceStack source, int bots, int tickets, int seconds) {
-        if (battle != null || plan.isEmpty()) return fail(source, "Stop any battle and define sectors first.");
-        if (bots > 0 && field.getDifficulty() == Difficulty.PEACEFUL) return fail(source, "Bots require non-Peaceful difficulty.");
-        battle = new Battle(field, plan, bots, tickets, seconds);
-        menu.started(bots, tickets, seconds);
-        if (source.getEntity() instanceof ServerPlayer player && player.level() == field) {
-            if (player.isSpectator()) battle.spectate(player);
-            else battle.watchers.add(player.getUUID());
-        }
+    private int startCommand(CommandSourceStack source, ServerPlayer p, int bots, int tickets, int seconds) {
+        String problem = start(p, bots, tickets, seconds);
+        if (!problem.isEmpty()) return fail(source, problem);
         return ok(source, "NATO attacks. " + battle.round.status());
+    }
+
+    // Only confirmed actions enter here. A failed check must not pin an automatic route or open a round.
+    String start(ServerPlayer player, int bots, int tickets, int seconds) {
+        if (battle != null) return "Stop the current battle first.";
+        var level = player.serverLevel();
+        if (field != null && field != level) return "Return to the planned dimension or use /ba reset.";
+        var route = preview(player);
+        if (bots > 0) {
+            if (level.getDifficulty() == Difficulty.PEACEFUL) return "Choose Easy, Normal or Hard for AI soldiers.";
+            for (Side side : Side.values()) {
+                if (route.getFirst().spawn(level, side, 2) == null)
+                    return "No clear " + side + " spawn. " + (plan.isEmpty()
+                            ? "Choose a flatter area." : "Clear the first sector's spawn area or use /ba reset.");
+            }
+        }
+        Battle next = new Battle(level, route, bots, tickets, seconds);
+        if (plan.isEmpty()) plan.addAll(route);
+        field = level;
+        battle = next;
+        menu.started(bots, tickets, seconds);
+        if (player.isSpectator()) battle.spectate(player);
+        else battle.watchers.add(player.getUUID());
+        return "";
     }
 
     private int join(CommandSourceStack source, ServerPlayer p, Side team) {
@@ -314,8 +325,8 @@ public final class BrokenAccord {
 
     private int kit(CommandSourceStack source, ServerPlayer p, boolean override) {
         if (battle == null || battle.team(p) == null) return fail(source, "Join a faction first.");
-        if (!override && !battle.rifleman.pending(p.getUUID())) return fail(source, "No pending rifleman kit.");
-        return ok(source, battle.supply(p, override));
+        var result = battle.supply(p, override);
+        return result.issued() ? ok(source, result.message()) : fail(source, result.message());
     }
 
     private int ok(CommandSourceStack source, String text) {

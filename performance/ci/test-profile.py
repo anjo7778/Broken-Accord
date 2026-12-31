@@ -182,7 +182,9 @@ class ProfileEvidence(unittest.TestCase):
             log.write_text("BA_PROFILE_RESULT " + json.dumps(row | changes) + "\n", encoding="utf-8")
             self.invoke("check-profile.py", "baseline", log, automatic=True, failure=failure)
 
+        from profile_evidence import timed_empty_ticks
         check({}, None)
+        self.assertEqual(timed_empty_ticks(row), dict(redeployment=20, casualties=4))
         check(dict(emptyPolls=1, emptyPollTicks=[262], casualtyPolls=0,
                    casualtyGaps=[gap | dict(polls=0)]), None)
         for changes in (dict(steps=steps[:-1]), dict(due=401), dict(matchId=2), dict(sector=1),
@@ -397,11 +399,22 @@ class ProfileEvidence(unittest.TestCase):
         # A front advance on the final measured tick requires the full 20-tick follow-up.
         gap = {"matchId": 1, "from": 1, "to": 2, "advance": 1400, "due": 1420,
                "restored": 1420, "live": 16, "world": 16, "emptyTicks": 20, "polls": 0}
-        write(folders[-1], tickP95Ms=10, endSector=2, redeployments=[gap],
+        write(folders[-1], tickP95Ms=10, tickP99Ms=19, onePercentLowFps=24, sampledHeapBytes=380000,
+              endSector=2, redeployments=[gap],
               rosterObservedThroughTick=1420, postWindowTicks=20,
               rosterBoundary=dict(tick=1400, advance=1400, due=1420, live=0, world=0, restored=0))
         result = json.loads(self.invoke(script, *reversed(folders)))
         self.assertEqual(result["observedDeltaMs"]["both_minus_lithium"]["tickP95Ms"], -2)
+        self.assertEqual(result["observedDeltaMs"]["both_minus_lithium"]["tickP99Ms"], -3)
+        pair = result["observedPairs"]["both_minus_lithium"]
+        self.assertEqual(pair["leftSample"], "fixture-both-1")
+        self.assertEqual(pair["rightSample"], "fixture-lithium-1")
+        self.assertEqual(pair["delta"]["fallbackPercentagePoints"], -60)
+        self.assertEqual(pair["delta"]["endSector"], 1)
+        self.assertEqual(pair["delta"]["onePercentLowFps"], -2)
+        self.assertEqual(pair["delta"]["sampledHeapBytes"], -20000)
+        self.assertIsNone(pair["delta"]["processCpuSeconds"])
+        self.assertEqual(result["timedEmptyTicks"]["both"], dict(redeployment=1, casualties=0))
         self.assertEqual(result["variants"]["targeting"]["battle"]["providerTargets"], 900)
         self.assertEqual(result["variants"]["both"]["postWindowTicks"], 20)
         self.assertEqual(result["variants"]["both"]["ticks"], 1200)
@@ -477,7 +490,10 @@ class ProfileEvidence(unittest.TestCase):
         comparison = "targeting_minus_baseline"
         self.assertEqual(report["pairedDeltaMs"][comparison]["tickP99Ms"], [-5, 0, 0])
         self.assertEqual(report["pairedDeltaMs"][comparison]["frameIntervalP99Ms"], [-1, 0, 0])
+        self.assertEqual(report["variants"]["both"]["timedEmptyTicks"],
+                         [dict(redeployment=0, casualties=0)] * 3)
         pairs = report["pairedTrials"][comparison]
+        self.assertEqual([row["repeat"] for row in pairs], ["1", "2", "3"])
         self.assertEqual(pairs[0]["leftSample"], "fixture-targeting-1")
         self.assertEqual(pairs[0]["rightSample"], "fixture-baseline-1")
         self.assertEqual(pairs[0]["delta"], dict(onePercentLowFps=-1, processCpuSeconds=2.25,
