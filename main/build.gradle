@@ -39,6 +39,7 @@ if (smoke) {
     sourceSets.main.java.srcDir '../accessibility/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../editor-checks/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../player-checks/src/clientSmoke/java'
+    sourceSets.main.java.srcDir '../player-movement/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../gunplay/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../projectile-checks/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../ragdoll-checks/src/clientSmoke/java'
@@ -253,6 +254,7 @@ if (!smoke && !mapPreview) {
         source fileTree('../accessibility/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../editor-checks/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../player-checks/src/clientSmoke/java') { include '**/*.java' }
+        source fileTree('../player-movement/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../gunplay/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../projectile-checks/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../ragdoll-checks/src/clientSmoke/java') { include '**/*.java' }
@@ -345,6 +347,8 @@ tasks.named('jar') {
     exclude 'org/brokenaccord/HostedDeadline*.class', 'org/brokenaccord/SectorDeadlineGameTest*.class', 'org/brokenaccord/sectorclock/**'
     exclude 'org/brokenaccord/HostedCombatScene*.class'
     exclude 'org/brokenaccord/HostedPlayerCrossing*.class'
+    exclude 'org/brokenaccord/HostedPlayerMovement*.class', 'org/brokenaccord/MovementControls*.class',
+            'org/brokenaccord/MovementObserver*.class'
     exclude 'org/brokenaccord/HostedSquadDeployment*.class', 'org/brokenaccord/HostedDeployment*.class'
     exclude 'org/brokenaccord/HostedCapacity*.class', 'org/brokenaccord/HostedGait*.class'
     exclude 'org/brokenaccord/HostedLaneTrial*.class', 'org/brokenaccord/HostedLanePair*.class'

@@ -49,6 +49,9 @@ jobs:
           bash -n main/hosted-control.sh
           bash -n main/hosted-soak.sh
           bash -n main/hosted-player-demo.sh
+          bash -n ci/player-movement.sh
+          bash -n integration/gore_public_api.sh
+          bash -n main/hosted-player-movement.sh
           bash -n performance/ci/stage-profile.sh
           bash -n performance/ci/stage-capacity-search.sh
           bash -n performance/ci/spectator.sh
@@ -58,6 +61,7 @@ jobs:
           python3 -B soak/test_validate.py -v
           python3 -B packaged-soak/test_check.py -v
           python3 -B integration/test_gait.py -v
+          python3 -B integration/test_player_movement.py -v
           python3 -B -m performance.ci.test_soak_windows -v
           python3 -B -m unittest -v integration.test_player_demo
       - name: Run suite and check fresh evidence
@@ -375,6 +379,62 @@ jobs:
             evidence/deadline-${{ matrix.host }}/deadline-*.png
           retention-days: 14
           if-no-files-found: error
+  player-movement:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[player-movement]') &&
+      !contains(github.event.head_commit.message, '[packaged-soak]') &&
+      !contains(github.event.head_commit.message, '[packaged-preflight]') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [base, movement]
+    env:
+      BA_PLAYER_MOVEMENT: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Verify pinned client dependencies
+        id: movement_pins
+        run: bash ci/player-movement.sh
+      - name: Exercise player movement and end the live round
+        id: exercise
+        run: bash main/hosted-player-movement.sh
+      - name: Bind capture list to original frames and clean shutdown
+        run: python3 -B integration/player_movement.py "evidence/player-movement-$BA_PLAYER_MOVEMENT"
+      - name: Report bounded startup diagnostics on client failure
+        if: failure() && steps.exercise.outcome == 'failure'
+        run: python3 -B integration/client_failure.py
+      - name: Render movement previews for manual review
+        if: always() && steps.exercise.outcome != 'skipped'
+        run: java -Djava.awt.headless=true integration/MovementPreview.java
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-movement-${{ matrix.profile }}-${{ github.run_attempt }}
+          path: |
+            evidence/player-movement-${{ matrix.profile }}/steps.log
+            evidence/player-movement-${{ matrix.profile }}/frames/*.png
+            evidence/player-movement-${{ matrix.profile }}/frames.json
+          retention-days: 14
+          if-no-files-found: error
+      - name: Inventory public Gore event, API and configuration signatures
+        if: always() && matrix.profile == 'base' && steps.movement_pins.outcome == 'success'
+        run: bash integration/gore_public_api.sh
   gait:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&

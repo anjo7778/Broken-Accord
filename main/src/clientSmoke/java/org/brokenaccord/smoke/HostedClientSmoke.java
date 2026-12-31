@@ -36,6 +36,7 @@ import org.brokenaccord.HostedIsolatedScene;
 import org.brokenaccord.HostedControlScene;
 import org.brokenaccord.HostedCombatScene;
 import org.brokenaccord.HostedPlayerCrossing;
+import org.brokenaccord.HostedPlayerMovement;
 import org.brokenaccord.HostedDeployment;
 import org.brokenaccord.HostedDeadline;
 import org.brokenaccord.HostedGait;
@@ -69,6 +70,7 @@ public final class HostedClientSmoke {
         SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT, DEADLINE,
+        MOVEMENT_SETUP, MOVEMENT,
         ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING, GAIT, CAPACITY_LIMIT, DEPLOYMENT_SETUP, DEPLOYMENT_HUD, SQUAD_BATTLE, CAPACITY_BATTLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
@@ -108,6 +110,12 @@ public final class HostedClientSmoke {
     private static final boolean ROSTER_COMBAT = COMBAT_MODE && "roster".equals(System.getenv("BA_RAGDOLL_COMBAT"));
     private static final boolean CROSSING_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_CROSSING"));
     private static HostedPlayerCrossing crossing;
+    private static final String MOVEMENT_PROFILE = System.getenv("BA_PLAYER_MOVEMENT");
+    private static final boolean MOVEMENT_MODE = MOVEMENT_PROFILE != null;
+    private static final Settings MOVEMENT_SETTINGS = new Settings(1, 30, 120);
+    private static HostedPlayerMovement movement;
+    private static net.minecraft.client.player.LocalPlayer movementOwner;
+    private static volatile boolean movementDeath;
     private static final boolean GAIT_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_GAIT"));
     private static HostedGait gait;
     private static final boolean SQUAD_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_SQUAD_DEPLOY"));
@@ -173,6 +181,7 @@ public final class HostedClientSmoke {
             if (Util.getMillis() - started > 180_000L) {
                 throw new IllegalStateException("Timed out in " + step + " with screen " + mc.screen);
             }
+            require(!movementDeath, "Death during movement observation");
             advance(mc, run < ROLES.length ? ROLES[run] : Role.SPECTATE);
         } catch (Exception | LinkageError e) {
             if (COMBAT_MODE) combatInput(mc, "beforeAbort");
@@ -233,9 +242,11 @@ public final class HostedClientSmoke {
                 LOG.warn("BA_CLIENT failure frame unavailable", frameError);
             }
             step = Step.DONE;
-            if (deadline != null || scene != null || controlScene != null || combatScene != null || crossing != null || deployment != null || gait != null) {
+            if (movement != null || deadline != null || scene != null || controlScene != null || combatScene != null
+                    || crossing != null || deployment != null || gait != null) {
                 try {
-                    (deadline != null ? deadline.abort() : gait != null ? gait.abort(mc) : deployment != null ? deployment.abort() : crossing != null ? crossing.abort(mc)
+                    (movement != null ? movement.abort(mc) : deadline != null ? deadline.abort()
+                            : gait != null ? gait.abort(mc) : deployment != null ? deployment.abort() : crossing != null ? crossing.abort(mc)
                             : combatScene != null ? combatScene.closeAsync(false)
                             : controlScene != null ? controlScene.closeAsync() : scene.closeAsync()).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                             .whenComplete((unused, problem) -> mc.execute(() -> {
@@ -276,6 +287,14 @@ public final class HostedClientSmoke {
                         "Refusing to use a world outside the isolated client home");
                 require(ModList.get().isLoaded("tacz") == MODS && ModList.get().isLoaded("activeragdoll") == expectedRagdoll(),
                         "Unexpected gameplay mods");
+                if (MOVEMENT_MODE) {
+                    boolean extra = "movement".equals(MOVEMENT_PROFILE);
+                    require((extra || "base".equals(MOVEMENT_PROFILE)) && MODS && ISOLATED_MODE && !DEADLINE_MODE
+                            && !GAIT_MODE && !CONTROL_MODE && !COMBAT_MODE && !SQUAD_MODE && !CROSSING_MODE
+                            && !CAPACITY_MODE && "false".equals(System.getenv("BA_LATE_OBSERVATION"))
+                            && ModList.get().isLoaded("tacz_lean_crawl") == extra
+                            && ModList.get().isLoaded("playeranimator") == extra, "Wrong movement profile");
+                }
                 menu = Arrays.stream(mc.options.keyMappings)
                         .filter(key -> "key.brokenaccord.battle_menu".equals(key.getName())).findFirst().orElseThrow();
                 if (ISOLATED_MODE) {
@@ -319,6 +338,19 @@ public final class HostedClientSmoke {
                         && view.settings().equals(Settings.DEFAULT) && view.ragdoll() == expectedRagdoll(),
                         "Unexpected setup " + view);
                 require(!mc.player.isCreative() && !mc.player.isSpectator(), "Expected Survival");
+                if (MOVEMENT_MODE) {
+                    var server = mc.getSingleplayerServer();
+                    require(server != null && server.isSingleplayer() && !server.isPublished()
+                            && "Broken Accord Demo".equals(server.getWorldData().getLevelName())
+                            && server.getWorldPath(LevelResource.ROOT).toRealPath().equals(
+                                    mc.gameDirectory.toPath().toRealPath().resolve("saves/Broken Accord Demo")),
+                            "Expected a private movement demo");
+                    movementOwner = mc.player;
+                    initialFree = view.freeSlots();
+                    typeSetting(mc, "Bots per side", 8, MOVEMENT_SETTINGS.botsPerSide());
+                    next(Step.MOVEMENT_SETUP);
+                    return;
+                }
                 if (SQUAD_MODE || CAPACITY_MODE) {
                     initialFree = view.freeSlots();
                     deployment = new HostedDeployment(mc, CAPACITY_MODE);
@@ -359,6 +391,9 @@ public final class HostedClientSmoke {
                 typeSetting(mc, "NATO tickets", 30, 1000);
                 typeSetting(mc, "Bots per side", 257, 256);
                 next(Step.DEPLOYMENT_SETUP);
+            }
+            case MOVEMENT_SETUP -> {
+                if (visible(mc, "BattleSetupScreen") && paused(mc)) press(mc, "Choose side", Step.SIDE);
             }
             case DEPLOYMENT_SETUP -> {
                 if (!visible(mc, "BattleSetupScreen") || !paused(mc)) return;
@@ -411,7 +446,8 @@ public final class HostedClientSmoke {
             }
             case ACTIVE -> {
                 if (deployment != null) deployment.tick(mc);
-                if (!visible(mc, "", deployment != null ? 0 : 1000) || mc.isPaused() || mc.player == null) return;
+                if (!visible(mc, "", deployment != null || MOVEMENT_MODE ? 0 : 1000)
+                        || mc.isPaused() || mc.player == null) return;
                 View view = read();
                 if (view == null) return;
                 require(view.stage() == Stage.ACTIVE && view.role() == role && view.objective() != null
@@ -419,6 +455,17 @@ public final class HostedClientSmoke {
                 int expected = role == Role.SPECTATE ? 0 : 2;
                 require(initialFree - view.freeSlots() == expected, "Unexpected issued slots " + view.freeSlots());
                 if (expected > 0 && !kitVisible(mc)) return;
+                if (MOVEMENT_MODE) {
+                    require(role == Role.NATO && view.settings().equals(MOVEMENT_SETTINGS)
+                            && view.route().size() == 2 && mc.player == movementOwner && mc.player.isAlive()
+                            && !mc.player.isCreative() && !mc.player.isSpectator() && !BattleClient.pending(),
+                            "Movement deployment mismatch");
+                    LOG.info("BA_CLIENT MOVEMENT ACTIVE profile={} role=NATO slots=2 bots=1 tickets=30 seconds=120 survival=true",
+                            MOVEMENT_PROFILE);
+                    movement = new HostedPlayerMovement(mc, view);
+                    next(Step.MOVEMENT);
+                    return;
+                }
                 if (deployment != null) {
                     var expectedSettings = CAPACITY_MODE ? HostedDeployment.CAPACITY : HostedDeployment.SETTINGS;
                     require(role == Role.NATO && view.settings().equals(expectedSettings)
@@ -437,6 +484,14 @@ public final class HostedClientSmoke {
                     next(Step.PLAYER_CHECK);
                     return;
                 }
+                KeyMapping.click(menu.getDefaultKey());
+                next(Step.MENU);
+            }
+            case MOVEMENT -> {
+                require(mc.player == movementOwner && mc.player.isAlive() && mc.screen == null
+                        && !mc.player.isCreative() && !mc.player.isSpectator(), "Movement player changed");
+                if (movement.tick(mc)) return;
+                require(releasedMovement(mc) && kitVisible(mc), "Input or kit changed before End");
                 KeyMapping.click(menu.getDefaultKey());
                 next(Step.MENU);
             }
@@ -549,7 +604,8 @@ public final class HostedClientSmoke {
                 if (pausedView == null) return;
                 require(pausedView.stage() == Stage.ACTIVE && pausedView.role() == Role.NATO
                         && pausedView.objective() != null && !BattleClient.pending(), "Missing paused NATO battle");
-                press(mc, "Settings", Step.OPTIONS);
+                if (MOVEMENT_MODE) press(mc, "End battle...", Step.END);
+                else press(mc, "Settings", Step.OPTIONS);
             }
             case OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, SETTINGS_BACK -> {
                 if (!visible(mc, "BattleOptionsScreen") || !paused(mc)) return;
@@ -595,6 +651,16 @@ public final class HostedClientSmoke {
                 if (view == null) return;
                 require(view.stage() == Stage.SETUP && view.role() == Role.NONE && view.objective() == null,
                         "Battle did not stop " + view);
+                if (MOVEMENT_MODE) {
+                    if (!verifiedRound(mc, Role.NONE, 0)) return;
+                    require(previousMatch == 1 && !movementDeath && mc.player == movementOwner && mc.player.isAlive()
+                            && !mc.player.isCreative() && !mc.player.isSpectator() && releasedMovement(mc)
+                            && initialFree - view.freeSlots() == 2 && kitVisible(mc), "Movement teardown failed");
+                    LOG.info("BA_CLIENT MOVEMENT END profile={} cleaned=true", MOVEMENT_PROFILE);
+                    step = Step.DONE;
+                    mc.stop();
+                    return;
+                }
                 if (!verifiedRound(mc, Role.NONE, run < 2 ? 1 : 0)) return;
                 if (ISOLATED_MODE) {
                     ISOLATED.close();
@@ -1004,6 +1070,30 @@ public final class HostedClientSmoke {
             }
             case DONE -> { }
         }
+    }
+
+    private static boolean releasedMovement(Minecraft mc) {
+        var keys = mc.options;
+        return !BattleClient.pending() && !menu.isDown() && !keys.keyUp.isDown() && !keys.keyDown.isDown()
+                && !keys.keyLeft.isDown() && !keys.keyRight.isDown() && !keys.keyJump.isDown()
+                && !keys.keyShift.isDown() && !keys.keySprint.isDown() && !keys.keyUse.isDown()
+                && !keys.keyAttack.isDown() && !keys.keyDrop.isDown() && !keys.keyInventory.isDown()
+                && Arrays.stream(keys.keyMappings).noneMatch(k -> k.getName().startsWith("key.tacz") && k.isDown());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void movementCasualty(LivingDeathEvent event) {
+        if (!MOVEMENT_MODE || !(event.getEntity().level() instanceof net.minecraft.server.level.ServerLevel level)
+                || !level.getServer().isSameThread()) return;
+        if (event.getEntity() instanceof net.minecraft.server.level.ServerPlayer) movementDeath = true;
+        else if (event.getEntity() instanceof net.minecraft.world.entity.monster.Pillager)
+            LOG.info("BA_CLIENT MOVEMENT AI_LOSS tick={}", level.getServer().getTickCount());
+    }
+
+    @SubscribeEvent
+    public static void movementStopped(net.neoforged.neoforge.event.server.ServerStoppedEvent event) {
+        if (MOVEMENT_MODE && event.getServer().isSingleplayer())
+            LOG.info("BA_CLIENT MOVEMENT SERVER_STOPPED profile={} playerDeath={}", MOVEMENT_PROFILE, movementDeath);
     }
 
     private static void typeSetting(Minecraft mc, String label, int previous, int value) {

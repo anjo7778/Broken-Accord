@@ -296,6 +296,7 @@ class EvidenceTests(unittest.TestCase):
                         "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
+                        "gunplay/MovementRifle",
                         "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
                         "reload/ReloadReader", "isolated/IsolatedReview",
                         "late/HostedLateObservation", "late/LateReview",
@@ -304,11 +305,13 @@ class EvidenceTests(unittest.TestCase):
                         "control/HostedCombatObservation", "control/CombatReview",
                         "HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
                         "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
+                        "HostedPlayerMovement", "MovementControls", "MovementObserver",
                         "HostedSquadDeployment")
             for name in expected:
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene",
                                                      "HostedControlScene", "HostedCombatScene",
                                                      "HostedPlayerCrossing", "HostedDeployment",
+                                                     "HostedPlayerMovement", "MovementControls", "MovementObserver",
                                                      "HostedCapacity", "HostedGait", "HostedDeadline", "HostedSquadDeployment",
                                                      "smoke/HostedDeployment") else isolated
                 path = folder / f"{name}.class"
@@ -330,6 +333,7 @@ class EvidenceTests(unittest.TestCase):
                 leaked.rmdir()
                 for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
                               "HostedCombatScene", "HostedPlayerCrossing", "HostedBotReload",
+                              "HostedPlayerMovement", "MovementControls", "MovementObserver",
                               "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
                               "SectorDeadlineGameTest", "HostedSquadDeployment",
                               "HostedSquadTrial", "HostedLaneTrial", "HostedLanePair"):

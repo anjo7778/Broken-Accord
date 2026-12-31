@@ -157,6 +157,9 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedControlScene",
                                          "org/brokenaccord/HostedCombatScene",
                                          "org/brokenaccord/HostedPlayerCrossing",
+                                         "org/brokenaccord/HostedPlayerMovement",
+                                         "org/brokenaccord/MovementControls",
+                                         "org/brokenaccord/MovementObserver",
                                          "org/brokenaccord/HostedDeployment",
                                          "org/brokenaccord/HostedCapacity",
                                          "org/brokenaccord/HostedGait",
@@ -475,6 +478,7 @@ def heavy(log):
 def smoke_outputs(build):
     scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
               "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
+              "HostedPlayerMovement", "MovementControls", "MovementObserver",
               "HostedSquadDeployment")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
@@ -491,6 +495,7 @@ def smoke_outputs(build):
                  "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
+                 "gunplay/MovementRifle",
                  "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
                  "reload/ReloadReader", "isolated/IsolatedReview",
                  "late/HostedLateObservation", "late/LateReview",
