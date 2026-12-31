@@ -28,6 +28,7 @@ final class MovementControls {
     private final MovementRifle rifle;
     private final EnumSet<Button> held = EnumSet.noneOf(Button.class);
     private final List<KeyMapping> changed;
+    private final KeyMapping crawl;
     private final Pointer display;
     private final Function keyEvent, sync, queryKeys;
     private boolean remapped;
@@ -69,6 +70,10 @@ final class MovementControls {
         requireBinding(o.keySprint, Button.PRONE);
         String prefix = "key.tacz_lean_crawl.";
         requireMapping("key.tacz.crawl.desc", Button.CRAWL, true);
+        var onC = Arrays.stream(o.keyMappings).filter(k -> key(Button.CRAWL).equals(k.getKey())).toList();
+        BrokenAccord.LOG.info("BA_CLIENT MOVEMENT C_BINDINGS keys={}", onC.stream().map(KeyMapping::getName).toList());
+        if (onC.size() != 1) throw new IllegalStateException("Ambiguous C binding");
+        crawl = onC.getFirst();
         requireMapping(prefix + "lean_left", Button.LEFT, movement);
         requireMapping(prefix + "lean_right", Button.RIGHT, movement);
         requireMapping(prefix + "prone", Button.PRONE, movement);
@@ -136,6 +141,11 @@ final class MovementControls {
             if ((glfwGetKey(window, b.code) == GLFW_PRESS) != held.contains(b)) return false;
         }
         return true;
+    }
+
+    boolean crawlMappingDown() {
+        requireBinding(crawl, Button.CRAWL);
+        return crawl.isDown();
     }
 
     void report(String phase) {

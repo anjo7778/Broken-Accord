@@ -16,6 +16,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.ViewportEvent;
 import net.neoforged.neoforge.common.NeoForge;
@@ -23,6 +24,7 @@ import org.brokenaccord.MovementControls.Button;
 import org.brokenaccord.MovementObserver.Sample;
 import org.brokenaccord.client.BattleClient;
 import org.brokenaccord.smoke.gunplay.MovementRifle;
+import org.lwjgl.glfw.GLFW;
 
 import static org.brokenaccord.MovementControls.Button.*;
 
@@ -32,7 +34,9 @@ public final class HostedPlayerMovement {
     // and a second press to leave a toggle are distinct observations.
     private enum Phase {
         STAND(6), BODY(4), WALK(12, FORWARD), SPRINT(14, FORWARD, Button.SPRINT),
-        RUN(44, FORWARD, Button.SPRINT), STOP(12), DUCK(10, CROUCH), DUCK_VIEW(4, CROUCH),
+        RUN(44, FORWARD, Button.SPRINT), STOP(12),
+        C_FIRST(20, CRAWL), C_FIRST_WALK(20, CRAWL, FORWARD), C_FIRST_RELEASE(20),
+        DUCK(10, CROUCH), DUCK_VIEW(4, CROUCH),
         RISE(12), DUCK_TAP(2, CROUCH), UPRIGHT(10), ADS(16, AIM), LEAN_L(12, AIM, LEFT), LEFT_BODY(5, AIM, LEFT),
         L_RELEASE(12, AIM), L_TAP(2, AIM, LEFT), L_CENTER(12, AIM),
         LEAN_R(12, AIM, RIGHT), RIGHT_BODY(5, AIM, RIGHT),
@@ -73,6 +77,10 @@ public final class HostedPlayerMovement {
     private float roll, neutralRoll, leftRoll, rightRoll;
     private boolean prone, crawl, nativeLow, nativeCrawl;
     private double walkSpeed;
+    private int cPress, cRelease, cHeld, cMapped, cRender;
+    private Sample beforeC, settledC, movedC;
+    private double cTravel, localCTravel;
+    private String firstResult;
 
     public HostedPlayerMovement(Minecraft mc, BattleMenu.View view) throws IOException {
         server = mc.getSingleplayerServer();
@@ -116,6 +124,13 @@ public final class HostedPlayerMovement {
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void input(InputEvent.Key event) {
+        if (event.getKey() != GLFW.GLFW_KEY_C) return;
+        if (event.getAction() == GLFW.GLFW_PRESS) cPress++;
+        if (event.getAction() == GLFW.GLFW_RELEASE) cRelease++;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
     public void angles(ViewportEvent.ComputeCameraAngles event) {
         angles++;
         roll = event.getRoll();
@@ -149,6 +164,10 @@ public final class HostedPlayerMovement {
             return true;
         }
         ticks++;
+        if (phase == Phase.C_FIRST || phase == Phase.C_FIRST_WALK || phase == Phase.TACZ || phase == Phase.TACZ_WALK) {
+            cHeld++;
+            if (keys.crawlMappingDown()) cMapped++;
+        }
         if (ticks == 1 || ticks == phase.ticks || ticks == phase.ticks + 60) keys.report(phase.name());
         check(ticks < phase.ticks + 95, "Stalled or missing response " + s);
         if (ticks < phase.ticks) return true;
@@ -160,7 +179,10 @@ public final class HostedPlayerMovement {
                 requestedAngle = angles;
             }
             if (renders <= requested || angles <= requestedAngle) return true;
-            capture(mc, s);
+            // The extra pre-aim sequence measures order dependence. Keep the original
+            // 32 screenshots including the full post-Ctrl C sequence in both jobs.
+            if (phase != Phase.C_FIRST && phase != Phase.C_FIRST_WALK && phase != Phase.C_FIRST_RELEASE)
+                capture(mc, s);
         }
         Phase next = advance(mc, s);
         if (next == null) return false;
@@ -176,6 +198,13 @@ public final class HostedPlayerMovement {
         clientStart = player.position();
         requested = -1;
         mc.options.setCameraType(phase.camera());
+        if (phase == Phase.C_FIRST || phase == Phase.TACZ) {
+            keys.verifyReleased();
+            check(s.upright() && s.still() >= 3 && s.aim() < 0.05, "Bad native C starting pose");
+            beforeC = s;
+            cRender = renders;
+            cMapped = cHeld = cPress = cRelease = 0;
+        }
         keys.hold(phase.buttons);
         BrokenAccord.LOG.info("BA_CLIENT MOVEMENT PHASE name={} serverTick={} pos={} held={}",
                 phase, s.tick(), s.position(), java.util.Arrays.toString(phase.buttons));
@@ -183,7 +212,7 @@ public final class HostedPlayerMovement {
 
     private boolean ready(Sample s) {
         return switch (phase) {
-            case STAND, BODY, STOP, UPRIGHT, REST, UP_AGAIN, RECOVERED, FINAL ->
+            case STAND, BODY, STOP, C_FIRST_RELEASE, UPRIGHT, REST, UP_AGAIN, RECOVERED, FINAL ->
                     s.upright() && s.still() >= 3 && s.aim() < 0.05 && player.getPose() == Pose.STANDING;
             case WALK -> s.upright() && !player.isSprinting() && distance(s) > 0.7;
             case SPRINT, RUN -> s.sprint() && player.isSprinting() && distance(s) > 1;
@@ -246,9 +275,19 @@ public final class HostedPlayerMovement {
             case LOW_WALK -> crawl = lowTravel(s);
             case UP -> { if (s.upright()) return Phase.UP_AGAIN; }
             case UP_AGAIN -> keys.verifyReleased();
-            case TACZ -> nativeLow = s.low();
-            case TACZ_WALK -> nativeCrawl = lowTravel(s);
+            case C_FIRST, TACZ -> {
+                settledC = s;
+                if (phase == Phase.TACZ) nativeLow = s.low();
+            }
+            case C_FIRST_WALK, TACZ_WALK -> {
+                movedC = s;
+                cTravel = distance(s);
+                localCTravel = player.position().subtract(clientStart).horizontalDistance();
+                if (phase == Phase.TACZ_WALK) nativeCrawl = lowTravel(s);
+            }
+            case C_FIRST_RELEASE -> firstResult = nativeResult("first", s);
             case C_RELEASE -> { if (s.upright()) return Phase.RECOVERED; }
+            case RECOVERED -> check(nativeResult("second", s).equals(firstResult), "C changed with input order");
             case FINAL -> {
                 keys.verifyReleased();
                 check(centered() && !player.isSprinting() && !player.isCrouching() && player.onGround()
@@ -257,7 +296,7 @@ public final class HostedPlayerMovement {
                 BrokenAccord.LOG.info("BA_CLIENT MOVEMENT ACTIONS leftDelta={} rightDelta={} opposingRoll={} ctrlLow={} ctrlTravel={} cLow={} cTravel={} visual=REVIEW_REQUIRED",
                         leftRoll, rightRoll, lean, prone, crawl, nativeLow, nativeCrawl);
                 if (!nativeLow || !nativeCrawl)
-                    BrokenAccord.LOG.info("BA_CLIENT MOVEMENT INCONCLUSIVE binding=key.tacz.crawl.desc low={} travel={}", nativeLow, nativeCrawl);
+                    BrokenAccord.LOG.info("BA_CLIENT MOVEMENT UNSUPPORTED binding=key.tacz.crawl.desc low={} travel={} trials=2", nativeLow, nativeCrawl);
                 if (movement) check(lean && prone && crawl, "Movement controls inconclusive; inspect original frames");
                 else check(!lean && !prone && !crawl, "Control unexpectedly responded to unbound inputs");
                 close(mc, false);
@@ -273,6 +312,23 @@ public final class HostedPlayerMovement {
     }
 
     private boolean centered() { return Math.abs(roll - neutralRoll) < 1.0; }
+
+    private String nativeResult(String order, Sample end) {
+        keys.verifyReleased();
+        long total = end.tick() - beforeC.tick();
+        int low = end.lowTicks() - beforeC.lowTicks();
+        int upright = end.standingTicks() - beforeC.standingTicks();
+        int walkLowTicks = movedC.lowTicks() - settledC.lowTicks();
+        boolean allLow = walkLowTicks == movedC.tick() - settledC.tick();
+        String result = settledC.low() && movedC.low() && allLow && low >= 14 ? "observed"
+                : movement && upright == total && low == 0 ? "unsupported" : "inconclusive";
+        BrokenAccord.LOG.info("BA_CLIENT MOVEMENT NATIVE_C order={} result={} binding=key.tacz.crawl.desc key=key.keyboard.c glfw=true start={} settled={} moved={} end={} renders={} held={} mapped={} presses={} releases={} lowTicks={} standingTicks={} walkLowTicks={} serverTravel={} clientTravel={} released=true",
+                order, result, beforeC.tick(), settledC.tick(), movedC.tick(), end.tick(), renders - cRender,
+                cHeld, cMapped, cPress, cRelease, low, upright, walkLowTicks, cTravel, localCTravel);
+        check(cHeld >= 30 && cPress == 1 && cRelease == 1 && cTravel > 0.12 && localCTravel > 0.12
+                && !result.equals("inconclusive"), "Unresolved native C input " + order);
+        return result;
+    }
 
     private boolean lowTravel(Sample s) {
         return first.low() && s.low() && distance(s) > 0.12

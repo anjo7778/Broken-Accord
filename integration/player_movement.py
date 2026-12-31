@@ -20,6 +20,42 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+NATIVE_FIELDS = ("order result binding key glfw start settled moved end renders held mapped presses releases "
+                 "lowTicks standingTicks walkLowTicks serverTravel clientTravel released").split()
+
+
+def native_trial(fields, captures, index, profile):
+    require(list(fields) == NATIVE_FIELDS and index < 2, "invalid native C record")
+    order, anchor = (("first", "STOP"), ("second", "RECOVERED"))[index]
+    require(fields["order"] == order and len(captures) == PHASES.index(anchor) + 1,
+            "misplaced native C trial")
+    require(fields["binding"] == "key.tacz.crawl.desc" and fields["key"] == "key.keyboard.c"
+            and fields["glfw"] == fields["released"] == "true"
+            and fields["presses"] == fields["releases"] == "1", "unverified C delivery")
+    require(all(re.fullmatch(r"[0-9]+", fields[k]) for k in NATIVE_FIELDS[5:17]), "invalid C counts")
+    start, settled, moved, end, renders, held, mapped, _, _, low, standing, walking = (
+        int(fields[k]) for k in NATIVE_FIELDS[5:17])
+    require(start < settled < moved < end and renders >= 3 and held >= 30 and 0 <= mapped <= held
+            and low + standing <= end - start and 0 <= walking <= low, "invalid C sampling window")
+    for k in ("serverTravel", "clientTravel"):
+        travel = float(fields[k])
+        require(math.isfinite(travel) and travel > 0.12, "insufficient C travel")
+    if index == 0:
+        require(fields["start"] == captures[-1].get("tick"), "C before STOP")
+    else:
+        for key, phase in zip(("start", "settled", "moved", "end"),
+                              ("UP_AGAIN", "TACZ", "TACZ_WALK", "RECOVERED")):
+            require(fields[key] == captures[PHASES.index(phase)].get("tick"), "C tick mismatch")
+        walk = captures[PHASES.index("TACZ_WALK")]
+        require(all(fields[k] == walk.get(k) for k in ("serverTravel", "clientTravel")),
+                "C travel differs from captured walk")
+    if fields["result"] == "observed":
+        require(low >= 14 and walking == moved - settled, "partial low C walk")
+    else:
+        require(profile == "movement" and fields["result"] == "unsupported"
+                and low == walking == 0 and standing == end - start, "ambiguous C response")
+
+
 def review(folder, profile):
     require(profile in ("base", "movement") and folder.name == "player-movement-" + profile,
             "unexpected movement profile")
@@ -27,19 +63,29 @@ def review(folder, profile):
     seen = set()
     observed = ended = False
     actions = None
-    inconclusive = False
+    bound = unsupported = False
+    trials = []
     captures = []
     for line in (folder / "steps.log").read_text(encoding="utf-8").splitlines():
         require(not line.startswith(("BA_CLIENT FAIL ", "BA_CLIENT DEATH ")), "failed or dead player")
         if not line.startswith("BA_CLIENT MOVEMENT "):
             continue
         _, _, kind, *tokens = line.split()
-        if kind not in ("FRAME", "ACTIONS", "INCONCLUSIVE", "OBSERVED", "END"):
+        require(kind != "INCONCLUSIVE", "inconclusive native C")
+        if kind not in ("FRAME", "ACTIONS", "C_BINDINGS", "NATIVE_C", "UNSUPPORTED", "OBSERVED", "END"):
             continue
         pairs = [token.split("=", 1) for token in tokens if "=" in token]
         fields = dict(pairs)
         require(len(fields) == len(pairs), "duplicate movement field")
-        if kind == "FRAME":
+        if kind == "C_BINDINGS":
+            require(not bound and not captures and tokens == ["keys=[key.tacz.crawl.desc]"],
+                    "ambiguous or late C binding")
+            bound = True
+        elif kind == "NATIVE_C":
+            require(bound and len(fields) == len(tokens), "unbound or malformed native C")
+            native_trial(fields, captures, len(trials), profile)
+            trials.append(fields)
+        elif kind == "FRAME":
             name = fields.get("file", "")
             require(actions is None and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.png", name)
                     and name not in seen, "late, duplicate or invalid frame")
@@ -56,19 +102,24 @@ def review(folder, profile):
             expected = profile == "movement"
             require(opposing == expected and all(fields.get(k) == str(expected).lower()
                     for k in ("opposingRoll", "ctrlLow", "ctrlTravel")), "profile action mismatch")
-            require(all(fields.get(k) in ("true", "false") for k in ("cLow", "cTravel")),
-                    "missing native crawl observations")
+            require(len(trials) == 2 and trials[0]["result"] == trials[1]["result"]
+                    and int(trials[0]["end"]) < int(captures[PHASES.index("DUCK")].get("tick", "-1")),
+                    "missing, mixed or overlapping C trials")
+            require(fields.get("cLow") == fields.get("cTravel") == str(trials[0]["result"] == "observed").lower(),
+                    "inconsistent native C actions")
             actions = fields
-        elif kind == "INCONCLUSIVE":
-            require(actions is not None and not observed and not inconclusive
-                    and fields.get("binding") == "key.tacz.crawl.desc"
-                    and (fields.get("low"), fields.get("travel")) == (actions["cLow"], actions["cTravel"]),
-                    "inconsistent native crawl diagnostic")
-            inconclusive = True
+        elif kind == "UNSUPPORTED":
+            if profile == "base" and not captures and fields.get("reason") == "absent" and fields.get("binding") in {
+                    "key.tacz_lean_crawl." + key for key in ("lean_left", "lean_right", "prone")}:
+                continue
+            require(actions is not None and not observed and not unsupported and actions["cLow"] == "false"
+                    and tokens == ["binding=key.tacz.crawl.desc", "low=false", "travel=false", "trials=2"],
+                    "unexpected unsupported C diagnostic")
+            unsupported = True
         elif kind == "OBSERVED":
             require(not observed and actions is not None and fields.get("profile") == profile
                     and fields.get("frames") == str(len(names)), "missing or inconsistent observation")
-            require(inconclusive == ("false" in (actions["cLow"], actions["cTravel"])),
+            require(unsupported == (trials[0]["result"] == "unsupported"),
                     "missing or spurious native crawl diagnostic")
             require(all(fields.get(k) == "true" for k in ("walk", "sprint", "crouch", "aim", "released", "restored"))
                     and (fields.get("bullets"), fields.get("rounds"), fields.get("reserve")) == ("1", "29", "30"),
@@ -105,7 +156,7 @@ def review(folder, profile):
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         frames.append({"file": name, "sha256": digest, "phase": phase, "view": camera,
                        "tick": tick, "render": render})
-    return frames, actions, "inconclusive" if inconclusive else "observed"
+    return frames, actions, trials[0]["result"]
 
 
 if __name__ == "__main__":
@@ -118,5 +169,5 @@ if __name__ == "__main__":
     record.update(profile=profile, frames=frames, actions=actions, nativeCrawl=native, visualReview="pending")
     (folder / "frames.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(f"BA_MOVEMENT_INDEX profile={profile} frames={len(frames)} nativeCrawl={native} visualReview=pending")
-    if native == "inconclusive":
-        print("::warning::Native C crawl remains open. Retain the original frames for owner review.")
+    if native == "unsupported":
+        print("::warning::C stayed upright in both trials on this profile. Retain frames for owner review.")

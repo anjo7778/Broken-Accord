@@ -20,7 +20,8 @@ import org.brokenaccord.smoke.gunplay.MovementRifle;
 /** Passive integrated-server observations. Only immutable samples cross to the renderer. */
 public final class MovementObserver {
     record Sample(long tick, Vec3 position, Pose pose, double height, float eye, boolean sprint,
-                  boolean crouch, float aim, int rounds, int bullets, int still, float health) {
+                  boolean crouch, float aim, int rounds, int bullets, int still, float health,
+                  int lowTicks, int standingTicks) {
         boolean upright() { return pose == Pose.STANDING && !sprint && !crouch && height > 1.7; }
         boolean low() { return height < 1.2 && eye < 1.2; }
     }
@@ -125,8 +126,13 @@ public final class MovementObserver {
             require(displacement < 3.0, "Large movement discontinuity");
             if (displacement < 0.002) still = previous.still() + 1;
         }
-        return new Sample(tick, p.position(), p.getPose(), p.getBoundingBox().getYsize(), p.getEyeHeight(),
-                p.isSprinting(), p.isCrouching(), rifle.aim(p), rounds, bullets, still, p.getHealth());
+        double height = p.getBoundingBox().getYsize();
+        int low = previous == null ? 0 : previous.lowTicks();
+        int standing = previous == null ? 0 : previous.standingTicks();
+        if (height < 1.2 && p.getEyeHeight() < 1.2) low++;
+        if (height > 1.7 && p.getEyeHeight() > 1.5 && p.getPose() == Pose.STANDING && !p.isCrouching()) standing++;
+        return new Sample(tick, p.position(), p.getPose(), height, p.getEyeHeight(),
+                p.isSprinting(), p.isCrouching(), rifle.aim(p), rounds, bullets, still, p.getHealth(), low, standing);
     }
 
     void abort() {
