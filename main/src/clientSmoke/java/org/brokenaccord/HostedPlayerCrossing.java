@@ -44,6 +44,7 @@ public final class HostedPlayerCrossing {
     private boolean registered, stopping, checkingReplacement, checkStarted;
     private double previous;
     private int steps, strideTick;
+    private volatile int inputChanges;
 
     // Server thread.
     private Battle battle;
@@ -109,7 +110,7 @@ public final class HostedPlayerCrossing {
         battle = BrokenAccord.battle;
         // The replacement trial uses the live rifleman kit and the existing scripted death checks.
         command((respawn ? "ba play " : "ba join ") + (side == Side.NATO ? "nato" : "edc"));
-        // Both crossings face south. Only the replacement trial includes a death before walking.
+        // The initial player faces south. Only the replacement trial includes a death before walking.
         player.teleportTo(server.overworld(), player.getX(), player.getY(), player.getZ(), 0, 0);
         var counts = battle.profileCounters();
         match = counts.get("matchId");
@@ -210,7 +211,12 @@ public final class HostedPlayerCrossing {
                 } else {
                     check(firstBody != null && deadSeen && player.getUUID().equals(original.getUUID())
                             && original.isDeadOrDying() && !player.isRemoved(), "replacement life");
-                    check(!player.isCrouching() && !player.isSprinting(), "unexpected crossing posture");
+                    BrokenAccord.LOG.info("BA_CLIENT POSTURE side={} match={} index={} tick={} offsetMm={} crouch={} sprint={} pose={} inputChanges={}",
+                            shooter.side, match, replacementSamples + 1, sample.tick(),
+                            Math.round((player.getZ() - lane.start.z - 3) * 1000), player.isCrouching(),
+                            player.isSprinting(), player.getPose(), inputChanges);
+                    check(!player.isCrouching() && !player.isSprinting()
+                            && player.getPose() == net.minecraft.world.entity.Pose.STANDING, "unexpected crossing posture");
                     replacementSamples++;
                     BrokenAccord.LOG.info("BA_CLIENT ORDER side={} match={} index={} tick={} decision={} zMm={} offsetMm={} stepMm={} knownMm={} upright=true ammo={}",
                             shooter.side, match, replacementSamples, sample.tick(), decision.action(),
@@ -266,8 +272,8 @@ public final class HostedPlayerCrossing {
             player = replacement;
             priorHits = battle.hits;
             priorWaits = battle.lanes.waits;
-            // Face the same course on both sides. Do not change the redeployment location.
-            player.teleportTo(battle.level, player.getX(), player.getY(), player.getZ(), 0, 0);
+            // Face north and back across the same +Z lane. No forward double taps or position change.
+            player.teleportTo(battle.level, player.getX(), player.getY(), player.getZ(), 180, 0);
             BrokenAccord.LOG.info("BA_CLIENT LIFE REPLACED side={} match={} sameUuid=true changedObject=true tickets={} setupHits={}",
                     shooter.side, match, battle.round.tickets(), priorHits);
             arrange(false);
@@ -403,7 +409,7 @@ public final class HostedPlayerCrossing {
         if (!transition.isDone()) return true;
         transition.join();
         if (stopping) {
-            check(!mc.options.keyUp.isDown(), "input still held");
+            check(!mc.options.keyUp.isDown() && !mc.options.keyDown.isDown(), "input still held");
             if (++completed == 2) {
                 close(mc);
                 return false;
@@ -421,19 +427,29 @@ public final class HostedPlayerCrossing {
             var b = mc.level.getEntity(current.enemy);
             if (a == null || b == null || !a.getUUID().equals(current.ally) || !b.getUUID().equals(current.target)
                     || mc.player.position().distanceToSqr(current.start) >= 0.01 || !mc.player.onGround()
-                    || mc.player.getLookAngle().z < 0.99) return true;
+                    || (respawn ? -1 : 1) * mc.player.getLookAngle().z < 0.99) return true;
             previous = mc.player.getZ();
             strideTick = 0;
+            inputChanges = 0;
             walking = true;
         }
         double dz = mc.player.getZ() - previous;
         if (dz > 0.02) steps++;
         previous = mc.player.getZ();
         if (previous - current.start.z >= 5.5) released = true;
-        // Let more five-tick orders see the replacement cross. Pulse only the normal forward
-        // key, without changing posture, velocity, geometry, or any gameplay timing.
-        boolean forward = !respawn || previous - current.start.z >= 4.5 || strideTick++ % 3 == 0;
-        mc.options.keyUp.setDown(!released && forward);
+        if (respawn) {
+            // Pulsing back keeps the slower approach without double-tapping the sprint input.
+            int tick = ++strideTick;
+            boolean back = !released && (previous - current.start.z >= 4.5 || tick % 3 == 1);
+            check(!mc.options.keyUp.isDown() && !mc.options.keySprint.isDown() && !mc.options.keyShift.isDown(),
+                    "unexpected movement keys");
+            if (mc.options.keyDown.isDown() != back) {
+                mc.options.keyDown.setDown(back);
+                BrokenAccord.LOG.info("BA_CLIENT LANE_INPUT side={} match={} change={} clientStep={} back={} offsetMm={} crouch={} sprint={}",
+                        completed == 0 ? Side.NATO : Side.EDC, completed + 1, ++inputChanges, tick, back,
+                        Math.round((previous - current.start.z - 3) * 1000), mc.player.isCrouching(), mc.player.isSprinting());
+            }
+        } else mc.options.keyUp.setDown(!released);
         if (released && landed && Math.abs(dz) < 0.001) {
             int measured = steps;
             stopping = true;
@@ -457,6 +473,7 @@ public final class HostedPlayerCrossing {
 
     private void close(Minecraft mc) {
         mc.options.keyUp.setDown(false);
+        if (respawn) mc.options.keyDown.setDown(false);
         if (registered) NeoForge.EVENT_BUS.unregister(this);
         registered = false;
     }
