@@ -1,0 +1,14 @@
+name: Field systems review
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read NeoForge dependency declarations and selected feature names
+        run: python3 .github/inspect_field.py
