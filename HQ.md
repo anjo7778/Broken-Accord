@@ -1,6 +1,8 @@
 # Broken Accord HQ
 
-Target Minecraft 1.21.1, Forge 52.x, Java 21. Keep both projects independent. No required third-party gameplay mods. Preserve a synchronous path without the performance jar. Do not load NeoForge jars on Forge.
+Target Minecraft 1.21.1, NeoForge 21.1.x, Java 21. This supersedes earlier Forge instructions for all workers. Keep both projects independent and preserve a synchronous path without the performance jar.
+
+The intended gameplay setup includes Gore Ragdoll and TaCZ for NeoForge 1.21.1. Keep a standalone fallback for testing. Record exact versions and prerequisites. Test both mods together with soldier gunfire and deaths, then repeat with parallel targeting enabled. Report runtime compatibility only after observing it.
 
 ## First playable build
 

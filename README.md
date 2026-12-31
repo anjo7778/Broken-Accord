@@ -1,6 +1,8 @@
 # Broken Accord
 
-A Minecraft Forge 1.21.1 project for NATO vs Eurasian Defense Coalition battles. Breakthrough is the first mode. Attackers capture sectors in sequence before they exhaust their reinforcement tickets.
+A Minecraft 1.21.1 project for NeoForge 21.1.x and Java 21. NATO and the Eurasian Defense Coalition face off in Breakthrough. Attackers capture sectors in sequence before they exhaust their reinforcement tickets.
+
+Gore Ragdoll and TaCZ are planned integrations. Combined gameplay testing is pending.
 
 - main/ contains gameplay.
 - performance/ contains optional parallel battle calculations.
