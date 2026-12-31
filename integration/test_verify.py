@@ -306,12 +306,14 @@ class EvidenceTests(unittest.TestCase):
                         "HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
                         "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
                         "HostedPlayerMovement", "MovementControls", "MovementObserver",
+                        "HostedPlayerPacing", "PacingTrace",
                         "HostedSquadDeployment")
             for name in expected:
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene",
                                                      "HostedControlScene", "HostedCombatScene",
                                                      "HostedPlayerCrossing", "HostedDeployment",
                                                      "HostedPlayerMovement", "MovementControls", "MovementObserver",
+                                                     "HostedPlayerPacing", "PacingTrace",
                                                      "HostedCapacity", "HostedGait", "HostedDeadline", "HostedSquadDeployment",
                                                      "smoke/HostedDeployment") else isolated
                 path = folder / f"{name}.class"
@@ -334,6 +336,7 @@ class EvidenceTests(unittest.TestCase):
                 for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
                               "HostedCombatScene", "HostedPlayerCrossing", "HostedBotReload",
                               "HostedPlayerMovement", "MovementControls", "MovementObserver",
+                              "HostedPlayerPacing", "PacingTrace",
                               "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
                               "SectorDeadlineGameTest", "HostedSquadDeployment",
                               "HostedSquadTrial", "HostedLaneTrial", "HostedLanePair"):

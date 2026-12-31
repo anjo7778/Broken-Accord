@@ -49,6 +49,7 @@ jobs:
           bash -n main/hosted-control.sh
           bash -n main/hosted-soak.sh
           bash -n main/hosted-player-demo.sh
+          bash -n main/hosted-player-pacing.sh
           bash -n ci/player-movement.sh
           bash -n integration/gore_public_api.sh
           bash -n main/hosted-player-movement.sh
@@ -435,6 +436,59 @@ jobs:
       - name: Inventory public Gore event, API and configuration signatures
         if: always() && matrix.profile == 'base' && steps.movement_pins.outcome == 'success'
         run: bash integration/gore_public_api.sh
+  player-pacing:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[player-pacing]') &&
+      !contains(github.event.head_commit.message, '[packaged-soak]') &&
+      !contains(github.event.head_commit.message, '[packaged-preflight]') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [NATO, EDC]
+    env:
+      BA_PLAYER_PACING: ${{ matrix.role }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Check trace arithmetic before starting the client
+        shell: bash
+        run: |
+          classes=$(mktemp -d "$RUNNER_TEMP/pacing-checks-XXXXXXXX")
+          javac -d "$classes" player-pacing/src/clientSmoke/java/org/brokenaccord/PacingTrace.java player-pacing/checks/PacingTraceChecks.java
+          java -cp "$classes" org.brokenaccord.PacingTraceChecks | tee "$classes/checks.log"
+          grep -Fx 'BA_PACING_TRACE_CHECKS PASS' "$classes/checks.log"
+      - name: Verify pinned client dependencies
+        run: bash ci/mods.sh
+      - name: Measure initial contact and return to play
+        id: exercise
+        run: bash main/hosted-player-pacing.sh
+      - name: Report bounded startup diagnostics on client failure
+        if: failure() && steps.exercise.outcome == 'failure'
+        run: python3 -B integration/client_failure.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: player-pacing-${{ matrix.role }}-${{ github.run_attempt }}
+          path: |
+            evidence/player-pacing-${{ matrix.role }}/steps.log
+            evidence/player-pacing-${{ matrix.role }}/frames/*.png
+          retention-days: 14
+          if-no-files-found: error
   gait:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&

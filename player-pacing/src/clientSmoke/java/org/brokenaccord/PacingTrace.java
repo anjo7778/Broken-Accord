@@ -1,0 +1,87 @@
+package org.brokenaccord;
+
+import java.util.EnumMap;
+import java.util.Locale;
+
+/** One match. Only the first life and its immediate replacement are eligible. Times are JVM nanos. */
+final class PacingTrace {
+    enum Mark {
+        DEPLOY, INITIAL_INPUT, INITIAL_CONTROL, THREAT, DAMAGE, DEATH,
+        SCREEN, CLICK, RESPAWN, PLACEMENT, INPUT, CONTROL, RETURN_FIRE, RETURN_DAMAGE, REENGAGED,
+        SECOND_DEATH
+    }
+
+    private final EnumMap<Mark, Long> times = new EnumMap<>(Mark.class);
+    private boolean clear, earlyDamage, credited;
+
+    synchronized boolean mark(Mark key, long time) {
+        return times.putIfAbsent(key, time) == null;
+    }
+
+    synchronized boolean seen(Mark key) { return times.containsKey(key); }
+    synchronized void placementClear(boolean value) { clear = value; }
+    synchronized void earlyDamage() { earlyDamage = true; }
+    synchronized void creditedDeath() { credited = true; }
+
+    private boolean ordered(Mark... sequence) {
+        Long last = null;
+        for (Mark mark : sequence) {
+            Long now = times.get(mark);
+            if (now == null || last != null && now - last < 0) return false;
+            last = now;
+        }
+        return true;
+    }
+
+    private String millis(Mark from, Mark to) {
+        if (!ordered(from, to)) return "NA";
+        return String.format(Locale.ROOT, "%.3f", (times.get(to) - times.get(from)) / 1_000_000.0);
+    }
+
+    synchronized String status() {
+        if (!seen(Mark.DEPLOY)) return "NO_DEPLOY";
+        if (!seen(Mark.DEATH)) return "NO_DEATH";
+        if (!credited) return "UNATTRIBUTED_DEATH";
+        if (!ordered(Mark.DEPLOY, Mark.DEATH, Mark.SCREEN, Mark.CLICK, Mark.RESPAWN, Mark.PLACEMENT))
+            return "INCOMPLETE_RESPAWN";
+        if (seen(Mark.SECOND_DEATH) && !ordered(Mark.REENGAGED, Mark.SECOND_DEATH)) return "DIED_AGAIN";
+        if (!ordered(Mark.PLACEMENT, Mark.INPUT, Mark.CONTROL)) return "NO_CONTROL";
+        if (!clear || earlyDamage || ordered(Mark.RETURN_DAMAGE, Mark.CONTROL)
+                || ordered(Mark.RETURN_FIRE, Mark.CONTROL)) return "UNSAFE";
+        if (!ordered(Mark.CONTROL, Mark.RETURN_FIRE, Mark.REENGAGED))
+            return "NO_REENGAGEMENT";
+        if (!ordered(Mark.DEPLOY, Mark.THREAT, Mark.DEATH)) return "NO_FIRST_THREAT";
+        if (!ordered(Mark.DEPLOY, Mark.DAMAGE, Mark.DEATH)) return "NO_FIRST_DAMAGE";
+        if (!ordered(Mark.DEPLOY, Mark.INITIAL_INPUT, Mark.INITIAL_CONTROL, Mark.DEATH))
+            return "NO_INITIAL_CONTROL";
+        return "OBSERVED";
+    }
+
+    private String until(Mark key, long end) {
+        Long start = times.get(key);
+        return start == null || end - start < 0 ? "NA"
+                : String.format(Locale.ROOT, "%.3f", (end - start) / 1_000_000.0);
+    }
+
+    synchronized String elapsed(long end) {
+        return "deployEndMs=" + until(Mark.DEPLOY, end) + " deathEndMs=" + until(Mark.DEATH, end);
+    }
+
+    synchronized String intervals() {
+        return "status=" + status() + " deployThreatMs=" + millis(Mark.DEPLOY, Mark.THREAT)
+                + " deployDamageMs=" + millis(Mark.DEPLOY, Mark.DAMAGE)
+                + " deployControlMs=" + millis(Mark.DEPLOY, Mark.INITIAL_CONTROL)
+                + " deathScreenMs=" + millis(Mark.DEATH, Mark.SCREEN)
+                + " deathClickMs=" + millis(Mark.DEATH, Mark.CLICK)
+                + " clickRespawnMs=" + millis(Mark.CLICK, Mark.RESPAWN)
+                + " deathRespawnMs=" + millis(Mark.DEATH, Mark.RESPAWN)
+                + " deathPlacementMs=" + millis(Mark.DEATH, Mark.PLACEMENT)
+                + " deathControlMs=" + millis(Mark.DEATH, Mark.CONTROL)
+                + " placementControlMs=" + millis(Mark.PLACEMENT, Mark.CONTROL)
+                + " placementFireMs=" + millis(Mark.PLACEMENT, Mark.RETURN_FIRE)
+                + " placementDamageMs=" + millis(Mark.PLACEMENT, Mark.RETURN_DAMAGE)
+                + " controlCombatMs=" + millis(Mark.CONTROL, Mark.REENGAGED)
+                + " deathCombatMs=" + millis(Mark.DEATH, Mark.REENGAGED)
+                + " safeReturnMs=" + ("OBSERVED".equals(status()) ? millis(Mark.DEATH, Mark.REENGAGED) : "NA");
+    }
+}

@@ -160,6 +160,8 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedPlayerMovement",
                                          "org/brokenaccord/MovementControls",
                                          "org/brokenaccord/MovementObserver",
+                                         "org/brokenaccord/HostedPlayerPacing",
+                                         "org/brokenaccord/PacingTrace",
                                          "org/brokenaccord/HostedDeployment",
                                          "org/brokenaccord/HostedCapacity",
                                          "org/brokenaccord/HostedGait",
@@ -479,6 +481,7 @@ def smoke_outputs(build):
     scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
               "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
               "HostedPlayerMovement", "MovementControls", "MovementObserver",
+              "HostedPlayerPacing", "PacingTrace",
               "HostedSquadDeployment")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):

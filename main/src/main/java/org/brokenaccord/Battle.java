@@ -64,6 +64,9 @@ final class Battle {
     final Rifleman rifleman = new Rifleman();
     final Set<UUID> watchers = new HashSet<>();
     private UUID following;
+    // Integrated pacing smoke only. Inspect on the server thread, never retain the old player.
+    record PacingDeployment(UUID owner, int generation, int serverTick, long nanos, Vec3 position) {}
+    PacingDeployment lastPacingDeployment;
     private UUID traceRespawnId;
     private int traceRespawnTick;
     private final List<Sector> sectors;
@@ -244,7 +247,13 @@ final class Battle {
         Vec3 aim = Vec3.atBottomCenterOf(front().center()).subtract(pos);
         float yaw = (float)Math.toDegrees(Math.atan2(-aim.x, aim.z));
         player.teleportTo(level, pos.x, pos.y, pos.z, yaw, 0f);
-        return player.level() == level && player.position().distanceToSqr(pos) < 0.01;
+        boolean arrived = player.level() == level && player.position().distanceToSqr(pos) < 0.01;
+        if (arrived && Boolean.getBoolean("brokenaccord.clientSmoke") && System.getenv("BA_PLAYER_PACING") != null) {
+            int generation = lastPacingDeployment == null ? 1 : lastPacingDeployment.generation() + 1;
+            lastPacingDeployment = new PacingDeployment(player.getUUID(), generation,
+                    level.getServer().getTickCount(), System.nanoTime(), player.position());
+        }
+        return arrived;
     }
 
     record Supply(boolean issued, String message) {}

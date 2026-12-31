@@ -74,6 +74,7 @@ public final class HostedClientSmoke {
         ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING, GAIT, CAPACITY_LIMIT, DEPLOYMENT_SETUP, DEPLOYMENT_HUD, SQUAD_BATTLE, CAPACITY_BATTLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
+        PACING, PACING_STOP,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
         LOAD_AFTER_QUIT, CHECK_AFTER_QUIT, QUIT_CLEAN, FINAL_TITLE,
         OPEN_WALK, START_WALK, WALKING, WALK_SUMMARY, WALK_RESULT, WALK_RETURN, WALK_QUIT, WALK_TITLE, DONE
@@ -229,6 +230,13 @@ public final class HostedClientSmoke {
             }
             if (step == Step.ASCEND) mc.options.keyJump.setDown(false);
             if (walk != null) mc.options.keyUp.setDown(false);
+            if (pacing != null && !pacingClosed) {
+                try {
+                    pacing.close();
+                } catch (Exception | LinkageError cleanup) {
+                    e.addSuppressed(cleanup);
+                }
+            }
             try {
                 saveReplayOpening();
                 if (MODS && (step == Step.REPLAY_RESULT || step == Step.ISOLATED_SAMPLE || step == Step.CONTROL_SAMPLE)) visualDefaults(mc);
@@ -276,12 +284,14 @@ public final class HostedClientSmoke {
         return !firing && !attack && !down && shoot.size() == 1;
     }
 
-    private static void advance(Minecraft mc, Role role) throws IOException {
+    private static void advance(Minecraft mc, Role normalRole) throws IOException {
+        Role role = PACING_ROLE == null ? normalRole : Role.valueOf(PACING_ROLE);
         if (!ISOLATED_MODE && run == 0 && EDITOR.tick(mc)) return;
         if (!ISOLATED_MODE && run == 0 && ACCESS.tick(mc, menu)) return;
         if (deadline != null) deadline.requireHealthy();
         switch (step) {
             case TITLE -> {
+                if (PACING_ROLE != null) pacingProfile();
                 if (!visible(mc, "BattleTitleScreen")) return;
                 require(mc.gameDirectory.toPath().toRealPath().equals(Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath()),
                         "Refusing to use a world outside the isolated client home");
@@ -366,6 +376,17 @@ public final class HostedClientSmoke {
                 }
                 if (ISOLATED_MODE) {
                     initialFree = view.freeSlots();
+                    if (PACING_ROLE != null) {
+                        var server = mc.getSingleplayerServer();
+                        require(server != null && server.isSingleplayer() && !server.isPublished()
+                                && "Broken Accord Demo".equals(server.getWorldData().getLevelName())
+                                && server.getWorldPath(LevelResource.ROOT).toRealPath().equals(
+                                        mc.gameDirectory.toPath().toRealPath().resolve("saves/Broken Accord Demo")),
+                                "Expected private pacing demo");
+                        if (pacing == null) pacing = new org.brokenaccord.HostedPlayerPacing(mc, role);
+                        press(mc, "Choose side", Step.SIDE);
+                        return;
+                    }
                     press(mc, "Back", Step.ISOLATED_SWITCH);
                     return;
                 }
@@ -442,8 +463,15 @@ public final class HostedClientSmoke {
             }
             case CONFIRM -> {
                 if (!visible(mc, "BattleDeployScreen") || !paused(mc)) return;
+                if (pacing != null) {
+                    press(mc, "Deploy", Step.PACING);
+                    if (step == Step.PACING) pacingObservation(mc);
+                    return;
+                }
                 press(mc, role == Role.SPECTATE ? "Watch with HUD" : "Deploy", Step.ACTIVE);
             }
+            case PACING -> pacingObservation(mc);
+            case PACING_STOP -> stopPacing(mc, role);
             case ACTIVE -> {
                 if (deployment != null) deployment.tick(mc);
                 if (!visible(mc, "", deployment != null || MOVEMENT_MODE ? 0 : 1000)
@@ -1378,6 +1406,113 @@ public final class HostedClientSmoke {
         } else if (step == Step.REJOINED) {
             mapRespawns++;
         }
+    }
+
+    private static final String PACING_ROLE = System.getenv("BA_PLAYER_PACING");
+    private static org.brokenaccord.HostedPlayerPacing pacing;
+    private static final java.util.Set<String> pacingImages = new java.util.HashSet<>();
+    private static CompletableFuture<Reply> pacingStop;
+    private static CompletableFuture<Integer> pacingReleased;
+    private static volatile int pacingPost = -1;
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void pacingTick(ServerTickEvent.Post event) {
+        if (PACING_ROLE != null && event.getServer().isSingleplayer())
+            pacingPost = event.getServer().getTickCount();
+    }
+    private static long pacingEnded;
+    private static boolean pacingClosed;
+
+    private static void pacingProfile() {
+        require((PACING_ROLE.equals("NATO") || PACING_ROLE.equals("EDC")) && ISOLATED_MODE && MODS
+                && !CONTROL_MODE && !COMBAT_MODE && !GAIT_MODE && !CAPACITY_MODE && !SQUAD_MODE
+                && !DEADLINE_MODE && !CROSSING_MODE && System.getenv("BA_PLAYER_MOVEMENT") == null
+                && "false".equals(System.getenv("BA_LATE_OBSERVATION"))
+                && !ModList.get().isLoaded("brokenaccord_performance")
+                && !ModList.get().isLoaded("tacz_lean_crawl")
+                && !ModList.get().isLoaded("playeranimator"), "Unexpected pacing configuration");
+    }
+
+    private static void pacingObservation(Minecraft mc) throws IOException {
+        require(Util.getMillis() - started < 150_000L, "Pacing observation timeout");
+        boolean running = pacing.tick(mc);
+        String tag = pacing.takeFrame();
+        if (tag != null) {
+            require((tag.equals("INITIAL") || tag.equals("DEATH") || tag.equals("CONTROL"))
+                    && pacingImages.add(tag), "Invalid pacing image");
+            var name = PACING_ROLE + "-" + tag + ".png";
+            var path = mc.gameDirectory.toPath().resolve("frames").resolve(name);
+            require(Files.notExists(path, LinkOption.NOFOLLOW_LINKS), "Unexpected pacing image path");
+            try (var frame = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+                require(frame.getWidth() == 1280 && frame.getHeight() == 720, "Incorrect pacing dimensions");
+                frame.writeToFile(path);
+            }
+            LOG.info("BA_CLIENT PACING FRAME role={} tag={} file={} screen={} paused={}",
+                    PACING_ROLE, tag, name, mc.screen == null ? "world" : mc.screen.getClass().getSimpleName(), mc.isPaused());
+        }
+        if (!running) {
+            pacingEnded = Util.getMillis();
+            next(Step.PACING_STOP);
+        }
+    }
+
+    private static void stopPacing(Minecraft mc, Role role) throws IOException {
+        require(Util.getMillis() - pacingEnded < 15_000L, "Pacing stop timeout");
+        var server = mc.getSingleplayerServer();
+        require(server != null && server.isRunning() && !server.isPublished(), "Lost pacing demo");
+        if (pacingReleased != null) {
+            if (!pacingReleased.isDone()) return;
+            int stoppedTick = pacingReleased.join();
+            // The specialist's LOWEST listener must finish at least one full post-stop callback,
+            // even when it runs after this class at the same priority.
+            if (pacingPost < stoppedTick + 2) return;
+            pacing.close();
+            pacingClosed = true;
+            require(!mc.options.keyUp.isDown() && !mc.options.keyAttack.isDown()
+                    && !BattleClient.pending(), "Pacing inputs or submission pending");
+            pacing.verifyClosed();
+            require(pacingImages.size() == 3, "Missing pacing image");
+            LOG.info("BA_CLIENT PACING CLOSED role={} frames=3 inputsReleased=true", role);
+            step = Step.DONE;
+            mc.stop();
+            return;
+        }
+        if (pacingStop == null) {
+            if (BattleClient.pending() || mc.player == null || mc.level == null) return;
+            pacingStop = BattleClient.read();
+            return;
+        }
+        if (!pacingStop.isDone()) return;
+        Reply reply = pacingStop.join();
+        pacingStop = null;
+        // An owner replacement or sector change can invalidate an in-flight snapshot.
+        // Re-read within the same match. Never deploy again or repeat the observation.
+        if (!reply.accepted()) {
+            LOG.info("BA_CLIENT PACING REFRESH role={} stage={}", role, reply.view().stage());
+            return;
+        }
+        View view = reply.view();
+        if (view.stage() == Stage.ACTIVE) {
+            require(view.role() == role && view.settings().equals(Settings.DEFAULT)
+                    && view.route().size() == 2 && view.allows(Action.END), "Wrong pacing match");
+            pacingStop = BattleClient.submit(view, Action.END, view.settings());
+            return;
+        }
+        require((view.stage() == Stage.RESULT || view.stage() == Stage.SETUP)
+                && view.role() == Role.NONE && view.objective() == null, "Unexpected pacing stop");
+        // The observer stays registered until a server-thread read sees the final summary.
+        pacingReleased = server.submit(() -> {
+            require(BrokenAccord.profileCounters(server.overworld()).isEmpty()
+                    && BrokenAccord.lastRound(server.overworld()).isPresent(), "Pacing match still live");
+            return server.getTickCount();
+        });
+        LOG.info("BA_CLIENT PACING STOP role={} stage={}", role, view.stage());
+    }
+
+    @SubscribeEvent
+    public static void pacingShutdown(net.neoforged.neoforge.event.server.ServerStoppedEvent event) {
+        if (PACING_ROLE != null && event.getServer().isSingleplayer())
+            LOG.info("BA_CLIENT PACING SERVER_STOPPED role={}", PACING_ROLE);
     }
 
     private static View read() {
