@@ -38,7 +38,7 @@ JUNIT_MINIMUMS = {
     "pathrecovery.PathRecoveryTest": 21,
     "cover.CoverSelectorTest": 27, "spawnreview.SpawnReviewTest": 24,
     "coversampling.CoverSamplerTest": 23, "firelane.FireLaneGuardTest": 45,
-    "lanesampling.FriendlyLaneSamplerTest": 53,
+    "lanesampling.FriendlyLaneSamplerTest": 53, "lanesampling.BowFirstStepTest": 34,
     "locomotion.KinematicsTest": 7, "locomotion.LocomotionTest": 16, "locomotion.RigidPoseTest": 4,
     "locomotion.client.SoldierGaitTest": 11,
     "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
@@ -233,7 +233,8 @@ def junit(directory, log=""):
     for name, labels in counts.items():
         distinct = set(labels)
         if name in ("org.brokenaccord.firelane.FireLaneGuardTest",
-                    "org.brokenaccord.lanesampling.FriendlyLaneSamplerTest") and (log or len(distinct) != len(labels)):
+                    "org.brokenaccord.lanesampling.FriendlyLaneSamplerTest",
+                    "org.brokenaccord.lanesampling.BowFirstStepTest") and (log or len(distinct) != len(labels)):
             distinct = qualified_cases(name, labels, log)
         counts[name] = distinct
     for cls, minimum in JUNIT_MINIMUMS.items():
@@ -279,6 +280,25 @@ LANE_SAMPLING_SERIES = {
     "missingMotionIsRefused": 2, "terminalFallIsOrdinaryMotion": 2,
     "absentPlayerIsLeftOut": 3, "inactiveShooterIsRefused": 3,
     "snapshotFromAnotherTickIsRefusedEvenIfDead": 2,
+}
+
+
+BOW_FIRST_STEP_SERIES = {
+    "allyBehindCloseTargetHoldsOnlyTheExtendedLane": 2,
+    "recordedOvershootHoldsButAllyBesideItDoesNot": 1,
+    "allyBetweenShooterAndTargetStillHolds": 1,
+    "firesOnTheFirstSampleAfterTheAllyClears": 4,
+    "laneIsOneTickAlongTheLaunchDirectionWithLiftAppliedOnce": 1,
+    "onlyTargetsWithinTheFirstTickAreExtended": 5,
+    "farShotIsUnchanged": 3,
+    "verticalShotRunsOneTickStraightUpOrDown": 4,
+    "allyWalkingIntoTheOvershootHolds": 2,
+    "unknownMotionIsRefused": 2,
+    "missingAllyIsRefused": 1,
+    "unusableRosterIsRefused": 1,
+    "sampleExpiresOnTheNextTick": 1,
+    "invalidAimIsRecheckedAsForTheStandardBow": 5,
+    "missingAimOrEyeIsRechecked": 1,
 }
 
 
@@ -592,6 +612,7 @@ def review(suite, compat, record):
         record["spawn_review_methods"] = spawn_review_methods(log)
         record["fire_lane_methods"] = distinct_methods(log, "FireLaneGuardTest", 25, FIRE_LANE_SERIES)
         record["lane_sampling_methods"] = distinct_methods(log, "FriendlyLaneSamplerTest", 32, LANE_SAMPLING_SERIES)
+        record["bow_first_step_methods"] = distinct_methods(log, "BowFirstStepTest", 15, BOW_FIRST_STEP_SERIES)
         record["client_smoke_classes"] = smoke_outputs(Path("main/build"))
         require(log.count("BA_VILLAGE_REGISTRY PASS materials=12") == 1,
                 "Expected one live registry check for the 12 village block IDs")

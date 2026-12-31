@@ -563,6 +563,26 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, method):
                 verify.distinct_methods("\n".join(short), suite, 32, verify.LANE_SAMPLING_SERIES)
 
+    def test_bow_first_step_methods(self):
+        suite = "BowFirstStepTest"
+        rows = []
+        for method, count in verify.BOW_FIRST_STEP_SERIES.items():
+            if count == 1:
+                rows.append(f"{suite} > {method}() PASSED")
+            else:
+                rows.extend(f"{suite} > {method}(Kind) > [{i}] sample PASSED" for i in range(1, count + 1))
+        self.assertEqual(len(rows), 34)
+        labels = [row.removesuffix(" PASSED").split(" > ")[-1] for row in rows]
+        log = "\n".join(rows)
+        self.assertEqual(len(verify.qualified_cases(suite, labels, log)), 34)
+        self.assertEqual(verify.distinct_methods(log, suite, 15, verify.BOW_FIRST_STEP_SERIES), 15)
+        for method in verify.BOW_FIRST_STEP_SERIES:
+            short = rows.copy()
+            index = next(i for i, row in enumerate(rows) if row.startswith(f"{suite} > {method}("))
+            short[index] = f"{suite} > unrelated() PASSED"
+            with self.subTest(method=method), self.assertRaisesRegex(ValueError, method):
+                verify.distinct_methods("\n".join(short), suite, 15, verify.BOW_FIRST_STEP_SERIES)
+
     def test_junit_classes(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -571,7 +591,7 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 572)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 606)
             layout = directory / "TEST-DeploymentLayoutTest.xml"
             original = layout.read_text()
             layout.write_text(original.replace("DeploymentLayoutTest", "UnrelatedTest"))
@@ -597,16 +617,27 @@ class EvidenceTests(unittest.TestCase):
             sampler.write_text(f'<testsuite tests="53" failures="0" errors="0" skipped="0">{cases}</testsuite>')
             lane_rows = [row.replace("FireLaneGuardTest", "FriendlyLaneSamplerTest") for row in rows]
             lane_rows.extend(f"FriendlyLaneSamplerTest > {label} PASSED" for label in lane_labels[45:])
-            result = verify.junit(directory, "\n".join(rows + lane_rows))
+            bow = directory / "TEST-lanesampling.BowFirstStepTest.xml"
+            initial_bow = bow.read_text()
+            bow_name = "org.brokenaccord.lanesampling.BowFirstStepTest"
+            cases = "".join(f'<testcase name="{label}" classname="{bow_name}"/>' for label in labels[:34])
+            bow.write_text(f'<testsuite tests="34" failures="0" errors="0" skipped="0">{cases}</testsuite>')
+            bow_rows = [row.replace("FireLaneGuardTest", "BowFirstStepTest") for row in rows[:34]]
+            result = verify.junit(directory, "\n".join(rows + lane_rows + bow_rows))
+            self.assertEqual(result[bow_name], 34)
+            for events in (bow_rows[:-1], bow_rows + [bow_rows[0]]):
+                with self.assertRaisesRegex(ValueError, r"lanesampling\.BowFirstStepTest"):
+                    verify.junit(directory, "\n".join(rows + lane_rows + events))
             self.assertEqual(result["org.brokenaccord.firelane.FireLaneGuardTest"], 45)
             self.assertEqual(result[lane], 53)
             for events in (lane_rows[:-1], lane_rows + [lane_rows[-1]]):
                 with self.assertRaisesRegex(ValueError, r"lanesampling\.FriendlyLaneSamplerTest"):
-                    verify.junit(directory, "\n".join(rows + events))
+                    verify.junit(directory, "\n".join(rows + events + bow_rows))
             for events in ([], rows[1:], rows + [rows[0]]):
                 with self.assertRaisesRegex(ValueError, r"firelane\.FireLaneGuardTest"):
-                    verify.junit(directory, "\n".join(events + lane_rows))
+                    verify.junit(directory, "\n".join(events + lane_rows + bow_rows))
             sampler.write_text(initial)
+            bow.write_text(initial_bow)
             with self.assertRaisesRegex(ValueError, r"firelane\.FireLaneGuardTest"):
                 verify.junit(directory)
             fire.write_text(original)
@@ -617,7 +648,8 @@ class EvidenceTests(unittest.TestCase):
                         "coversampling.CoverSamplerTest", "firelane.FireLaneGuardTest",
                         "squadcontroller.SquadControllerTest",
                         "squadruntime.SquadSessionTest", "squadruntime.WalkingTerrainTest",
-                        "lanesampling.FriendlyLaneSamplerTest", "locomotion.KinematicsTest",
+                        "lanesampling.FriendlyLaneSamplerTest", "lanesampling.BowFirstStepTest",
+                        "locomotion.KinematicsTest",
                         "locomotion.LocomotionTest", "locomotion.RigidPoseTest",
                         "locomotion.client.SoldierGaitTest",
                         "client.BattleMapTest", "terrainsampling.SamplingPolicyTest", "villageadapter.VillageAdapterTest"):
