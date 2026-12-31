@@ -1,7 +1,7 @@
 name: Broken Accord client trial
 on:
   push:
-    branches: [test/client-menu-v05-45bd315-r33]
+    branches: [test/client-menu-v05-f1deebe-r33b]
 permissions:
   contents: read
 concurrency:

@@ -50,7 +50,9 @@ final class HostedQuickPlay {
     private MinecraftServer server;
     private Path saves, current;
     private View preview;
-    private boolean confirming;
+    private boolean confirming, ending;
+    private int stops;
+    private CompletableFuture<Reply> stopReply;
     private CompletableFuture<Reply> action;
     private CompletableFuture<BrokenAccord.RoundSummary> summary;
 
@@ -58,6 +60,15 @@ final class HostedQuickPlay {
         @Override public boolean pending() { return LIVE.pending(); }
         @Override public CompletableFuture<Reply> read() { return LIVE.read(); }
         @Override public CompletableFuture<Reply> submit(View v, Action a, Settings settings) {
+            if (a == Action.END) {
+                require(ending && phase == Phase.END && cycle >= 3 && stops == cycle - 3
+                        && stopReply == null && action == null && !confirming
+                        && v.stage() == Stage.ACTIVE && v.role() == ORDER.get(cycle)
+                        && PRESET.equals(settings) && preview.route().equals(v.route()),
+                        "unexpected or repeated stop");
+                stops++;
+                return stopReply = LIVE.submit(v, a, settings);
+            }
             require(confirming && action == null && v.revision().equals(preview.revision())
                     && a == Action.valueOf(ORDER.get(cycle).name()) && PRESET.equals(settings),
                     "unexpected, repeated or modified deployment");
@@ -241,13 +252,20 @@ final class HostedQuickPlay {
             }
             case END -> {
                 if (!page.equals("BattleEndScreen") || !paused(mc) || !ready(mc, "End battle")) return false;
-                click(mc, "End battle");
+                ending = true;
+                try { click(mc, "End battle"); } finally { ending = false; }
+                require(stopReply != null, "End did not submit");
                 next(Phase.STOP);
             }
             case STOP -> {
                 if (mc.screen != null || mc.isPaused() || BattleClient.pending()
                         || BattleUi.shownView().stage() != Stage.SETUP) return false;
+                if (!stopReply.isDone()) return false;
+                Reply stopped = stopReply.join();
+                require(stopped.accepted() && stopped.view().stage() == Stage.SETUP
+                        && stopped.view().role() == Role.NONE, "End was rejected");
                 if (!finished(Role.NONE)) return false;
+                stopReply = null;
                 KeyMapping.click(menu.getDefaultKey());
                 next(Phase.BACK);
             }
@@ -267,7 +285,7 @@ final class HostedQuickPlay {
                 server = null;
                 if (++cycle < ORDER.size()) next(Phase.HOME);
                 else {
-                    require(writes == 3 && matches.size() == 3 && worlds.size() == 5 && frames == 14,
+                    require(writes == 3 && stops == 2 && matches.size() == 3 && worlds.size() == 5 && frames == 14,
                             "incomplete Quick Play sequence");
                     BattleUi.connect(BattleGateway.LIVE);
                     LOG.info("BA_CLIENT QUICK PASS maps=1 worlds=5 cancel=2 writes=3 results=1 stops=2 frames=14 priorLevelData=unchanged");
