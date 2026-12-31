@@ -179,6 +179,7 @@ def inspect_jar(project):
                                          "org/brokenaccord/integration/",
                                          "dev/brokenaccord/performance/TargetingGameTests",
                                          "dev/brokenaccord/profile/",
+                                         "dev/brokenaccord/capacity/",
                                          "dev/brokenaccord/" if main else "org/brokenaccord/"))
                     and name != "data/brokenaccord/structure/arena.nbt"
                     and not name.endswith(".jar"), f"Unexpected packaged file {name}")

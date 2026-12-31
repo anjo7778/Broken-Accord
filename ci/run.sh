@@ -14,7 +14,7 @@ grad() {
 run_suite() {
   case "$suite" in
     main) grad main build && grad main --init-script ../integration/registry.init.gradle runGameTestServer ;;
-    performance) grad performance build && grad performance -PbaGameTests runGameTestServer ;;
+    performance) grad performance build capacitySearchJar && grad performance -PbaGameTests runGameTestServer ;;
     heavy) grad performance targetingBenchmark ;;
     mods) grad main -PcompatDir="$RUNNER_TEMP/compat" runGameTestServer ;;
     combined)

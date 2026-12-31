@@ -48,6 +48,25 @@ NEUTRAL = "".join(
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_provider_excludes_hosted_capacity_observer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp, "build/libs")
+            directory.mkdir(parents=True)
+            archive = directory / verify.PROVIDER
+            with ZipFile(archive, "w") as jar:
+                for cls in ("TargetingApi", "TargetingEngine", "TargetingEngine$Validation",
+                            "PerformancePolicy", "TargetSearch", "TacticalPlan", "VisibilityMemo"):
+                    jar.writestr(f"dev/brokenaccord/performance/{cls}.class", b"fixture")
+                jar.writestr("META-INF/neoforge.mods.toml",
+                             '[[mods]]\nmodId="brokenaccord_performance"\n'
+                             '[[dependencies.brokenaccord_performance]]\nmodId="minecraft"\ntype="required"\n'
+                             '[[dependencies.brokenaccord_performance]]\nmodId="neoforge"\ntype="required"\n')
+            self.assertIn(verify.PROVIDER, verify.inspect_jar(tmp))
+            with ZipFile(archive, "a") as jar:
+                jar.writestr("dev/brokenaccord/capacity/CapacitySearch.class", b"fixture")
+            with self.assertRaisesRegex(ValueError, "Unexpected packaged file dev/brokenaccord/capacity/"):
+                verify.inspect_jar(tmp)
+
     def test_replay_evidence_join(self):
         subject = "12345678-1234-1234-1234-123456789abc"
         hit = "BA_CLIENT VISUAL_RANGE id=16 tick=70 horizontalCm=1350 distanceCm=1760\n"

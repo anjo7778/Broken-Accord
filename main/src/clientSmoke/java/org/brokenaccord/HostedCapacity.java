@@ -12,6 +12,7 @@ import static org.brokenaccord.HostedDeployment.check;
 
 /** Private demo only. Observe normal spawns, then use the owner's real stop and reset commands. */
 final class HostedCapacity {
+    private final String arm = System.getenv("BA_CAPACITY_SEARCH");
     private final boolean mods = Boolean.getBoolean("brokenaccord.expectCompat");
     private final HashMap<UUID, Vec3> origins = new HashMap<>();
     private final HashSet<UUID> moved = new HashSet<>();
@@ -26,6 +27,19 @@ final class HostedCapacity {
                 && battle.weapons.available() == mods && battle.weapons.ragdoll == mods
                 && battle.round.sectors == 2 && battle.round.tickets() == 1000 && battle.round.seconds() == 120,
                 "capacity before first order");
+        check(net.neoforged.fml.ModList.get().isLoaded("brokenaccord_performance") == (arm != null),
+                "unexpected targeting provider");
+        if (arm != null) {
+            var front = battle.front();
+            boolean nearest = arm.equals("nearest");
+            check(mods && (nearest || arm.equals("control")) && battle.activity != null && battle.activity.localTiming
+                    && battle.targeting.hasLocalFactory() == nearest && battle.level.getSeed() == 21010074L
+                    && player.getDirection() == front.forward() && Math.abs(player.getXRot()) < 0.01
+                    && player.position().distanceToSqr(Vec3.atBottomCenterOf(front.center().relative(
+                            front.forward().getOpposite(), front.radius() + 7))) < 0.0001, "capacity search setup");
+            BrokenAccord.LOG.info("BA_CLIENT CAPACITY ROUTE seed={} origin={} facing={} player={}",
+                    battle.level.getSeed(), xyz(front.center()), front.forward().name(), xyz(player.blockPosition()));
+        }
         var commands = battle.level.getServer().getCommands().getDispatcher();
         var source = player.createCommandSourceStack().withSuppressedOutput();
         for (int bots : new int[] {0, 8, 32, 33, 256, 257}) {
@@ -99,10 +113,14 @@ final class HostedCapacity {
             return false;
         }
         check(peakTogether == 512 && movedNato > 0 && movedEdc > 0 && battle.ordersIssued > 512
-                && battle.fallbackScans == battle.ordersIssued && battle.providerTargets == 0 && battle.localTargets > 0
+                && battle.fallbackScans + battle.providerTargets == battle.ordersIssued && battle.localTargets > 0
+                && (arm == null ? battle.providerTargets == 0
+                    : battle.providerTargets > 0 && battle.fallbackScans > 0 && battle.targeting.accepted > 0
+                    && battle.targeting.applied > 0 && battle.targeting.hasLocalFactory() == arm.equals("nearest"))
                 && battle.hits > 0 && battle.deaths > 0 && battle.replacements > 0 && battle.round.tickets() > 0
                 && battle.round.tickets() < 1000 + 5 * battle.round.index(), "movement, combat or tickets");
         command(player, "ba stop");
+        if (arm != null) checkDrain(battle);
         var row = BrokenAccord.lastRound(battle.level).orElseThrow();
         check(battle.closed && row.matchId() == 1 && row.winner() == BattleMenu.Role.NONE
                 && row.natoDeployed() == 256 && row.edcDeployed() == 256 && row.natoPlayerSeconds() > 0
@@ -121,6 +139,25 @@ final class HostedCapacity {
                 row.playerDeaths(), row.rifleShots(), row.arrowsFired(), battle.hits, battle.deaths, battle.replacements,
                 battle.round.tickets());
         return true;
+    }
+
+    private static String xyz(BlockPos pos) {
+        return pos.getX() + "," + pos.getY() + "," + pos.getZ();
+    }
+
+    private void checkDrain(Battle battle) {
+        check(battle.level.getServer().isSameThread(), "capacity drain thread");
+        try {
+            var api = Class.forName("dev.brokenaccord.performance.TargetingApi");
+            var stats = (java.util.Map<?, ?>)api.getMethod("stats", net.minecraft.server.level.ServerLevel.class)
+                    .invoke(null, battle.level);
+            BrokenAccord.LOG.info("BA_CLIENT CAPACITY DRAIN arm={} pending={} queued={}",
+                    arm, stats.get("pending"), stats.get("queued"));
+            check(Long.valueOf(2).equals(stats.get("workers")) && Long.valueOf(0).equals(stats.get("pending"))
+                    && Long.valueOf(0).equals(stats.get("queued")), "capacity worker drain");
+        } catch (ReflectiveOperationException | LinkageError error) {
+            throw new IllegalStateException("Missing capacity provider diagnostics", error);
+        }
     }
 
     private static void command(ServerPlayer player, String text) {

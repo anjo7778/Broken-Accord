@@ -50,8 +50,11 @@ jobs:
           bash -n main/hosted-soak.sh
           bash -n main/hosted-player-demo.sh
           bash -n performance/ci/stage-profile.sh
+          bash -n performance/ci/stage-capacity-search.sh
           bash -n performance/ci/spectator.sh
           python3 -B performance/ci/test-profile.py
+          python3 -B performance/ci/test_capacity_search.py
+          python3 -B integration/test_capacity_resources.py -v
           python3 -B soak/test_validate.py -v
           python3 -B packaged-soak/test_check.py -v
           python3 -B integration/test_gait.py -v
@@ -442,33 +445,81 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
       - name: Check the setup limit, deploy 256 per side and verify cleanup
-        run: |
-          # Linux child CPU and largest single-process RSS include startup and build work.
-          python3 - "${{ matrix.variant }}" <<'PY'
-          import resource, subprocess, sys, time
-          from pathlib import Path
-
-          variant = sys.argv[1]
-          start = time.monotonic()
-          result = subprocess.run(["bash", "main/hosted-capacity.sh", variant])
-          usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-          summary = (f"BA_CAPACITY_RESOURCE exit={result.returncode} wallSec={time.monotonic()-start:.3f} "
-                     f"userSec={usage.ru_utime:.3f} systemSec={usage.ru_stime:.3f} "
-                     f"maxChildRssKiB={usage.ru_maxrss}")
-          print(summary)
-          folder = Path("evidence") / f"capacity-{variant}"
-          if folder.is_dir():
-              (folder / "resources.log").write_text(summary + "\n")
-          sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)
-          PY
+        run: python3 -B integration/capacity_resources.py "${{ matrix.variant }}"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: capacity-${{ matrix.variant }}-${{ github.run_attempt }}
           path: |
             evidence/capacity-${{ matrix.variant }}/steps.log
-              evidence/capacity-${{ matrix.variant }}/resources.log
+            evidence/capacity-${{ matrix.variant }}/resources.log
             evidence/capacity-${{ matrix.variant }}/*.png
+          retention-days: 14
+          if-no-files-found: error
+  capacity-search:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[capacity-search]') &&
+      !contains(github.event.head_commit.message, '[capacity]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [control, nearest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Measure the 256v256 deployment with the two-worker provider
+        env:
+          BA_CAPACITY_SEARCH: ${{ matrix.arm }}
+        run: python3 -B integration/capacity_resources.py mods
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capacity-search-${{ matrix.arm }}-${{ github.run_attempt }}
+          path: |
+            evidence/capacity-search-${{ matrix.arm }}/steps.log
+            evidence/capacity-search-${{ matrix.arm }}/resources.log
+            evidence/capacity-search-${{ matrix.arm }}/validation.log
+            evidence/capacity-search-${{ matrix.arm }}/*.png
+          retention-days: 14
+          if-no-files-found: error
+  compare-capacity-search:
+    needs: capacity-search
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: capacity-search-control-${{ github.run_attempt }}
+          path: samples/control
+      - uses: actions/download-artifact@v4
+        with:
+          name: capacity-search-nearest-${{ github.run_attempt }}
+          path: samples/nearest
+      - name: Revalidate launch controls and compare observed windows
+        shell: bash
+        run: |
+          python3 -B performance/ci/capacity-search.py --compare samples/control samples/nearest | tee capacity-search.json
+          test -s capacity-search.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capacity-search-pair-${{ github.run_attempt }}
+          path: capacity-search.json
           retention-days: 14
           if-no-files-found: error
   squad-deploy:

@@ -7,7 +7,7 @@ DIRECT = ("localDistances", "localPredicates")
 TIMING = ("localSetupNanos", "localSearchNanos")
 
 
-def check_local(row, mode):
+def check_local(row, mode, *, roster_limit=16):
     if mode == "off":
         if "localSearch" in row:
             sys.exit("Unexpected local search evidence")
@@ -27,7 +27,7 @@ def check_local(row, mode):
         sys.exit("Invalid local search counters")
     if mode == "control":
         if (any(data[k] for k in PROVIDER)
-                or not found <= data["localPredicates"] <= data["localDistances"] <= count * 16
+                or not found <= data["localPredicates"] <= data["localDistances"] <= count * roster_limit
                 or data["localDistances"] < count):
             sys.exit("Missing or contaminated original loop")
     elif (any(data[k] for k in DIRECT)
@@ -35,7 +35,7 @@ def check_local(row, mode):
           or data["boundSearches"] != count or not 0 < data["boundPasses"] <= row["ticks"]
           or data["warmupBindings"] != 1 or not data["warmupSetupNanos"] or data["bindings"] != 0
           or not found <= data["predicates"] <= data["distances"]
-          or not data["distances"] + count <= data["rosterEntries"] <= count * 16
+          or not data["distances"] + count <= data["rosterEntries"] <= count * roster_limit
           or data["blockedNearest"] > min(count, data["predicates"])
           or data["resizes"] > 5):
         sys.exit("Incomplete or mixed nearest search coverage")

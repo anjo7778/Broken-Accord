@@ -87,6 +87,23 @@ tasks.register('profileJar', Jar) {
 // Include observer compilation in hosted verification, never in the release jar.
 check.dependsOn compileProfile
 
+// Observe Main's capacity driver without installing a second battle driver.
+def capacityClasses = layout.buildDirectory.dir('capacity/classes')
+def compileCapacitySearch = tasks.register('compileCapacitySearch', JavaCompile) {
+    source fileTree('src/capacity/java') { include '**/*.java' }
+    classpath = sourceSets.main.compileClasspath
+    destinationDirectory = capacityClasses
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }
+}
+tasks.register('capacitySearchJar', Jar) {
+    dependsOn compileCapacitySearch
+    archiveFileName = 'ba-capacity-search.jar'
+    destinationDirectory = layout.buildDirectory.dir('capacity')
+    from capacityClasses
+    from 'src/capacity/resources'
+}
+check.dependsOn compileCapacitySearch
+
 tasks.matching { it.name == 'runGameTestServer' }.configureEach {
     doFirst {
         def report = gameReport.get().asFile

@@ -65,7 +65,7 @@ import org.slf4j.Logger;
 public final class HostedClientSmoke {
     private static final Logger LOG = LogUtils.getLogger();
     private enum Step {
-        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED,
+        TITLE, PLAY, SEARCH_DEMO, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED,
         SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT, DEADLINE,
@@ -300,7 +300,16 @@ public final class HostedClientSmoke {
                 press(mc, "Play Broken Accord", Step.PLAY);
             }
             case PLAY -> {
-                if (visible(mc, "BattlePlayScreen")) press(mc, "Quick demo world", Step.SETUP);
+                if (!visible(mc, "BattlePlayScreen")) return;
+                if (CAPACITY_MODE && System.getenv("BA_CAPACITY_SEARCH") != null) {
+                    HostedCapacityDemo.create(mc);
+                    next(Step.SEARCH_DEMO);
+                } else press(mc, "Quick demo world", Step.SETUP);
+            }
+            case SEARCH_DEMO -> {
+                if (mc.player == null || mc.level == null || mc.isPaused() || !visible(mc, "")) return;
+                HostedCapacityDemo.setup(mc);
+                next(Step.SETUP);
             }
             case SETUP -> {
                 if (!visible(mc, "BattleSetupScreen") || !paused(mc)) return;

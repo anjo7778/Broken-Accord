@@ -373,7 +373,7 @@ The report includes raw longest tick and frame intervals in milliseconds, plus c
 
 ## Packaged timing diagnostic
 
-For GitHub-hosted Actions only, from the repository root. The first command runs four synthetic cases alongside the existing soak fixtures. The second is an optional read-only follow-up in the same job after the combined full launcher and validator have succeeded.
+For GitHub-hosted Actions only, from the repository root. The first command runs synthetic cases alongside the existing soak fixtures. The second is an optional read-only follow-up in the same job after the combined full launcher and validator have succeeded.
 
 ```sh
 python3 -B -m performance.ci.test_soak_windows -v
@@ -384,7 +384,23 @@ The diagnostic requires a successful full receipt for this attempt, checks the b
 
 Read ticks and frame intervals separately. For each, the JSON identifies the first worst window, including match, role, position in the round, whether the round followed a reopen and sampled heap. It counts windows whose p95 exceeded 50 ms by role and by first, interior, last or sole window. The longest consecutive run resets at a round boundary. These are counts of windows with different lengths and sample counts. Roles can have very different play time. A spike in the first window does not establish what caused it.
 
-For a window with N observations, the recorder uses the nearest rank at 95% and rounds durations up to tenths of a millisecond. If its p95 exceeds 50 ms, at least floor(N / 20) + 1 observations exceed 50 ms. Otherwise at most floor(N / 20) do. The report sums those lower and upper bounds across windows without averaging percentiles. A full-run p95, exact stall count and 1% low cannot be recovered from this trace. Use the separate integrated comparisons for M3.
+The additional `frameBudgetByRole` section reports NATO, EDC and spectator separately. For each role use the measured active milliseconds, observations and number of windows as denominators. Compare `windowsP95Over40Ms` (25 FPS frame budget) with `windowsP95Over50Ms` (legacy diagnostic). Subtract the latter from the former to count windows in (40, 50] ms. The streak is consecutive windows above 40 ms within a single round. A window exactly at the threshold does not count as over. Partial windows contribute their actual duration. The 50 ms simulation tick threshold stays unchanged.
+
+For a window with N observations, the recorder uses the nearest rank at 95% and rounds durations up to tenths of a millisecond. If its p95 exceeds the chosen threshold, at least floor(N / 20) + 1 observations exceed it. Otherwise at most floor(N / 20) do. The report sums those lower and upper bounds across windows without averaging percentiles. A full-run p95, exact stall count and 1% low cannot be recovered from this trace. Use the separate integrated comparisons for M3.
+
+## Isolated 256v256 fallback comparison
+
+This separate Linux Actions trial observes Main's NATO Survival demo with TaCZ and Gore Ragdoll. Main's hosted-only launcher creates a fixed-seed world from Play and opens the real setup screen. The ordinary capacity jobs cover the random Quick demo button. Use a fresh job and world for each arm on one SHA, run and attempt. Keep the ordinary capacity job provider-free. Never include the observer in the playable jar or add a second client driver.
+
+1. In hosted Downloads run `python3 -B performance/ci/test_capacity_search.py` alongside the existing profile fixtures. In the performance job compile `capacitySearchJar` and check that the observer classes and metadata are absent from the release jar.
+2. Set `BA_CAPACITY_SEARCH` to `control` or `nearest` and run `bash main/hosted-capacity.sh mods` from the repository root. The launcher calls `bash performance/ci/stage-capacity-search.sh` immediately after the pinned mods. Only nearest turns on the bound search. Both use API v1 with two workers, one candidate, no grid or adaptive splitting, activity and local timings on, 3840 MiB heap, render and simulation distances 5 and frame cap 30. Keep seed 21010074, route, owner pose and active settings matched. Enemy movement, targeting, visibility, firing and respawns remain live.
+3. Preserve each `evidence/capacity-search-<arm>/` folder including steps.log, validation.log and the three original PNGs. Require success of both jobs and visual review. Download each folder into `samples/control` or `samples/nearest` in a clean comparison job. With pipefail run `python3 -B performance/ci/capacity-search.py --compare samples/control samples/nearest | tee capacity-search.json`. Retain the JSON. This rechecks both raw logs against the hosted run and validation receipts. A passed validation establishes coverage only.
+
+Battle ticks 1–40 warm up the server and renderer. Compare ticks 41–100, 101–160 and 161–220 separately and together. Main continues to at least 240 for cleanup. Integrated tick durations run from Pre HIGHEST to Post LOW after Main's orders and before the smoke driver's LOWEST census. Elapsed time includes gaps between ticks. Frame intervals are assigned by their closing render start. Report edge gaps, nearest-rank percentiles and reciprocal mean duration of the slowest rounded-up 1% of intervals. CPU is process CPU time divided by elapsed time in cores. Sampled heap includes the client. Java allocation counts include observer work. Missing thread allocation support is reported as -1 or an omitted counter.
+
+At every fifth tick the compact row records live soldiers, pending replacements, cumulative processed deaths, successful replacements, collision checks, entity queries, worker batches pending, queued tasks, unprocessed deaths, retries, orders, fallback scans, setup nanoseconds, search nanoseconds and navigation requests in that order. The queue can change between samples. Compare total setup plus search time per fallback and total cost alongside orders, applied proposals, rejections, failures, backlog and allocation. Order groups separate zero, one and multiple returns. The simultaneous multiple loss and return group is a subset of multiple returns. Use the raw ticks and rows for further attribution. A coincidence of spikes cannot establish cause.
+
+First rifle shot, processed soldier loss and same-generation return measure time from the first server tick of the battle. They do not identify an individual soldier or prove player contact or wait time. Report direction and regressions even when search work falls. A single 512-slot flat deployment cannot certify sustained capacity, other layouts, desktop FPS, individual redeployment latency or the M3 gate. Keep the optimized search opt-in pending review.
 
 ## Reading the evidence
 
