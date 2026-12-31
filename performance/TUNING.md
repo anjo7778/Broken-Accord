@@ -64,9 +64,19 @@ At full scale expect 20 deliberate vetoes in the ranked fixture, zero in the def
 and 3,202 total applied decisions in either case. The initial four validation pairs
 must account for one invalid seeker, one invalid target, two out-of-range pairs and
 two caller vetoes. At full scale the ranked run must end with 22 predicate vetoes,
-20 alternate applications and 26 invalidations. Only the default fixture has a hosted
-result so far. Record the pass marker, positive GameTest count and job exit
-together. Keep the diagnostic out of the release jar and separate from the integrated matrix.
+20 alternate applications and 26 invalidations. Keep the diagnostic out of the
+release jar and separate from the integrated matrix.
+
+On `437c250`, [one candidate](https://github.com/anjo7778/Broken-Accord/actions/runs/52940200327/job/163904221774)
+and [three candidates](https://github.com/anjo7778/Broken-Accord/actions/runs/52940200327/job/163904221560)
+each passed one required GameTest and the full 160-actor, 20-round check. Each reported
+3,202 applications, zero mismatches, zero expirations and no failed batches.
+The three-candidate trial applied 20 alternates following 20 deliberate vetoes.
+Total invalidations were six and 26 respectively, including the same six initial
+validation failures in each case. This demonstrates fallback to a valid alternate
+on the server thread. The trials used different rejection workloads and runners.
+Use the [integrated comparison](INTEGRATED.md#ranked-diagnostic-follow-up) to
+measure the fraction of orders requiring a local scan.
 
 ## Client contract
 

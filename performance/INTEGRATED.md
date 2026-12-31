@@ -75,7 +75,15 @@ The combined variant had the shortest observed p95 tick and frame intervals. The
 
 ### Ranked diagnostic follow-up
 
-After the headless ranked test passes, Integration may set `BA_PROFILE_CANDIDATES=3` in both the short spectator matrix and its comparison job. The default is 1. The launcher passes this setting only to provider variants. The validator checks the observed setting and reconciles [live rejection reasons and alternate applications](API.md#live-validation-counters) against aggregate totals. A provider missing any new evidence key is ineligible for this observer. The original gameplay bridge still works. Use fresh groups for each setting and keep the original evidence. Compare alternate applications, local scans, invalidation causes, order counts and high-percentile stalls. A lower scan count alone cannot prove a tick-time or frame-time improvement.
+[Both headless configurations passed](TUNING.md#headless-checks-for-hq). To isolate candidate count in the integrated client, run two fresh jobs on the same hosted image, SHA, workflow run and attempt. Use `bash performance/ci/spectator.sh targeting` in each with `BA_PROFILE_CANDIDATES=1` and `BA_PROFILE_CANDIDATES=3` respectively. Keep grid and adaptive splitting off. Upload each job's `evidence/spectator-targeting/` separately, e.g. as `ranked-1-<attempt>` and `ranked-3-<attempt>`. A dependent job uses the same checkout to compare the two directories.
+
+```sh
+python3 -B performance/ci/compare-spectators.py --ranked-pair "$single_dir" "$ranked_dir"
+```
+
+Each directory contains its own `trace.log` and `validation.log`. The comparator revalidates both samples for the expected candidate counts and the same observed conditions. It rejects mixed attempts and reused samples. The output keeps both full observations and reports the difference (three minus one) in frame and tick percentiles, 1% low FPS and the percentage of orders needing a local search. `alternateObserved=false` means the trial did not exercise an alternate application. An alternate can be applied without an order using it. Compare Main's fallback scans per order directly, along with the fronts reached, rejection reasons, CPU, memory and backlog. Different battle outcomes and host contention can affect a single pair. Preserve the default of one candidate pending replicated evidence.
+
+Keep the ordinary four-way comparison separate. For a future four-way ranked group, Integration must set `BA_PROFILE_CANDIDATES=3` in both the short matrix and its comparator. The validator reconciles [live rejection reasons and alternate applications](API.md#live-validation-counters) against aggregate totals. A provider missing these evidence keys is ineligible for this observer. The original gameplay bridge still works. Retain the original comparison artifacts.
 
 ## Separate optimizer trials
 

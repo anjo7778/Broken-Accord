@@ -77,9 +77,21 @@ final class TargetSearch {
                 consider(source, soldiers, best, distances);
             } else {
                 Cell home = cell(source);
-                for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
-                    var bucket = grid.get(new Cell(home.x + x, home.z + z));
-                    if (bucket != null) consider(source, bucket, best, distances);
+                // Search home first so a full shortlist can tighten the bound immediately.
+                consider(source, grid.get(home), best, distances);
+                double minX = (double) home.x * width, minZ = (double) home.z * width;
+                for (int x = -1; x <= 1; x++) {
+                    double dx = axisGap(x, source.x(), minX);
+                    for (int z = -1; z <= 1; z++) {
+                        if (x == 0 && z == 0) continue;
+                        double dz = axisGap(z, source.z(), minZ);
+                        double limit = best[count - 1] == null ? radiusSquared : distances[count - 1];
+                        // The closest point of the closed X/Z cell bounds every 3D distance.
+                        // Equality can still replace the last candidate by UUID.
+                        if (dx * dx + dz * dz > limit) continue;
+                        var bucket = grid.get(new Cell(home.x + x, home.z + z));
+                        if (bucket != null) consider(source, bucket, best, distances);
+                    }
                 }
             }
             for (var candidate : best) {
@@ -87,6 +99,11 @@ final class TargetSearch {
             }
         }
         return List.copyOf(found);
+    }
+
+    private double axisGap(int offset, double position, double lower) {
+        if (offset == 0) return 0;
+        return position - (offset < 0 ? lower : lower + width);
     }
 
     private void consider(Soldier source, List<Soldier> bucket, Soldier[] best, double[] distances) {

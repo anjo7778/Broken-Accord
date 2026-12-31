@@ -252,31 +252,82 @@ class ProfileEvidence(unittest.TestCase):
         check(row | dict(battle=row["battle"] | dict(orders=1501)), "Approach totals")
         check(row | dict(battle=row["battle"] | dict(soldierDeaths=16)), "Approach totals")
 
+    def write_short(self, folder, variant=None, **changes):
+        variant = variant or folder.name
+        row = example(variant, 1) | dict(
+            seed="21010074", dimension="minecraft:overworld", requestedSeconds=60, seconds=60.01,
+            width=1280, height=720, frameLimit=30, ticks=1200, frames=1697, rosterTrace="verified",
+            heapLimit=3840 * 1024 * 1024,
+            matchId=1, rosterMatchId=1, startBattleTick=200, endBattleTick=1400, startSector=1,
+            endSector=1, emptyPollTicks=[], redeployments=[], redeploymentPolls=0,
+            unexpectedEmptyPolls=0) | changes
+        row["battle"]["spectatorSeconds"] = 60
+        trace = folder / "trace.log"
+        trace.write_text("BA_SPECTATOR_FRONT sector=1 sectors=12\n"
+                         f"BA_PROFILE_BEGIN variant={variant} mode=spectator seconds=60\n"
+                         "BA_PROFILE_RESULT " + json.dumps(row) + "\n"
+                         "BA_SPECTATOR_DONE bots=8 sectors=12 warmup=200 lastSector=1 end=elapsed\n",
+                         encoding="utf-8")
+        validation = self.invoke("check-profile.py", variant, trace, automatic=True,
+                                 candidates=row["candidates"] or 1)
+        receipt = (f"BA_SPECTATOR_VERIFIED {os.environ['GITHUB_SHA']} {os.environ['GITHUB_RUN_ID']} "
+                   f"{os.environ['GITHUB_RUN_ATTEMPT']} {variant}\n")
+        (folder / "validation.log").write_text(validation + receipt, encoding="utf-8")
+
+    def test_ranked_pair(self):
+        single, ranked = self.root / "single", self.root / "ranked"
+        single.mkdir()
+        ranked.mkdir()
+        script = "compare-spectators.py"
+        self.write_short(single, "targeting")
+
+        def trial(**changes):
+            values = dict(candidates=3, alternateApplied=2, sampleId="ranked-fixture",
+                          tickP95Ms=14, onePercentLowFps=23)
+            values.update(changes)
+            self.write_short(ranked, "targeting", **values)
+
+        def compare(**kwargs):
+            return self.invoke(script, "--ranked-pair", single, ranked, **kwargs)
+
+        battle = example("targeting", 1)["battle"]
+        battle.update(orders=2000, providerTargets=1000, fallbackScans=1000)
+        trial(battle=battle)
+        result = json.loads(compare())
+        self.assertEqual(result["fallbackPercent"], {"single": 40, "ranked": 50})
+        self.assertEqual(result["rankedMinusSingle"]["fallbackPercentagePoints"], 10)
+        self.assertEqual(result["rankedMinusSingle"]["tickP95Ms"], 2)
+        self.assertEqual(result["rankedMinusSingle"]["onePercentLowFps"], -3)
+        self.assertTrue(result["alternateObserved"])
+        trial(alternateApplied=0)
+        self.assertFalse(json.loads(compare())["alternateObserved"])
+        self.invoke(script, "--ranked-pair", ranked, single, failure="candidate count differs")
+        trial(candidates=2)
+        compare(failure="candidate count differs")
+        trial(sampleId="fixture-targeting-1")
+        compare(failure="Reused ranked sample")
+        trial(workers=3)
+        compare(failure="different workers")
+        trial(frameLimit=60)
+        compare(failure="different frameLimit")
+        self.write_short(single, "targeting", grid=1)
+        trial(grid=1)
+        compare(failure="Unexpected ranked pair")
+        self.write_short(single, "targeting")
+        trial()
+        receipt = ranked / "validation.log"
+        receipt.write_text(receipt.read_text(encoding="utf-8").replace(
+            "BA_SPECTATOR_VERIFIED ", "BA_SPECTATOR_VERIFIED stale-"), encoding="utf-8")
+        compare(failure="validation or attempt differs")
+        self.write_short(ranked, "both", candidates=3)
+        compare(failure="targeting alone")
+        self.invoke(script, single, ranked, failure="Supply four spectator")
+
     def test_short_comparison(self):
         folders = [self.root / v for v in VARIANTS]
         for folder in folders:
             folder.mkdir()
-
-        def write(folder, **changes):
-            variant = folder.name
-            row = example(variant, 1) | dict(
-                seed="21010074", dimension="minecraft:overworld", requestedSeconds=60, seconds=60.01,
-                width=1280, height=720, frameLimit=30, ticks=1200, frames=1697, rosterTrace="verified",
-                heapLimit=3840 * 1024 * 1024,
-                matchId=1, rosterMatchId=1, startBattleTick=200, endBattleTick=1400, startSector=1,
-                endSector=1, emptyPollTicks=[], redeployments=[], redeploymentPolls=0,
-                unexpectedEmptyPolls=0) | changes
-            row["battle"]["spectatorSeconds"] = 60
-            trace = folder / "trace.log"
-            trace.write_text("BA_SPECTATOR_FRONT sector=1 sectors=12\n"
-                             f"BA_PROFILE_BEGIN variant={variant} mode=spectator seconds=60\n"
-                             "BA_PROFILE_RESULT " + json.dumps(row) + "\n"
-                             "BA_SPECTATOR_DONE bots=8 sectors=12 warmup=200 lastSector=1 end=elapsed\n",
-                             encoding="utf-8")
-            validation = self.invoke("check-profile.py", variant, trace, automatic=True)
-            receipt = (f"BA_SPECTATOR_VERIFIED {os.environ['GITHUB_SHA']} {os.environ['GITHUB_RUN_ID']} "
-                       f"{os.environ['GITHUB_RUN_ATTEMPT']} {variant}\n")
-            (folder / "validation.log").write_text(validation + receipt, encoding="utf-8")
+        write = self.write_short
 
         script = "compare-spectators.py"
         for folder in folders:

@@ -27,6 +27,7 @@ JUNIT_MINIMUMS = {
     "infantry.SquadOrdersTest": 6,
     "client.editor.BattlefieldDraftTest": 10,
     "village.VillageBlueprintTest": 13,
+    "placement.VillagePlacementTest": 15, "presetcatalog.PresetCatalogTest": 8,
     "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
     "tacmap.TacticalMapTest": 14, "tacmap.SectorCuesTest": 10, "tacmap.RegroupTest": 7,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
@@ -79,6 +80,8 @@ def inspect_jar(project):
                 "client/editor/BattlefieldEditorScreen", "client/editor/BattlefieldMap",
                 "client/editor/BattlefieldDraft", "client/editor/EditorGateway",
                 "village/VillageBlueprint", "village/VillageBlueprint$Material",
+                "placement/VillagePlacement", "presetcatalog/PresetCatalog",
+                "presetcatalog/PresetCatalog$Listing", "presetcatalog/PresetCatalog$Summary",
                 "tacmap/TacticalMap", "tacmap/SectorCues", "tacmap/Regroup",
                 "client/mapview/MapLayout", "client/mapview/MapState", "client/mapview/TacticalMapPanel",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
@@ -151,6 +154,18 @@ def number(values, key):
     return int(raw)
 
 
+def game_failures(lines):
+    """Keep the failing fixture names in the summary without copying launcher messages."""
+    known = {name.lower(): name for name in ("botBreakthrough", "controlledVolley",
+                                             "replacementDeadlines", "controlledFront", "targetingApi")}
+    failed = set()
+    for line in lines:
+        match = re.search(r"\[minecraft/LogTestReporter\]: (\w+) failed at ", line)
+        if match and match[1].lower() in known:
+            failed.add(known[match[1].lower()])
+    return sorted(failed)
+
+
 def game_count(log):
     started = re.findall(r"\b(\d+) tests are now running at position", log)
     finished = re.findall(r"\b(\d+) GAME TESTS COMPLETE\b", log)
@@ -187,6 +202,23 @@ def battle(suite, marker):
     return v
 
 
+def neutral_checkpoints(log):
+    ticks = [9, 169, 279, 322, 362, 402, 429, 445, 660]
+    lines = re.findall(r"\bBA_NEUTRAL [^\r\n]*", log)
+    require(len(lines) == len(ticks), "Incomplete or duplicate neutral checkpoints")
+    initial = None
+    for tick, line in zip(ticks, lines):
+        expect(fields(line), tick=tick, lookup="same", uuidSame="true", removed="null",
+               alive="true", side="null")
+        health = re.search(r"\bhealth=(\d+(?:\.\d+)?)->(\d+(?:\.\d+)?)\s", line)
+        require(health and float(health[1]) > 0 and health[1] == health[2],
+                f"Invalid neutral health at tick {tick}")
+        if initial is None:
+            initial = health[1]
+        require(health[1] == initial, f"Neutral baseline changed at tick {tick}")
+    return ticks
+
+
 def controlled_combat(log, suite):
     defense = ("BA_DEFENSE PASS scripted=true allyBlocked=2 neutralBlocked=2 enemyHurt=2 "
                "finalTicket=1 contestedTimeout=10")
@@ -214,11 +246,13 @@ def controlled_combat(log, suite):
         expect(v, compat="true", blocked="true", shots=31, ammo="30-29-0-30-29", arrows=0,
                resupplies=1)
         require(number(v, "delay") >= 50, "Rifle fired before the resupply delay")
-    return {"replacement": fields(replacement), "window": window, "volley": v, "defense": fields(defense)}
+    return {"replacement": fields(replacement), "window": window, "volley": v,
+            "defense": fields(defense), "neutralTicks": neutral_checkpoints(log)}
 
 
 def targeting(log, marker):
     require("PASS targeting geometry," in log and "PASS indexed ranking," in log
+            and "PASS grid pruning against sorted oracle, 12 layouts and 1/2/3 candidates" in log
             and "PASS redeployment timing, identity, continuity and world recovery" in log
             and "PASS frozen timing boundary and first roster fault" in log
             and "PASS casualty-only slot and world recovery" in log,
@@ -398,6 +432,14 @@ def main(suite):
         code = subprocess.run(["bash", "ci/run.sh", suite], check=False).returncode
         record["suite_exit"] = code
         if code:
+            for scale in ("full", "small", "tiny"):
+                log = EVIDENCE / f"{scale}.log"
+                if log.is_file():
+                    with log.open(encoding="utf-8", errors="replace") as stream:
+                        failures = game_failures(stream)
+                    if failures:
+                        record.setdefault("failed_game_tests", {})[scale] = failures
+                        print(f"::error::{suite} / {scale} failed GameTests: {', '.join(failures)}")
             print(f"::error::{suite} failed with exit {code}. See the suite logs.")
             return code
         require(record["start_scale"] == "full", "Reduced run cannot pass this gate")
@@ -420,6 +462,8 @@ def main(suite):
             outcome = "PASS" if record["passed"] else "FAIL"
             print(f"\nIntegration **{suite} {outcome}** · {record['GITHUB_SHA']} · "
                   f"attempt {record['GITHUB_RUN_ATTEMPT']}", file=summary)
+            for scale, failures in record.get("failed_game_tests", {}).items():
+                print(f"\nFailed GameTests at {scale} scale — {', '.join(failures)}", file=summary)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import static dev.brokenaccord.performance.TargetingChecks.*;
 final class ScaleChecks {
     static void run() {
         denseNeighborhood();
+        prunedNeighborhoods();
         indexed();
         planning();
         regions();
@@ -39,6 +40,56 @@ final class ScaleChecks {
         }
     }
 
+    private static List<Decision> oracle(List<Soldier> input, double radius, int count) {
+        double limit = radius * radius;
+        var expected = new ArrayList<Decision>();
+        for (var source : input) {
+            input.stream().filter(s -> s.team() != source.team() && source.distanceSquared(s) <= limit)
+                    .sorted(Comparator.comparingDouble(source::distanceSquared).thenComparing(Soldier::id))
+                    .limit(count).forEach(s -> expected.add(new Decision(source, s, limit)));
+        }
+        return expected;
+    }
+
+    private static void prunedNeighborhoods() {
+        // Three home candidates at distance five. A fourth on the diagonal boundary
+        // wins all UUID ties. A strict-less-than filter would lose it for every k.
+        for (int origin : new int[] {-29_999_936, 0, 64, 29_999_936}) {
+            int distant = origin < 0 ? origin + 192 : origin - 192;
+            var input = List.of(soldier(0, 0, origin - 3, 0, origin - 4),
+                    soldier(5, 1, origin - 8, 0, origin - 4),
+                    soldier(4, 1, origin - 3, 0, origin - 9),
+                    soldier(3, 2, origin - 3, 5, origin - 4),
+                    soldier(1, 1, origin, 0, origin),
+                    soldier(2, 0, distant, 0, distant));
+            compareGrid(input, 32);
+        }
+        // Exercise exact boundaries and both adjacent floating-point values on each
+        // side of zero. Include incomplete shortlists, height and friendly exclusions.
+        for (double radius : new double[] {0.5, 1, 7.75, 16, Math.nextDown(32.0), 32, 52, 256}) {
+            var input = new ArrayList<Soldier>();
+            for (int x = -2; x <= 2; x++) for (int z = -2; z <= 2; z++) {
+                double a = x * radius, b = z * radius;
+                input.add(soldier(input.size(), 0, a, 0, b));
+                input.add(soldier(input.size(), 1, Math.nextDown(a), 0, Math.nextUp(b)));
+                input.add(soldier(input.size(), 2, Math.nextUp(a), radius * .5, Math.nextDown(b)));
+            }
+            input.add(soldier(input.size(), 0, -4096, 0, 4096));
+            Collections.shuffle(input, new Random(125));
+            compareGrid(List.copyOf(input), radius);
+        }
+        System.out.println("PASS grid pruning against sorted oracle, 12 layouts and 1/2/3 candidates");
+    }
+
+    private static void compareGrid(List<Soldier> input, double radius) {
+        for (int count = 1; count <= 3; count++) {
+            var index = new TargetSearch(input, radius, true, count);
+            require(!index.singleNeighborhood(), "Pruning fixture bypassed the grid");
+            require(index.slice(0, input.size()).equals(oracle(input, radius, count)),
+                    "Grid pruning mismatch at radius " + radius + " count " + count);
+        }
+    }
+
     private static void indexed() {
         var policy = new PerformancePolicy(4, true, true, 3, 164);
         require(policy.parts(300, 3, false) == 1 && policy.parts(300, 0, false) == 4
@@ -51,12 +102,7 @@ final class ScaleChecks {
                 input.set(0, soldier(0, 0, -32, 0, 0));
                 input.set(1, soldier(1, 1, -64, 0, 0));
                 input.set(3, soldier(3, 1, 0, 0, 0));
-                var expected = new ArrayList<Decision>();
-                for (var source : input) {
-                    input.stream().filter(s -> s.team() != source.team() && source.distanceSquared(s) <= 1024)
-                            .sorted(Comparator.comparingDouble(source::distanceSquared).thenComparing(Soldier::id))
-                            .limit(3).forEach(s -> expected.add(new Decision(source, s, 1024)));
-                }
+                var expected = oracle(input, 32, 3);
                 if (seed == 0) engine.observeTick(50_000_000);
                 for (int i = 0; i < (seed == 1 ? 40 : 0); i++) engine.observeTick(20_000_000);
                 long tasks = engine.stats().submittedTasks();

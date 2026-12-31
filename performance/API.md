@@ -87,6 +87,15 @@ live pair that passes the predicate. Multiple proposals per actor can be invalid
 callback per actor is applied per batch. Stats now include the active `candidates` and 0/1 flags
 `grid` and `adaptive`. See [tuning](TUNING.md) for the opt-in switches.
 
+With `brokenaccord.grid=true`, workers scan the seeker's own cell first. For each
+adjacent cell, the minimum horizontal squared distance is a lower bound on every
+3D squared distance in it. Before the shortlist fills, the search skips cells
+strictly beyond the range. Once full, it skips cells strictly beyond the farthest
+retained candidate. A cell at the exact limit remains eligible for UUID ties.
+Compact rosters that would occupy only one shared neighborhood still use the
+direct scan. Both paths return proposals in the same seeker and candidate order.
+No cell contains block, chunk or visibility data.
+
 - `visibilityForPass(ServerLevel)` returns a `BiPredicate<LivingEntity, LivingEntity>`. Main may
   resolve the method reflectively and share the result across worker revalidation and fallback
   within **one uninterrupted order pass**. It memoizes up to 512 negative LOS checks using both

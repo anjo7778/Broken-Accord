@@ -1,4 +1,4 @@
-"""Recheck four short hosted spectator artifacts. Never produce M3 records."""
+"""Recheck a hosted four-way group or a separate one-versus-three candidate pair. Never produce M3 records."""
 import json
 import os
 from pathlib import Path
@@ -10,7 +10,10 @@ if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "
     sys.exit("Hosted Actions only")
 
 variants = ("baseline", "lithium", "targeting", "both")
-if len(sys.argv) != 5:
+pair = sys.argv[1:2] == ["--ranked-pair"]
+if pair and len(sys.argv) != 4:
+    sys.exit("Supply targeting artifacts in candidate order: 1, 3")
+if not pair and len(sys.argv) != 5:
     sys.exit("Supply four spectator artifact directories from this attempt")
 origin = {k: os.environ["GITHUB_" + k] for k in ("SHA", "RUN_ID", "RUN_ATTEMPT")}
 validator = Path(__file__).resolve().with_name("check-profile.py")
@@ -18,7 +21,7 @@ env = dict(os.environ, BA_PROFILE_MODE="spectator", BA_PROFILE_DRIVE="spectator-
            BA_PROFILE_SECONDS="60", BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER="none")
 
 
-def read_sample(directory):
+def read_sample(directory, candidates=None):
     trace = directory / "trace.log"
     text = trace.read_text(encoding="utf-8")
     starts = re.findall(r"BA_PROFILE_BEGIN variant=(\w+) mode=spectator seconds=60\b", text)
@@ -28,8 +31,11 @@ def read_sample(directory):
                               r"lastSector=(?:[1-9]|1[0-2]) end=elapsed\b", text)) != 1):
         sys.exit("Incomplete spectator launch")
     variant = starts[0]
+    if candidates is not None and variant != "targeting":
+        sys.exit("Ranked pair requires targeting alone in both jobs")
+    expected = env if candidates is None else dict(env, BA_PROFILE_CANDIDATES=str(candidates))
     check = subprocess.run([sys.executable, "-B", validator, variant, trace],
-                           env=env, capture_output=True, text=True, timeout=20)
+                           env=expected, capture_output=True, text=True, timeout=20)
     if check.returncode:
         sys.exit(f"{variant} trace rejected: {check.stderr.strip()}")
     receipt = "BA_SPECTATOR_VERIFIED " + " ".join((*origin.values(), variant)) + "\n"
@@ -47,6 +53,42 @@ def read_sample(directory):
 common = ("gameMode", "seed", "dimension", "botsPerSide", "startSector", "width", "height",
           "guiScale", "frameLimit", "vsync", "renderDistance", "simulationDistance", "entityDistance",
           "graphics", "processors", "heapLimit", "java", "neoforge", "brokenaccord", "tacz", "activeragdoll")
+
+
+def compare_ranked(single, ranked):
+    if single["sampleId"] == ranked["sampleId"]:
+        sys.exit("Reused ranked sample")
+    settings = (*common, "brokenaccord_performance", "workers", "grid", "adaptive")
+    for key in settings:
+        if single[key] != ranked[key]:
+            sys.exit(f"Cannot match ranked pair: different {key}")
+    for row in (single, ranked):
+        if (row["grid"] or row["adaptive"] or row["peakSoldiers"] != 16
+                or row["startSector"] != 1 or row["frameLimit"] != 30
+                or (row["width"], row["height"]) != (1280, 720)
+                or row["splitBatches"] or row["onePercentLowFps"] <= 0):
+            sys.exit("Unexpected ranked pair settings or workload")
+    # Applied proposals can include actors without an order. Count fallback searches
+    # from Main directly. Neither failed proposals nor alternates measure scans saved.
+    def fallback_percent(row):
+        return 100 * row["battle"]["fallbackScans"] / row["battle"]["orders"]
+
+    differences = {k: round(ranked[k] - single[k], 3) for k in (
+        "tickP95Ms", "tickP99Ms", "frameIntervalP95Ms", "frameIntervalP99Ms", "onePercentLowFps")}
+    differences["fallbackPercentagePoints"] = round(fallback_percent(ranked) - fallback_percent(single), 3)
+    return dict(scope="hosted ranked targeting diagnostic only", origin=origin,
+                conditions={k: single[k] for k in settings},
+                alternateObserved=ranked["alternateApplied"] > 0,
+                fallbackPercent={key: round(fallback_percent(row), 3)
+                                 for key, row in (("single", single), ("ranked", ranked))},
+                rankedMinusSingle=differences, single=single, ranked=ranked)
+
+
+if pair:
+    result = compare_ranked(read_sample(Path(sys.argv[2]), 1), read_sample(Path(sys.argv[3]), 3))
+    print(json.dumps(result, indent=2, allow_nan=False))
+    sys.exit(0)
+
 samples = {}
 conditions = {}
 identities = set()

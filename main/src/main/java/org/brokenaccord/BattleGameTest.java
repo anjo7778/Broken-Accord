@@ -5,8 +5,10 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.animal.Pig;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -344,6 +346,35 @@ public final class BattleGameTest {
         });
     }
 
+    // Keep just the bystander's chunk ticking while battle-owned region tickets
+    // move or disappear. Expiry is a backstop if another fixture assertion aborts.
+    private static final TicketType<ChunkPos> CONTROL = TicketType.create("brokenaccord_test_control",
+            java.util.Comparator.comparingLong(ChunkPos::toLong), 720);
+
+    private static void checkControl(GameTestHelper helper, Pig original, java.util.UUID id,
+                                     float health, ChunkPos chunk, boolean checkpoint) {
+        var level = helper.getLevel();
+        var found = level.getEntity(id);
+        boolean valid = found == original && original.isAlive() && !original.isRemoved()
+                && original.getUUID().equals(id) && original.getHealth() == health
+                && (BrokenAccord.battle == null || BrokenAccord.battle.team(original) == null);
+        if (!valid || checkpoint) {
+            String detail = "tick=" + helper.getTick() + " age=" + original.tickCount
+                    + " lookup=" + (found == null ? "missing" : found == original ? "same" : "different")
+                    + " uuidSame=" + original.getUUID().equals(id) + " removed=" + original.getRemovalReason()
+                    + " alive=" + original.isAlive() + " health=" + health + "->" + original.getHealth()
+                    + " chunkSame=" + chunk.equals(original.chunkPosition())
+                    + " loaded=" + level.hasChunkAt(original.blockPosition())
+                    + " animals=" + level.getServer().isSpawningAnimals()
+                    + " side=" + (BrokenAccord.battle == null ? null : BrokenAccord.battle.team(original));
+            BrokenAccord.LOG.info("BA_NEUTRAL {}", detail);
+            if (!valid) {
+                level.getChunkSource().removeRegionTicket(CONTROL, chunk, 2, chunk, true);
+                helper.fail("Neutral entity changed " + detail);
+            }
+        }
+    }
+
     // Separate batch because all fixtures exercise the same singleton round lifecycle.
     // These placements prove event timing and scoring, not autonomous tactical performance.
     @GameTest(template = "arena", batch = "brokenaccord.lifecycle", timeoutTicks = 710)
@@ -352,17 +383,31 @@ public final class BattleGameTest {
         var sectors = route(helper);
         BlockPos first = sectors.getFirst().center(), last = sectors.getLast().center();
         helper.assertTrue(BrokenAccord.battle == null, "Overlapping battle");
-        // A real unassigned living entity must survive sector changes and stops.
+        // Join only after the arena and initial roster are live. Keep the original
+        // identity and health through transfer, all three stops and both defenses.
+        var controlChunk = new ChunkPos(first.offset(7, 0, 3));
+        level.getChunkSource().addRegionTicket(CONTROL, controlChunk, 2, controlChunk, true);
         var neutral = new Pig(EntityType.PIG, level);
         neutral.setNoAi(true);
         neutral.setPersistenceRequired();
         neutral.moveTo(first.getX() + 7.5, first.getY(), first.getZ() + 3.5, 0, 0);
-        helper.assertTrue(level.addFreshEntity(neutral) && !neutral.isInvulnerable(), "Missing neutral control");
+        var originalId = neutral.getUUID();
         float initialHealth = neutral.getHealth();
         Battle match = new Battle(level, sectors, 3, 20, 30);
         BrokenAccord.battle = match;
         long id = BrokenAccord.profileCounters(level).get("matchId");
-        helper.runAfterDelay(9, () -> place(helper, match, last, false));
+        helper.runAfterDelay(9, () -> {
+            place(helper, match, last, false);
+            helper.assertTrue(level.addFreshEntity(neutral) && !neutral.isInvulnerable(), "Missing neutral control");
+            checkControl(helper, neutral, originalId, initialHealth, controlChunk, true);
+        });
+        helper.onEachTick(() -> {
+            long tick = helper.getTick();
+            if (tick <= 9 || tick >= 660) return;
+            boolean checkpoint = tick == 169 || tick == 279 || tick == 322 || tick == 362
+                    || tick == 402 || tick == 429 || tick == 445;
+            checkControl(helper, neutral, originalId, initialHealth, controlChunk, checkpoint);
+        });
         helper.runAfterDelay(29, () -> {
             helper.assertTrue(match.round.index() == 0 && match.round.progress() == 0,
                     "Attackers scored on a locked sector");
@@ -448,8 +493,8 @@ public final class BattleGameTest {
             place(helper, ticket, first, true);
             var squad = level.getEntitiesOfClass(Soldier.class, new AABB(first).inflate(8),
                     soldier -> soldier.battle == ticket && soldier.isAlive());
-            helper.assertTrue(neutral.isAlive() && level.getEntity(neutral.getUUID()) == neutral
-                    && neutral.getHealth() == initialHealth && ticket.team(neutral) == null, "Neutral entity changed");
+            checkControl(helper, neutral, originalId, initialHealth, controlChunk, false);
+            helper.assertTrue(ticket.team(neutral) == null, "Neutral entity joined a faction");
             for (Side side : Side.values()) {
                 var friends = squad.stream().filter(bot -> bot.side == side).toList();
                 helper.assertTrue(friends.size() == 3, "Missing controlled side");
@@ -488,9 +533,9 @@ public final class BattleGameTest {
                     && BrokenAccord.battle == null && BrokenAccord.lastRound(level).orElseThrow().winner() == BattleMenu.Role.EDC,
                     "Contested clock did not expire cleanly");
             assertClear(helper, first);
-            helper.assertTrue(neutral.isAlive() && neutral.getHealth() == initialHealth
-                    && level.getEntity(neutral.getUUID()) == neutral, "Unrelated entity lost between rounds");
+            checkControl(helper, neutral, originalId, initialHealth, controlChunk, true);
             neutral.discard();
+            level.getChunkSource().removeRegionTicket(CONTROL, controlChunk, 2, controlChunk, true);
             BrokenAccord.LOG.info("BA_DEFENSE PASS scripted=true allyBlocked=2 neutralBlocked=2 enemyHurt=2 finalTicket=1 contestedTimeout=10");
             writeEvidence("brokenaccord.lifecycleEvidence", "BA_LIFECYCLE PASS controlled=true sectors=2 restarts=3");
             helper.succeed();

@@ -19,6 +19,7 @@ COMBINED = (
 )
 LIVE = """PASS targeting geometry, lifecycle
 PASS indexed ranking, pressure
+PASS grid pruning against sorted oracle, 12 layouts and 1/2/3 candidates
 PASS redeployment timing, identity, continuity and world recovery
 PASS frozen timing boundary and first roster fault
 PASS casualty-only slot and world recovery
@@ -29,6 +30,13 @@ live sync_ticks=20 async_ticks=21 sync_p95_us=12 async_p95_us=14 mismatches=0 st
 """
 ACTIVE = ("BA_TARGETING PASS mode=active roster=160 rounds=20 applied=3202 mismatches=0 "
           "candidates=1 vetoes=0 grid=0 adaptive=0")
+
+
+NEUTRAL = "".join(
+    f"[server] BA_NEUTRAL tick={tick} age={tick-9} lookup=same uuidSame=true removed=null "
+    "alive=true health=10.0->10.0 chunkSame=true loaded=true animals=true side=null\n"
+    for tick in (9, 169, 279, 322, 362, 402, 429, 445, 660)
+)
 
 
 class EvidenceTests(unittest.TestCase):
@@ -121,6 +129,16 @@ class EvidenceTests(unittest.TestCase):
                         verify.smoke_outputs(build)
                     nested.unlink()
 
+    def test_neutral_checkpoints(self):
+        self.assertEqual(verify.neutral_checkpoints(NEUTRAL), [9, 169, 279, 322, 362, 402, 429, 445, 660])
+        for old, new in (("tick=429", "tick=402"), ("lookup=same", "lookup=different"),
+                         ("uuidSame=true", "uuidSame=false"), ("removed=null", "removed=DISCARDED"),
+                         ("alive=true", "alive=false"), ("side=null", "side=NATO"),
+                         ("10.0->10.0", "10.0->9.0"), ("10.0->10.0", "9.0->9.0"),
+                         ("BA_NEUTRAL", "missing"), (NEUTRAL, NEUTRAL * 2)):
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                verify.neutral_checkpoints(NEUTRAL.replace(old, new, 1))
+
     def test_controlled_combat(self):
         window = "[server] BA_REPLACEMENT_WINDOW loss=9 first=90 second=150 contiguous=141 retries=0\n"
         replacement = window + "[server] BA_REPLACEMENT PASS deaths=2 pending=2 natoDelay=80 edcDelay=140 cost=1\n"
@@ -130,10 +148,10 @@ class EvidenceTests(unittest.TestCase):
                "arrows=1 ammo=bow resupplies=0 delay=0\n")
         defense = ("[server] BA_DEFENSE PASS scripted=true allyBlocked=2 neutralBlocked=2 enemyHurt=2 "
                    "finalTicket=1 contestedTimeout=10\n")
-        log = defense + replacement + rifle
+        log = NEUTRAL + defense + replacement + rifle
         for suite in ("mods", "combined"):
             verify.controlled_combat(log, suite)
-        verify.controlled_combat(defense + replacement + bow, "main")
+        verify.controlled_combat(NEUTRAL + defense + replacement + bow, "main")
         for old, new in (("delay=50", "delay=49"), ("blocked=true", "blocked=false"),
                          (defense, ""), (defense, defense * 2), ("neutralBlocked=2", "neutralBlocked=1"),
                          ("finalTicket=1", "finalTicket=0"), ("contestedTimeout=10", "contestedTimeout=9"),
@@ -146,7 +164,16 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 verify.controlled_combat(log.replace(old, new), "mods")
         with self.assertRaises(ValueError):
-            verify.controlled_combat(defense + replacement + bow.replace("arrows=1", "arrows=0"), "main")
+            verify.controlled_combat(NEUTRAL + defense + replacement + bow.replace("arrows=1", "arrows=0"), "main")
+
+    def test_game_failure_summary(self):
+        prefix = "[Server thread/ERROR] [minecraft/LogTestReporter]: "
+        line = prefix + "controlledfront failed at -1613547, -60, 2881445! Neutral entity changed"
+        self.assertEqual(verify.game_failures([line, line, prefix + "controlledVolley failed at 1, 2, 3!",
+                                               prefix + "unknown failed at private details"]),
+                         ["controlledFront", "controlledVolley"])
+        self.assertEqual(verify.game_failures(["controlledfront failed at 1, 2, 3!",
+                                               prefix + "targetingapi passed"]), [])
 
     def test_game_count(self):
         log = "1 tests are now running at position 0, 1, 2!\n========= 1 GAME TESTS COMPLETE IN 2 s"
@@ -191,6 +218,7 @@ class EvidenceTests(unittest.TestCase):
                             (LIVE.replace("invalidated=6", "invalidated=0"), ACTIVE),
                             (LIVE.replace("invalidSeeker=1", "invalidSeeker=2", 1), ACTIVE),
                             (LIVE.replace("PASS redeployment", "SKIP redeployment"), ACTIVE),
+                            (LIVE.replace("PASS grid pruning", "SKIP grid pruning"), ACTIVE),
                             (LIVE.replace("PASS frozen", "SKIP frozen"), ACTIVE),
                             (LIVE.replace("PASS casualty-only", "SKIP casualty-only"), ACTIVE),
                             (LIVE.replace("BA_SYNC", "SKIPPED"), ACTIVE)):
@@ -222,7 +250,7 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 124)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 147)
             cues = directory / "TEST-tacmap.SectorCuesTest.xml"
             original = cues.read_text()
             cues.write_text(original.replace('name="9"', 'name="8"'))
