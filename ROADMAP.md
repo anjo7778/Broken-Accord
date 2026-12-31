@@ -2,6 +2,8 @@
 
 **Single-player only for now.** Join either army or spectate AI vs AI. Multiplayer, LAN support and dedicated server distribution are deferred. Headless GameTests remain internal checks. Verify the actual player experience in an integrated single-player world.
 
+**Primary playtest** — join NATO as a rifleman in an ordinary survival session. Allied AI must advance and EDC must defend without the player hiring or directing squads. Check that allies recognize the player after respawn, enemies engage them, sector changes work while fighting on foot and spectators are ignored. Keep EDC selectable. See [infantry and equipment review](INFANTRY.md) before adding dependencies.
+
 ## Reuse decisions before expanding AI
 
 Keep TaCZ and Gore Ragdoll as the intended integrations. Retain ownership of sector rules, tickets, army management and match cleanup.
