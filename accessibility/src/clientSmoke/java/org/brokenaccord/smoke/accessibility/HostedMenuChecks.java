@@ -45,6 +45,7 @@ public final class HostedMenuChecks {
     private enum Phase {
         TERRAIN_LOAD, TERRAIN_SETUP, TERRAIN_DRAW, TERRAIN_DEPLOY, TERRAIN_EXIT, TERRAIN_RESTORE, TERRAIN_CLEAN, TERRAIN_DONE,
         POINTER_MOVE, POINTER_WAIT, POINTER_SETUP, POINTER_DEPLOY,
+        POINTER_SCALE, POINTER_SLOT, POINTER_WATCH,
         NEW, RESIZE, SCALE, LAYOUT, TITLE_FRAME, STILL, STILL_AGAIN, PLAY, MODE_FRAME, CUSTOM, PLAY_FRAME, PLAY_ESC,
         DEMO, SETUP_FRAME, DEPLOY, SHOW_WATCH, INSPECT_EDC, INSPECT_OTHER, RETURN_EDC,
         REST, TURN, TILT, DRAG, RESET, EDC_READY, NATO_READY,
@@ -408,6 +409,24 @@ public final class HostedMenuChecks {
             }
             case POINTER_MOVE -> {
                 if (mc.isPaused() || mc.screen != null) return true;
+                if (pointerStep == LARGE_POSES || pointerStep == POSES) {
+                    index = SIZES.size() - (pointerStep == POSES ? 1 : 2);
+                    Size target = SIZES.get(index);
+                    GLFW.glfwSetWindowSize(w.getWindow(), target.width, target.height);
+                    next(Phase.POINTER_SCALE);
+                    return true;
+                }
+                mc.options.renderDistance().set(pointerStep < POSES ? 8 : oldDistance);
+                mc.options.broadcastOptions();
+                positionPointer(mc);
+                next(Phase.POINTER_WAIT);
+            }
+            case POINTER_SCALE -> {
+                if (w.getWidth() != s.width || w.getHeight() != s.height || mc.isPaused() || mc.screen != null)
+                    return true;
+                require(w.calculateScale(s.scale, false) == s.scale, "unsupported pointer scale");
+                mc.options.guiScale().set(s.scale);
+                mc.resizeDisplay();
                 mc.options.renderDistance().set(pointerStep < POSES ? 8 : oldDistance);
                 mc.options.broadcastOptions();
                 positionPointer(mc);
@@ -416,7 +435,7 @@ public final class HostedMenuChecks {
             case POINTER_WAIT -> {
                 if (mc.isPaused() || mc.screen != null || !terrainTask.isDone()) return true;
                 terrainTask.join();
-                if (ticks < (pointerStep % 12 == 0 ? 30 : 6) || !pointerReady(mc)) return true;
+                if (ticks < (routeEdit(pointerStep) ? 30 : 6) || !pointerReady(mc)) return true;
                 KeyMapping.click(menu.getDefaultKey());
                 next(Phase.POINTER_SETUP);
             }
@@ -427,10 +446,16 @@ public final class HostedMenuChecks {
                 if (pointerStep == POSES) {
                     if (!south.route().equals(BattleUi.shownView().route())
                             || !baseline.revision().equals(BattleUi.shownView().revision())) return true;
-                    require(mc.options.renderDistance().get() == oldDistance, "pointer distance not restored");
+                    require(mc.options.renderDistance().get() == oldDistance && w.getGuiScale() == 2
+                            && w.getWidth() == 1280 && w.getHeight() == 720 && mc.getCameraEntity() == mc.player
+                            && mc.options.getCameraType().isFirstPerson() && !mc.options.hideGui && atPose(mc)
+                            && !BattleUi.reducedMotion(), "pointer view not restored");
                     require(centered == 3 * SIZES.size() && submissions == 0, "missing centered or early submission");
-                    LOG.info("BA_CLIENT POINTER PASS frames=48 restored=true distance={} earlyWrites={} extraCancel=24",
+                    require(compactFrames == 32 && pointerCanceled == POSES && frames == 251,
+                            "compact frames or cancellations missing");
+                    LOG.info("BA_CLIENT POINTER PASS frames=80 restored=true distance={} earlyWrites={} extraCancel=32",
                             oldDistance, submissions);
+                    LOG.info("BA_CLIENT COMPACT PASS cases=8 frames=32 labels=true cache=true viewRestored=true earlyWrites=0");
                     next(Phase.IDLE_READ);
                 } else if (pointerSample(mc, false)) {
                     press(mc, "Choose side");
@@ -441,11 +466,26 @@ public final class HostedMenuChecks {
                 screen(mc, BattleDeployScreen.class);
                 if (!ready(mc, "Deploy") || !pointerSample(mc, true)) return true;
                 selected(mc, Role.NATO, false);
-                escape(mc);
-                screen(mc, BattleSetupScreen.class);
-                escape(mc);
-                pointerStep++;
-                next(Phase.POINTER_MOVE);
+                if (compact(pointerStep)) {
+                    focus(mc, slot(Role.NATO));
+                    next(Phase.POINTER_SLOT);
+                } else closePointer(mc);
+            }
+            case POINTER_SLOT -> {
+                selected(mc, Role.NATO, true);
+                if (!ready(mc, "Deploy") || !pointerSample(mc, true)) return true;
+                press(mc, "Watch with HUD");
+                next(Phase.POINTER_WATCH);
+            }
+            case POINTER_WATCH -> {
+                screen(mc, BattleDeployScreen.class);
+                if (!ready(mc, "Watch with HUD")) return true;
+                require(!slotWidget(mc).visible && !widget(mc, 5).visible
+                        && mc.screen.getFocused() == widget(mc, 2), "compact spectator focus or weapon");
+                if (!pointerSample(mc, true)) return true;
+                press(mc, "NATO rifleman");
+                selected(mc, Role.NATO, false);
+                closePointer(mc);
             }
             case REOPEN -> {
                 if (mc.screen == null) return true;
@@ -544,7 +584,7 @@ public final class HostedMenuChecks {
     public void accepted() {
         require(phase == Phase.READY && enters == 4 && submissions == 1 && unexpected == null
                 && inspectedBeforeSubmit && firstHome && !BattleUi.reducedMotion()
-                && rotations == 4 * SIZES.size() && frames == 3 + 28 * SIZES.size() + 2 * POSES, "missing evidence or confirmation");
+                && rotations == 4 * SIZES.size() && frames == 3 + 28 * SIZES.size() + 2 * LARGE_POSES + compactFrames, "missing evidence or confirmation");
         var stack = Minecraft.getInstance().player.getMainHandItem();
         String issued;
         if (ModList.get().isLoaded("tacz")) {
@@ -566,7 +606,7 @@ public final class HostedMenuChecks {
         LOG.info("BA_CLIENT ACCESS selected=NATO inspected=EDC submitted=NATO issued={}", issued);
         BattleUi.connect(BattleGateway.LIVE);
         next(Phase.DONE);
-        LOG.info("BA_CLIENT ACCESS PASS cases=6 frames=219 cancellations=37 earlyWrites=0 natoEnter=1");
+        LOG.info("BA_CLIENT ACCESS PASS cases=6 frames=251 cancellations=45 earlyWrites=0 natoEnter=1");
     }
 
     private void unchangedInventory(Minecraft mc, ItemStack one, ItemStack two) {
@@ -688,13 +728,42 @@ public final class HostedMenuChecks {
     private int[] setupHeights, setupColors;
 
     // Six-size matrix uses the untouched demo. Then pin each route with real commands so
-    // the preview does not rotate or translate with the owner during the 24 paired captures.
-    private static final int POSES = 24;
+    // the preview does not rotate or translate with the owner. Keep the original 24 poses.
+    private static final int LARGE_POSES = 24, POSES = LARGE_POSES + 8;
+    private static final List<String> COMPACT = List.of("on", "near", "clear", "second");
+    private int compactFrames, pointerCanceled;
+
+    private static boolean compact(int step) { return step >= LARGE_POSES && step < POSES; }
+    private static boolean eastRoute(int step) { return step >= 12 && step < 24 || step >= 28 && step < POSES; }
+    private static boolean routeEdit(int step) {
+        return step == 0 || step == 12 || step == LARGE_POSES || step == 28 || step == POSES;
+    }
+
+    private void closePointer(Minecraft mc) {
+        escape(mc);
+        screen(mc, BattleSetupScreen.class);
+        escape(mc);
+        require(mc.screen == null && submissions == 0 && !guard.pending(), "pointer cancellation");
+        pointerCanceled++;
+        pointerStep++;
+        next(Phase.POINTER_MOVE);
+    }
+
+    private static int heading(int step) {
+        return compact(step) ? (eastRoute(step) ? 1 : 0) : step % 4;
+    }
     private static final List<String> FACINGS = List.of("south", "east", "north", "west");
     private static final List<String> RANGES = List.of("on", "near", "clear");
     private int centered;
 
     private static net.minecraft.world.phys.Vec3 pose(Point a, int step) {
+        if (compact(step)) {
+            boolean east = eastRoute(step);
+            int along = step % 4 == 3 ? 32 : 0;
+            int across = switch (step % 4) { case 1 -> 2; case 2 -> 12; default -> 0; };
+            return new net.minecraft.world.phys.Vec3(a.x() + 0.5 + (east ? along : across), a.y(),
+                    a.z() + 0.5 + (east ? across : along));
+        }
         int offset = switch (step / 4 % 3) { case 0 -> 0; case 1 -> 2; default -> 12; };
         return new net.minecraft.world.phys.Vec3(a.x() + 0.5 + (step < 12 ? offset : 0), a.y(),
                 a.z() + 0.5 + (step >= 12 ? offset : 0));
@@ -723,9 +792,9 @@ public final class HostedMenuChecks {
         var owner = mc.player.getUUID();
         Point a = south.route().getFirst();
         int step = pointerStep;
-        boolean east = step >= 12;
+        boolean east = eastRoute(step);
         var target = step == POSES ? southPosition : pose(a, step);
-        float yaw = step == POSES ? southYaw : -90 * (step % 4);
+        float yaw = step == POSES ? southYaw : -90 * heading(step);
         terrainTask = CompletableFuture.runAsync(() -> {
             var player = server.getPlayerList().getPlayer(owner);
             var level = server.overworld();
@@ -733,9 +802,9 @@ public final class HostedMenuChecks {
                     && server.isSingleplayerOwner(player.getGameProfile()) && player.isAlive()
                     && player.createCommandSourceStack().hasPermission(2), "east demo owner required");
             var commands = server.getCommands();
-            if (step == 12 || step == POSES)
+            if (step != 0 && routeEdit(step))
                 commands.performPrefixedCommand(player.createCommandSourceStack(), "ba reset");
-            if (step == 0 || step == 12) {
+            if (step != POSES && routeEdit(step)) {
                 for (int offset : new int[] {0, 32}) {
                     player.teleportTo(level, a.x() + 0.5 + (east ? offset : 0), a.y(),
                             a.z() + 0.5 + (east ? 0 : offset), east ? -90 : 0, 0);
@@ -744,13 +813,13 @@ public final class HostedMenuChecks {
             }
             player.teleportTo(level, target.x, target.y, target.z, yaw, step == POSES ? southPitch : 0);
             require(player.position().distanceToSqr(target) < 0.0001 && player.getDirection().getName()
-                    .equals(step == POSES ? a.facing() : FACINGS.get(step % 4)), "server pointer pose");
+                    .equals(step == POSES ? a.facing() : FACINGS.get(heading(step))), "server pointer pose");
         }, server);
     }
 
     private boolean atPose(Minecraft mc) {
         var destination = pointerStep == POSES ? southPosition : pose(south.route().getFirst(), pointerStep);
-        float yaw = pointerStep == POSES ? southYaw : -90 * (pointerStep % 4);
+        float yaw = pointerStep == POSES ? southYaw : -90 * heading(pointerStep);
         return mc.player != null && mc.player.position().distanceToSqr(destination) < 0.0001
                 && Math.abs(net.minecraft.util.Mth.wrapDegrees(mc.player.getYRot() - yaw)) < 0.1
                 && Math.abs(mc.player.getXRot() - (pointerStep == POSES ? southPitch : 0)) < 0.1;
@@ -758,7 +827,7 @@ public final class HostedMenuChecks {
 
     private boolean pointerReady(Minecraft mc) {
         Point a = south.route().getFirst();
-        boolean east = pointerStep >= 12 && pointerStep < POSES;
+        boolean east = eastRoute(pointerStep);
         if (mc.level == null || !atPose(mc)) return false;
         if (pointerStep < POSES) {
             int missing = missingCells(mc, a.x() - (east ? 48 : 64), a.z() - (east ? 64 : 48)).cardinality();
@@ -776,7 +845,7 @@ public final class HostedMenuChecks {
         require(reply.accepted() && actual.route().equals(expected)
                 && actual.dimension().equals(south.dimension()) && actual.freeSlots() == south.freeSlots()
                 && actual.settings().equals(south.settings()), "pointer geometry or setup changed");
-        require(actual.revision().equals(baseline.revision()) == (pointerStep % 12 != 0),
+        require(actual.revision().equals(baseline.revision()) == !routeEdit(pointerStep),
                 "only route edits may change the demo revision");
         baseline = actual;
         idle(actual);
@@ -786,7 +855,7 @@ public final class HostedMenuChecks {
 
     private boolean pointerSample(Minecraft mc, boolean deploy) throws IOException {
         Point first = baseline.route().getFirst();
-        boolean east = pointerStep >= 12;
+        boolean east = eastRoute(pointerStep);
         if (ticks < 12 || !baseline.revision().equals(BattleUi.shownView().revision())
                 || !baseline.route().equals(BattleUi.shownView().route())
                 || !baseline.route().equals(observe("BattleTerrain", null, "route"))
@@ -809,8 +878,27 @@ public final class HostedMenuChecks {
         require(atPose(mc), "owner moved before pointer capture");
         idle(BattleUi.shownView());
         unchangedInventory(mc, ItemStack.EMPTY, ItemStack.EMPTY);
-        String page = "pointer" + first.facing() + RANGES.get(pointerStep / 4 % 3)
-                + FACINGS.get(pointerStep % 4) + (deploy ? "deploy" : "setup");
+        String page;
+        if (compact(pointerStep)) {
+            require(mc.screen.width == 320 && mc.screen.height == 240 && mc.getWindow().getGuiScale() == 4,
+                    "compact dimensions");
+            if (!deploy) {
+                String description = details(mc);
+                require(description.contains("1. Checkpoint") && description.contains("2. Village"), "route labels");
+            }
+            String state = switch (phase) {
+                case POINTER_SETUP -> "setup";
+                case POINTER_DEPLOY -> "deploy";
+                case POINTER_SLOT -> "slot";
+                case POINTER_WATCH -> "spectate";
+                default -> throw failure("invalid compact frame");
+            };
+            page = "compact" + first.facing() + COMPACT.get(pointerStep % 4) + state;
+            compactFrames++;
+        } else {
+            page = "pointer" + first.facing() + RANGES.get(pointerStep / 4 % 3)
+                    + FACINGS.get(pointerStep % 4) + (deploy ? "deploy" : "setup");
+        }
         save(mc, SIZES.get(index), page);
         LOG.info("BA_CLIENT POINTER page={} owner={} yaw={} route={} earlyWrites={}", page,
                 mc.player.position(), mc.player.getYRot(), baseline.route(), submissions);

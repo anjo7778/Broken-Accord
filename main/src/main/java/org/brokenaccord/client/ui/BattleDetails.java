@@ -1,5 +1,6 @@
 package org.brokenaccord.client.ui;
 
+import com.mojang.math.Axis;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
@@ -53,16 +54,28 @@ final class BattleDetails {
         }
     }
 
-    /** Attack direction line that ends in an arrowhead. */
-    private record Arrow(float x1, float y1, float x2, float y2, float dx, float dy, int size) {
+    /** Attack direction line that ends in an arrowhead. The compact form includes its dark rim in both end points. */
+    private record Arrow(float x1, float y1, float x2, float y2, float dx, float dy, int size, boolean compact) {
         private static final int MIDDLE_SIZE = 5;
 
+        float length() { return Mth.sqrt(Mth.square(x2 - x1) + Mth.square(y2 - y1)); }
+
         /** A long line carries a second head halfway. */
-        boolean repeats() { return Math.abs(x2 - x1) + Math.abs(y2 - y1) > 36; }
+        boolean repeats() { return !compact && Math.abs(x2 - x1) + Math.abs(y2 - y1) > 36; }
+
+        /** True when the whole arrow is inside the border and some of its line shows behind the head. */
+        boolean readable(Box map) {
+            // Half a unit below the usual 9 against 6, so rounding never switches the layout.
+            return length() >= size + 2.5F && inside(map, x1, y1) && inside(map, x2, y2);
+        }
+
+        private static boolean inside(Box map, float x, float y) {
+            return x >= map.left + 1 && x <= map.right - 1 && y >= map.top + 1 && y <= map.bottom;
+        }
 
         /** Adds the ground this arrow paints: its line and each head with the dark rim. */
         void cover(List<Box> boxes) {
-            float length = Mth.sqrt(Mth.square(x2 - x1) + Mth.square(y2 - y1));
+            float length = length();
             for (float at = 0; at < length + 3; at += 3) {
                 float reach = Math.min(at, length);
                 boxes.add(Box.around(x1 + dx * reach, y1 + dy * reach, 3));
@@ -85,10 +98,17 @@ final class BattleDetails {
     private record Pointer(float x, float y, float dx, float dy, int beside) {}
 
     /** Every item's place on the map, settled before drawing. A null name had no free room. */
-    private record Plan(double worldLeft, double worldTop, int[] x, int[] y, List<Arrow> arrows, Pointer player,
-                        float size, Box[] names, List<Box> taken) {
+    private record Plan(double worldLeft, double worldTop, double scale, boolean compact, int[] x, int[] y,
+                        List<Arrow> arrows, Pointer player, float size, Box[] names, List<Box> taken) {
         boolean complete() {
             for (Box name : names) if (name == null) return false;
+            return true;
+        }
+
+        /** True when every expected arrow is there and can be read. */
+        boolean readable(Box map, int expected) {
+            if (arrows.size() < expected) return false;
+            for (Arrow arrow : arrows) if (!arrow.readable(map)) return false;
             return true;
         }
     }
@@ -103,8 +123,8 @@ final class BattleDetails {
         int floor = bottom - KEY;
         Box map = new Box(left, top, right, floor);
         int[] area = BattleTerrain.area(route);
-        double scale = Math.min((right - left) / (double) (area[2] - area[0]), (floor - top) / (double) (area[3] - area[1]));
-        Plan plan = plan(font, view, area, map, scale);
+        Plan plan = plan(font, view, area, map);
+        double scale = plan.scale;
 
         g.fill(left, top, right, bottom, 0xFF1D2225);
         g.enableScissor(left, top, right, floor);
@@ -116,7 +136,7 @@ final class BattleDetails {
         for (int i = 0; i < count; i++) zone(g, plan.x[i], plan.y[i], Math.max(4, route.get(i).radius() * scale));
         for (Arrow arrow : plan.arrows) draw(g, arrow);
         for (int i = count - 1; i >= 0; i--)
-            marker(g, font, i + 1, plan.x[i], plan.y[i], plan.player != null && plan.player.beside == i);
+            marker(g, font, i + 1, plan.x[i], plan.y[i], plan.player != null && plan.player.beside == i, plan.compact);
         for (int i = 0; i < count; i++) if (plan.names[i] != null)
             name(g, font, BattleTheme.sector(i + 1, count), plan.names[i], plan.size);
         if (plan.player != null) draw(g, plan.player);
@@ -128,11 +148,62 @@ final class BattleDetails {
 
     // ---- Placement ----
 
+    /** Length of the compact approach arrow with its rim. */
+    private static final int COMPACT_ARROW = 9;
+
+    /** The usual layout, or the compact one when an arrow would be cut off or lose its line. */
+    private static Plan plan(Font font, View view, int[] area, Box map) {
+        List<Point> route = view.route();
+        double scale = Math.min((map.right - map.left) / (double) (area[2] - area[0]),
+                (map.bottom - map.top) / (double) (area[3] - area[1]));
+        Plan plan = plan(font, view, area, map, scale, false);
+        int[] facing = facing(route.getFirst());
+        int expected = route.size() - 1 + (facing[0] == 0 && facing[1] == 0 ? 0 : 1);
+        // Small plates hold a single digit.
+        if (route.size() > 9 || plan.readable(map, expected)) return plan;
+        return plan(font, view, area, map, compactScale(route, map, scale), true);
+    }
+
+    /** The usual scale, reduced only when a long route leaves no room for the approach arrow and the outer plates. */
+    private static double compactScale(List<Point> route, Box map, double scale) {
+        for (int axis = 0; axis < 2; axis++) {
+            int length = axis == 0 ? map.right - map.left : map.bottom - map.top;
+            for (int i = 0; i < route.size(); i++) for (int j = 0; j < route.size(); j++) {
+                double apart = middle(route.get(i), axis) - middle(route.get(j), axis);
+                if (apart > 0) scale = Math.min(scale, (length - after(route, i, axis) - before(route, j, axis)) / apart);
+            }
+        }
+        return scale;
+    }
+
+    /** Moves the map's west or north edge just far enough to keep compact plates and the approach arrow inside. */
+    private static double settle(List<Point> route, int axis, int length, double scale, double edge) {
+        double low = Double.NEGATIVE_INFINITY;
+        double high = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < route.size(); i++) {
+            low = Math.max(low, middle(route.get(i), axis) - (length - after(route, i, axis)) / scale);
+            high = Math.min(high, middle(route.get(i), axis) - before(route, i, axis) / scale);
+        }
+        return Math.min(high, Math.max(low, edge));
+    }
+
+    private static double middle(Point point, int axis) { return (axis == 0 ? point.x() : point.z()) + 0.5; }
+
+    /** Room west or north of a compact marker: its frame, a clear unit, the border and any approach arrow. */
+    private static int before(List<Point> route, int i, int axis) {
+        return 8 + (i == 0 && facing(route.getFirst())[axis] > 0 ? COMPACT_ARROW + 1 : 0);
+    }
+
+    /** The same east or south of it. */
+    private static int after(List<Point> route, int i, int axis) {
+        return 9 + (i == 0 && facing(route.getFirst())[axis] < 0 ? COMPACT_ARROW + 1 : 0);
+    }
+
     /**
      * Finds room for every name. Full size comes first, then a slight sideways shift of the map over ground that is
      * already pictured, then smaller letters that still land on whole screen pixels.
      */
-    private static Plan plan(Font font, View view, int[] area, Box map, double scale) {
+    private static Plan plan(Font font, View view, int[] area, Box map, double scale, boolean compact) {
         List<Point> route = view.route();
         double half = (map.right - map.left) / 2.0;
         double middle = (area[0] + area[2]) / 2.0;
@@ -146,18 +217,22 @@ final class BattleDetails {
         int pixel = Math.max(1, (int) Minecraft.getInstance().getWindow().getGuiScale());
         for (int pixels = pixel; pixels == pixel || pixels >= 2 && pixels * 2 >= pixel; pixels--)
             for (double shift : new double[] {0, pictured}) {
-                Plan plan = arrange(font, view, area, map, scale, pixels / (float) pixel, shift, true);
+                Plan plan = arrange(font, view, area, map, scale, compact, pixels / (float) pixel, shift, true);
                 if (plan.complete()) return plan;
             }
-        Plan plan = arrange(font, view, area, map, scale, 1, most, true);
-        return plan.complete() ? plan : arrange(font, view, area, map, scale, 1, most, false);
+        Plan plan = arrange(font, view, area, map, scale, compact, 1, most, true);
+        return plan.complete() ? plan : arrange(font, view, area, map, scale, compact, 1, most, false);
     }
 
-    private static Plan arrange(Font font, View view, int[] area, Box map, double scale, float size, double shift,
-                                boolean avoidArrows) {
+    private static Plan arrange(Font font, View view, int[] area, Box map, double scale, boolean compact, float size,
+                                double shift, boolean avoidArrows) {
         List<Point> route = view.route();
         double worldLeft = (area[0] + area[2]) / 2.0 + (shift - (map.right - map.left) / 2.0) / scale;
         double worldTop = (area[1] + area[3]) / 2.0 - (map.bottom - map.top) / 2.0 / scale;
+        if (compact) {
+            worldLeft = settle(route, 0, map.right - map.left, scale, worldLeft);
+            worldTop = settle(route, 1, map.bottom - map.top, scale, worldTop);
+        }
         int count = route.size();
         int[] x = new int[count];
         int[] y = new int[count];
@@ -168,20 +243,27 @@ final class BattleDetails {
             taken.add(plate(x[i], y[i]));
         }
 
+        float[] spot = spot(view, map, worldLeft, worldTop, scale);
+        int near = spot == null ? -1 : near(spot, x, y);
         List<Arrow> arrows = new ArrayList<>();
-        for (int i = 1; i < count; i++) advance(arrows, x[i - 1], y[i - 1], x[i], y[i],
-                (float) (route.get(i - 1).radius() * scale), (float) (route.get(i).radius() * scale));
-        approach(arrows, route.getFirst(), x[0], y[0], scale);
+        if (compact) {
+            for (int i = 1; i < count; i++) compactAdvance(arrows, x[i - 1], y[i - 1], x[i], y[i], near == i - 1, near == i);
+            compactApproach(arrows, route.getFirst(), x[0], y[0], near == 0);
+        } else {
+            for (int i = 1; i < count; i++) advance(arrows, x[i - 1], y[i - 1], x[i], y[i],
+                    (float) (route.get(i - 1).radius() * scale), (float) (route.get(i).radius() * scale));
+            approach(arrows, route.getFirst(), x[0], y[0], scale);
+        }
         List<Box> lanes = new ArrayList<>();
         if (avoidArrows) for (Arrow arrow : arrows) {
-            float length = Mth.sqrt(Mth.square(arrow.x2 - arrow.x1) + Mth.square(arrow.y2 - arrow.y1));
+            float length = arrow.length();
             for (float at = 0; at < length + 3; at += 3) {
                 float reach = Math.min(at, length);
                 lanes.add(Box.around(arrow.x1 + arrow.dx * reach, arrow.y1 + arrow.dy * reach, 5));
             }
         }
 
-        Pointer player = player(view, map, worldLeft, worldTop, scale, x, y, arrows);
+        Pointer player = spot == null ? null : player(map, spot, near, x, y, arrows);
         if (player != null) taken.add(Box.around(player.x, player.y, 6));
         Box[] names = new Box[count];
         for (int i = 0; i < count; i++) {
@@ -189,7 +271,7 @@ final class BattleDetails {
             names[i] = beside(map, x[i], y[i], wide, Mth.ceil(8 * size) + 2, taken, lanes);
             if (names[i] != null) taken.add(names[i]);
         }
-        return new Plan(worldLeft, worldTop, x, y, arrows, player, size, names, taken);
+        return new Plan(worldLeft, worldTop, scale, compact, x, y, arrows, player, size, names, taken);
     }
 
     /** Space kept free for a numbered marker, including the frame it gets when the player is there. */
@@ -206,29 +288,35 @@ final class BattleDetails {
         return null;
     }
 
-    /**
-     * The player's true position when it is clear of every marker. Otherwise the symbol stands next to that marker,
-     * as near to the player's own side of it as the direction arrows allow, and is drawn hollow.
-     * Null when the player is outside the map.
-     */
-    private static Pointer player(View view, Box map, double worldLeft, double worldTop, double scale, int[] x, int[] y,
-                                  List<Arrow> arrows) {
+    /** The player's true place on the map as x and y, or null when they are outside it. */
+    private static float[] spot(View view, Box map, double worldLeft, double worldTop, double scale) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || !mc.level.dimension().location().toString().equals(view.dimension())) return null;
         float atX = map.left + (float) ((mc.player.getX() - worldLeft) * scale);
         float atY = map.top + (float) ((mc.player.getZ() - worldTop) * scale);
-        Box spot = Box.around(atX, atY, 6);
-        if (!map.holds(spot)) return null;
-        float angle = mc.player.getYRot() * Mth.DEG_TO_RAD;
+        return map.holds(Box.around(atX, atY, 6)) ? new float[] {atX, atY} : null;
+    }
+
+    /** The first marker that would cover the player's symbol, or -1. */
+    private static int near(float[] spot, int[] x, int[] y) {
+        Box symbol = Box.around(spot[0], spot[1], 6);
+        for (int i = 0; i < x.length; i++) if (symbol.touches(plate(x[i], y[i]))) return i;
+        return -1;
+    }
+
+    /**
+     * The player's true position when it is clear of every marker. Otherwise the symbol stands next to that marker,
+     * as near to the player's own side of it as the direction arrows allow, and is drawn hollow.
+     */
+    private static Pointer player(Box map, float[] spot, int near, int[] x, int[] y, List<Arrow> arrows) {
+        float atX = spot[0];
+        float atY = spot[1];
+        float angle = Minecraft.getInstance().player.getYRot() * Mth.DEG_TO_RAD;
         float dx = -Mth.sin(angle);
         float dy = Mth.cos(angle);
-        List<Box> plates = new ArrayList<>();
-        int near = -1;
-        for (int i = 0; i < x.length; i++) {
-            plates.add(plate(x[i], y[i]));
-            if (near < 0 && spot.touches(plates.get(i))) near = i;
-        }
         if (near < 0) return new Pointer(atX, atY, dx, dy, -1);
+        List<Box> plates = new ArrayList<>();
+        for (int i = 0; i < x.length; i++) plates.add(plate(x[i], y[i]));
 
         float sideX = atX - x[near];
         float sideY = atY - y[near];
@@ -301,10 +389,61 @@ final class BattleDetails {
         if (room < 3) return;
         dx /= length;
         dy /= length;
-        arrows.add(new Arrow(x1 + dx * start, y1 + dy * start, x2 - dx * end, y2 - dy * end, dx, dy, Math.min(6, (int) room)));
+        arrows.add(new Arrow(x1 + dx * start, y1 + dy * start, x2 - dx * end, y2 - dy * end, dx, dy, Math.min(6, (int) room), false));
+    }
+
+    /** The same advance between two small plates, using all the room but one clear unit at each end. */
+    private static void compactAdvance(List<Arrow> arrows, int x1, int y1, int x2, int y2, boolean framedFrom, boolean framedTo) {
+        float dx = x2 - x1;
+        float dy = y2 - y1;
+        float length = Mth.sqrt(dx * dx + dy * dy);
+        if (length < 1) return;
+        dx /= length;
+        dy /= length;
+        float start = clearance(dx, dy, framedFrom);
+        float end = clearance(dx, dy, framedTo);
+        // Rim, two units of line, the head and its rim are the least that reads as an arrow.
+        if (length - start - end < 7) return;
+        arrows.add(new Arrow(x1 + 0.5F + dx * start, y1 + 0.5F + dy * start, x2 + 0.5F - dx * end, y2 + 0.5F - dy * end,
+                dx, dy, 3, true));
+    }
+
+    /** Distance from the middle of a small plate that leaves one clear unit beside it, at any angle. */
+    private static float clearance(float dx, float dy, boolean framed) {
+        float across = Math.abs(dx), down = Math.abs(dy);
+        return ((framed ? 6.5F : 5.5F) + 1 + 2 * Math.min(across, down)) / Math.max(across, down);
+    }
+
+    private static void compactApproach(List<Arrow> arrows, Point first, int x, int y, boolean framed) {
+        int[] facing = facing(first);
+        int dx = facing[0], dy = facing[1];
+        if (dx == 0 && dy == 0) return;
+        float edge = clearance(dx, dy, framed);
+        float endX = x + 0.5F - dx * edge, endY = y + 0.5F - dy * edge;
+        arrows.add(new Arrow(endX - dx * COMPACT_ARROW, endY - dy * COMPACT_ARROW, endX, endY, dx, dy, 3, true));
+    }
+
+    /** Line and head share one dark rim, so the line stays visible at a few units of length. */
+    private static void compact(GuiGraphics g, Arrow line) {
+        int length = Math.round(line.length());
+        g.pose().pushPose();
+        g.pose().translate(line.x1, line.y1, 0);
+        g.pose().mulPose(Axis.ZP.rotation((float) Math.atan2(line.dy, line.dx)));
+        g.fill(0, -2, length - 4, 2, DARK);
+        for (int back = 0; back <= 4; back++) {
+            int half = Math.min(4, back + 1);
+            g.fill(length - 1 - back, -half, length - back, half, DARK);
+        }
+        g.fill(1, -1, length - 4, 1, BattleTheme.BLUE);
+        for (int back = 1; back <= 3; back++) g.fill(length - 1 - back, -back, length - back, back, BattleTheme.BLUE);
+        g.pose().popPose();
     }
 
     private static void draw(GuiGraphics g, Arrow line) {
+        if (line.compact) {
+            compact(g, line);
+            return;
+        }
         BattleTheme.bar(g, line.x1, line.y1, line.x2, line.y2, 4, 0xC0101315);
         BattleTheme.bar(g, line.x1, line.y1, line.x2, line.y2, 2, BattleTheme.BLUE);
         arrow(g, line.x2, line.y2, line.dx, line.dy, line.size, BattleTheme.BLUE);
@@ -314,19 +453,23 @@ final class BattleDetails {
 
     /** Which way NATO faces when it attacks the first area. It is a direction, not a spawn position. */
     private static void approach(List<Arrow> arrows, Point first, int x, int y, double scale) {
-        int dx = 0, dy = 0;
-        switch (first.facing() == null ? "" : first.facing()) {
-            case "north" -> dy = -1;
-            case "south" -> dy = 1;
-            case "west" -> dx = -1;
-            case "east" -> dx = 1;
-            default -> {
-                return;
-            }
-        }
+        int[] facing = facing(first);
+        int dx = facing[0], dy = facing[1];
+        if (dx == 0 && dy == 0) return;
         float edge = (float) Math.max(first.radius() * scale + 3, 9);
         float endX = x - dx * edge, endY = y - dy * edge;
-        arrows.add(new Arrow(endX - dx * 9, endY - dy * 9, endX, endY, dx, dy, scale < 1 ? 4 : 6));
+        arrows.add(new Arrow(endX - dx * 9, endY - dy * 9, endX, endY, dx, dy, scale < 1 ? 4 : 6, false));
+    }
+
+    /** Facing as a step east and a step south. Both are zero when the server gave no direction. */
+    private static int[] facing(Point point) {
+        return switch (point.facing() == null ? "" : point.facing()) {
+            case "north" -> new int[] {0, -1};
+            case "south" -> new int[] {0, 1};
+            case "west" -> new int[] {-1, 0};
+            case "east" -> new int[] {1, 0};
+            default -> new int[] {0, 0};
+        };
     }
 
     /** Solid arrowhead with a dark rim and its tip at the point. */
@@ -345,10 +488,12 @@ final class BattleDetails {
     }
 
     /** Numbered plate on the objective's exact position. A light frame means the player is at this marker. */
-    private static void marker(GuiGraphics g, Font font, int number, int x, int y, boolean here) {
-        if (here) g.fill(x - 8, y - 8, x + 9, y + 9, BattleTheme.TEXT);
-        g.fill(x - 7, y - 7, x + 8, y + 8, DARK);
-        g.fill(x - 6, y - 6, x + 7, y + 7, BattleTheme.AMBER);
+    private static void marker(GuiGraphics g, Font font, int number, int x, int y, boolean here, boolean compact) {
+        // The number keeps its size. Only the amber around it gets narrower.
+        int half = compact ? 4 : 6;
+        if (here) g.fill(x - half - 2, y - half - 2, x + half + 3, y + half + 3, BattleTheme.TEXT);
+        g.fill(x - half - 1, y - half - 1, x + half + 2, y + half + 2, DARK);
+        g.fill(x - half, y - half, x + half + 1, y + half + 1, BattleTheme.AMBER);
         String digits = Integer.toString(number);
         g.drawString(font, digits, x + 1 - font.width(digits) / 2, y - 3, DARK, false);
     }

@@ -58,7 +58,8 @@ public final class BattleDeployScreen extends BattleScreen {
         int boxLeft = stageRight + 6;
         int boxWidth = Math.min(340, right - 8 - boxLeft);
         int slotHeight = contentBottom - contentTop >= 200 ? 92 : 58;
-        mapTop = contentTop + (wide ? 72 : 95);
+        // Narrow windows are short of map height, so the gap above it matches the one between the buttons.
+        mapTop = contentTop + (wide ? 72 : 92);
         nato = button(x, contentTop, column, BattleTheme.role(Role.NATO), () -> choose(Action.NATO)).mark(Role.NATO);
         edc = button(x, contentTop + 23, column, BattleTheme.role(Role.EDC), () -> choose(Action.EDC)).mark(Role.EDC);
         spectate = button(x, contentTop + 46, column, BattleTheme.text("deploy.spectate", "Spectate"),
