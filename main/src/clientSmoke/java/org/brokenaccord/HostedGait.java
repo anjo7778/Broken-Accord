@@ -60,6 +60,7 @@ public final class HostedGait {
     private Pillager control;
     private int elapsed, dead, discharges, deathEvents;
     private int damageSequence;
+    private boolean tracedKill;
     private final java.util.IdentityHashMap<net.minecraft.world.damagesource.DamageSource, Integer> damageSources =
             new java.util.IdentityHashMap<>();
     private boolean returningFire, casualtyVerified, profileVerified;
@@ -174,8 +175,37 @@ public final class HostedGait {
     // A preceding hit must never substitute for the actual killer.
     @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
     public void incoming(LivingIncomingDamageEvent event) {
-        if (server.isSameThread() && event.getEntity() == subject)
-            damage("incoming", event.getSource(), event.getAmount(), event.isCanceled());
+        if (!server.isSameThread() || event.getEntity() != subject) return;
+        var source = event.getSource();
+        damage("incoming", source, event.getAmount(), event.isCanceled());
+        if (!tracedKill && "genericKill".equals(source.getMsgId())) {
+            tracedKill = true;
+            // Only class and method identifiers around the first kill. Never dump frames,
+            // arguments, paths or messages from the integrated server.
+            var names = StackWalker.getInstance().walk(frames -> frames.limit(64)
+                    .skip(1)
+                    .map(f -> identifier(f.getClassName()) + "#" + identifier(f.getMethodName()))
+                    .toList());
+            int kill = -1;
+            for (int i = 0; i < names.size(); i++) {
+                if (names.get(i).endsWith("#kill")) { kill = i; break; }
+            }
+            int first = Math.max(0, kill);
+            if (kill < 0) {
+                while (first < names.size() && (names.get(first).startsWith("net.neoforged.")
+                        || names.get(first).startsWith("jdk.") || names.get(first).startsWith("java."))) first++;
+            }
+            String caller = kill >= 0 && kill + 1 < names.size() ? names.get(kill + 1) : "unknown";
+            String context = String.join(",", names.subList(first, Math.min(names.size(), first + 5)));
+            BrokenAccord.LOG.info("BA_CLIENT GAIT CALLER tick={} age={} subject={} source={} seq={} caller={} context={}",
+                    server.getTickCount(), elapsed, subject.getUUID(), damageSources.get(source), damageSequence,
+                    caller, context.isEmpty() ? "unknown" : context);
+        }
+    }
+
+    private static String identifier(String name) {
+        String value = name.replaceAll("[^A-Za-z0-9_.$]", "_");
+        return value.substring(Math.max(0, value.length() - 96));
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
