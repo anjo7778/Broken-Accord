@@ -89,7 +89,10 @@ grep -Fxq "BA_CLIENT GAIT PASS mods=$mods cleaned=true ragdoll=$ragdoll" "$out/s
 for marker in 'START ' 'OUTGOING age=' 'CASUALTY returning=true kills=1 deaths=1 ' 'CONTROL added=true ' 'STOP shots=' 'PASS '; do
   [[ $(grep -Fc "BA_CLIENT GAIT $marker" "$out/steps.log") == 1 ]]
 done
-for phase in WALK SPRINT CROUCH FIRE DEATH VANILLA; do
+[[ ${#frames[@]} -eq $(grep -c '^BA_CLIENT RIFLE_VIEW ' "$out/steps.log") ]]
+grep -Fxq "BA_CLIENT RIFLE_CHECK PASS frames=${#frames[@]} restored=true" "$out/steps.log"
+for phase in NATO REDUCED WALK SPRINT CROUCH FIRE DEATH VANILLA; do
+  [[ $(grep -Fc "BA_CLIENT RIFLE_CHECK phase=$phase " "$out/steps.log") == 1 ]]
   [[ $(grep -Fc "BA_CLIENT GAIT RESULT phase=$phase " "$out/steps.log") == 1 ]]
 done
 [[ ${#frames[@]} -eq $(grep -c '^BA_CLIENT GAIT FRAME ' "$out/steps.log") ]]

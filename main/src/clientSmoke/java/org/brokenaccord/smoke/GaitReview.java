@@ -11,7 +11,7 @@ import javax.imageio.ImageIO;
 public final class GaitReview {
     public static void main(String[] args) throws Exception {
         if (!"true".equals(System.getenv("GITHUB_ACTIONS"))) throw new IllegalStateException("Actions only");
-        for (String phase : new String[] {"WALK", "SPRINT", "CROUCH", "FIRE", "DEATH", "VANILLA"}) {
+        for (String phase : new String[] {"NATO", "REDUCED", "WALK", "SPRINT", "CROUCH", "FIRE", "DEATH", "VANILLA"}) {
             var paths = Arrays.stream(args).map(Path::of)
                     .filter(p -> p.getFileName().toString().contains("-" + phase + "-")).sorted().toList();
             int frames = Math.min(7, paths.size());

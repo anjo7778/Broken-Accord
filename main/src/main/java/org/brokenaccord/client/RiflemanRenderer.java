@@ -14,13 +14,16 @@ import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import org.brokenaccord.SoldierRoster;
 import org.brokenaccord.client.ui.BattleUi;
 import org.brokenaccord.locomotion.client.PillagerLocomotion;
+import org.brokenaccord.locomotion.client.PillagerRiflePose;
 import org.brokenaccord.locomotion.client.PillagerLocomotion.Outcome;
 
 /** Opt-in only. The superclass owns all vanilla layers, including the held item. */
 public final class RiflemanRenderer extends PillagerRenderer {
     public enum Stage { VANILLA, BEFORE, AFTER, RESTORED }
+    public enum WeaponStage { ORIGINAL, DRAW, RETURNED }
     public interface Probe {
         void sample(Pillager actor, ModelPart root, Stage stage, Outcome outcome, boolean reducedMotion);
+        default void weapon(Pillager actor, ModelPart root, WeaponStage stage, boolean applied) {}
     }
 
     private static Probe observer;
@@ -66,17 +69,27 @@ public final class RiflemanRenderer extends PillagerRenderer {
         model = stride;
         stride.partial = partial;
         stride.outcome = null;
+        stride.sampled = false;
+        stride.held = false;
         try {
             super.render(actor, yaw, partial, poses, buffers, light);
         } finally {
             model = previous;
-            stride.motion.restore();
-            if (observer != null) observer.sample(actor, stride.root(), Stage.RESTORED, stride.outcome, stride.reduced);
+            try {
+                stride.motion.restore();
+                if (observer != null) observer.sample(actor, stride.root(), Stage.RESTORED, stride.outcome, stride.reduced);
+            } finally {
+                stride.rifle.restore();
+                if (observer != null && stride.sampled)
+                    observer.weapon(actor, stride.root(), WeaponStage.RETURNED, stride.held);
+            }
         }
     }
 
     private static final class StrideModel extends IllagerModel<Pillager> {
         final PillagerLocomotion motion = new PillagerLocomotion(this, RiflemanRenderer::owned);
+        final PillagerRiflePose rifle = new PillagerRiflePose();
+        boolean sampled, held;
         float partial;
         boolean reduced;
         Outcome outcome;
@@ -84,9 +97,17 @@ public final class RiflemanRenderer extends PillagerRenderer {
         StrideModel(ModelPart root) { super(root); }
 
         @Override public void setupAnim(Pillager actor, float swing, float strength, float age, float yaw, float pitch) {
-            motion.restore();
+            try {
+                motion.restore();
+            } finally {
+                rifle.restore();
+            }
             super.setupAnim(actor, swing, strength, age, yaw, pitch);
             reduced = BattleUi.reducedMotion();
+            sampled = true;
+            if (observer != null) observer.weapon(actor, root(), WeaponStage.ORIGINAL, false);
+            held = rifle.apply(actor, root());
+            if (observer != null) observer.weapon(actor, root(), WeaponStage.DRAW, held);
             if (observer != null) observer.sample(actor, root(), Stage.BEFORE, null, reduced);
             outcome = motion.apply(actor, partial, reduced);
             if (observer != null) observer.sample(actor, root(), Stage.AFTER, outcome, reduced);

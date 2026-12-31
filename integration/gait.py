@@ -9,6 +9,7 @@ import sys
 from uuid import UUID
 
 PHASES = ("WALK", "SPRINT", "CROUCH", "FIRE", "DEATH", "VANILLA")
+POSE_PHASES = ("NATO", "REDUCED", *PHASES)
 
 
 def require(ok, message):
@@ -16,12 +17,88 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def review(folder):
+def review_pose(records, frames, rifles):
+    """Join each sampled draw to its original image. Skipped and death draws stay visible."""
+    views = iter(records.get("RIFLE_VIEW", []))
+    checks = records.get("RIFLE_CHECK", [])
+    require([c["phase"] for c in checks] == list(POSE_PHASES), "missing or reordered weapon checks")
+    render = total = 0
+    for phase, check in zip(POSE_PHASES, checks, strict=True):
+        live = phase not in ("DEATH", "VANILLA")
+        side = "NATO" if phase in ("NATO", "REDUCED") else "NONE" if phase == "VANILLA" else "EDC"
+        expected = ("tacz:m4a1" if side == "NATO" else "tacz:ak47") if rifles else "minecraft:bow"
+        paired = armed = unrelated = death_holds = 0
+        for frame in frames[phase]:
+            view = next(views, None)
+            require(view and view["phase"] == phase and view["file"] == frame["file"]
+                    and view["uuid"] == frame["uuid"] and view["side"] == side
+                    and int(view["age"]) == frame["age"] and int(view["render"]) > render,
+                    "unmatched weapon view " + phase)
+            render = int(view["render"])
+            total += 1
+            draws, skipped, vanilla = (int(view[k]) for k in ("draws", "bypassed", "vanilla"))
+            require(view["bad"] == "0" and view["held"] in ("true", "false")
+                    and view["reduced"] == str(phase == "REDUCED").lower()
+                    and frame["same"] in ("true", "false") and skipped >= 0
+                    and draws in (0, 1) and vanilla in (0, 1)
+                    and (draws == skipped == 0 if phase == "VANILLA" else vanilla == 0),
+                    "invalid weapon draw " + phase)
+            present = frame["same"] == "true"
+            alive = view["clientAlive"] == "true"
+            require(view["livePhase"] == str(live).lower() and view["clientAlive"] in ("true", "false")
+                    and (not alive or present), "invalid life state " + phase)
+            pair = draws == 1 and skipped == 0 and present
+            held = view["held"] == "true"
+            require(view["paired"] == str(pair).lower() and (not held or rifles and draws == 1 and alive),
+                    "incorrect weapon pairing " + phase)
+            if draws and rifles:
+                require(0 <= float(view["progress"]) <= 1, "invalid aiming progress")
+            else:
+                require(view["progress"] == "na", "unexpected aiming progress")
+            if not draws and not vanilla:
+                require(view["item"] == "unobserved", "unbound item")
+            if live and pair:
+                require(alive and view["item"] == expected, "wrong equipped item or dead actor " + phase)
+                paired += 1
+                armed += held
+            if phase == "DEATH":
+                death_holds += held
+            unrelated += int(present and vanilla == 1)
+            frame["weapon"] = view
+        require(check == dict(phase=phase, paired=str(paired), armed=str(armed),
+                              unrelated=str(unrelated), bad="0"), "weapon totals " + phase)
+        if live:
+            minimum = 2 if phase == "FIRE" else 6
+            require(paired >= minimum, "too few completed draws " + phase)
+            if rifles and phase in ("NATO", "REDUCED", "WALK", "FIRE"):
+                require(armed >= minimum, "too few verified holds " + phase)
+        elif phase == "VANILLA":
+            require(unrelated > 0, "missing vanilla weapon control")
+        print(f"BA_GAIT_WEAPON phase={phase} paired={paired} armed={armed} unrelated={unrelated} deathHolds={death_holds}")
+    require(next(views, None) is None and records.get("RIFLE_PASS") == [dict(frames=str(total), restored="true")],
+            "unmatched weapon totals or preference restoration")
+
+
+def review(folder, *, pose=False):
     records = {}
     sequence = []
+    phases = POSE_PHASES if pose else PHASES
+    moving = phases[:-3]
+    weapon_order = []
     for line in (folder / "steps.log").read_text(encoding="utf-8").splitlines():
+        if line.startswith(("BA_CLIENT RIFLE_VIEW ", "BA_CLIENT RIFLE_CHECK ")):
+            require(pose, "weapon evidence requires pose review")
+            _, event, *tokens = line.split()
+            if event == "RIFLE_CHECK" and tokens[:1] == ["PASS"]:
+                event, tokens = "RIFLE_PASS", tokens[1:]
+            fields = dict(token.split("=", 1) for token in tokens)
+            require(len(fields) == len(tokens), "duplicate weapon field")
+            records.setdefault(event, []).append(fields)
+            weapon_order.append(event)
         if line.startswith("BA_CLIENT GAIT "):
             _, _, event, *tokens = line.split()
+            if event in ("FRAME", "PASS"):
+                weapon_order.append(event)
             if event in ("CONFIG", "START", "STOP", "PASS"):
                 sequence.append(event)
             if event in ("START", "STOP", "RESULT", "TRACE", "FRAME", "TRAVEL", "PASS", "CONFIG"):
@@ -51,21 +128,22 @@ def review(folder):
             "missing casualty or cleanup")
     actor, ally, control = UUID(start["uuid"]), UUID(start["ally"]), UUID(stop["control"])
     require(len({actor, ally, control}) == 3, "reused actor")
-    for event, phases in (("RESULT", PHASES), ("TRACE", PHASES), ("TRAVEL", PHASES[:3])):
-        require([row["phase"] for row in records[event]] == list(phases), "missing or reordered " + event)
+    for event, expected in (("RESULT", phases), ("TRACE", phases), ("TRAVEL", moving)):
+        require([row["phase"] for row in records[event]] == list(expected), "missing or reordered " + event)
     require(all(float(row["blocks"]) > 3 and row["shots"] == row["arrows"] == "0"
                 for row in records["TRAVEL"]), "unverified travel")
 
-    frames = {phase: [] for phase in PHASES}
+    frames = {phase: [] for phase in phases}
     names = set()
     previous = 0
     for index, row in enumerate(records["FRAME"], 1000):
         match = re.fullmatch(r"gait-(\d+)-([A-Z]+)-(\d+)", row["file"])
-        require(match and int(match[1]) == index and match[2] in PHASES, "invalid sequence")
+        require(match and int(match[1]) == index and match[2] in phases, "invalid sequence")
         phase, age = match[2], int(match[3])
-        require(PHASES.index(phase) >= previous, "phase went backwards")
-        previous = PHASES.index(phase)
-        require(UUID(row["uuid"]) == (control if phase == "VANILLA" else actor), "wrong actor in " + phase)
+        require(phases.index(phase) >= previous, "phase went backwards")
+        previous = phases.index(phase)
+        expected_actor = control if phase == "VANILLA" else ally if phase in ("NATO", "REDUCED") else actor
+        require(UUID(row["uuid"]) == expected_actor, "wrong actor in " + phase)
         name = row["file"] + ".png"
         path = folder / name
         require(path.is_file() and not path.is_symlink(), "missing original " + name)
@@ -90,13 +168,25 @@ def review(folder):
         present = sum(row["same"] == "true" for row in group)
         require(present == int(trace["present"]), "identity count mismatch " + phase)
         require(result["bad"] == "0" and result["restored"] == result["applied"], "pose mismatch " + phase)
-        if phase in PHASES[:3]:
+        if phase in moving:
             require(present >= 6 and int(trace["movingApplied"]) >= 3 and int(trace["post"]) >= 6,
                     "missing moving actor " + phase)
+            if pose:
+                require(int(trace["pre"]) >= 6 and int(result["applied"]) >= 6 and int(result["changed"]) >= 3
+                        and float(result["travel"]) > 2 and all(12 <= f["age"] <= 46 for f in group),
+                        "incomplete motion " + phase)
+                if phase == "SPRINT":
+                    require(int(result["sprint"]) >= 3, "missing sprint")
+                if phase == "CROUCH":
+                    require(int(result["crouch"]) >= 3 and float(result["sink"]) > 2, "missing crouch")
         if phase == "VANILLA":
             require(present > 0 and result["applied"] == "0" and int(result["vanilla"]) > 0,
                     "missing unrelated control")
         print(f"BA_GAIT_INDEX phase={phase} frames={len(group)} present={present} spanMs={result['spanMs']}")
+    if pose:
+        require(weapon_order == ["RIFLE_VIEW", "FRAME"] * len(names)
+                + ["RIFLE_CHECK"] * len(phases) + ["RIFLE_PASS", "PASS"], "wrong weapon event order")
+        review_pose(records, frames, start["mods"] == "true")
     return frames
 
 
@@ -105,5 +195,6 @@ if __name__ == "__main__":
             "hosted Linux only")
     folder = Path(sys.argv[1])
     report = {k: os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-    report.update(variant=folder.name, frames=review(folder), visualReview="pending")
+    require(sys.argv[2:] in ([], ["--pose"]), "unexpected review mode")
+    report.update(variant=folder.name, frames=review(folder, pose=sys.argv[2:] == ["--pose"]), visualReview="pending")
     (folder / "frames.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

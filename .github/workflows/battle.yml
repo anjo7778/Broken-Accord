@@ -569,7 +569,7 @@ jobs:
       - name: Observe the moving soldier, casualty and unrelated Pillager
         run: bash main/hosted-gait.sh "${{ matrix.variant }}"
       - name: Match the original frames with their actor and phase
-        run: python3 -B integration/gait.py "evidence/gait-${{ matrix.variant }}"
+        run: python3 -B integration/gait.py "evidence/gait-${{ matrix.variant }}" --pose
       - if: always()
         uses: actions/upload-artifact@v4
         with:

@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from uuid import UUID
 
-from gait import PHASES, review
+from gait import PHASES, POSE_PHASES, review
 
 
 class GaitEvidence(unittest.TestCase):
@@ -102,6 +102,88 @@ class GaitEvidence(unittest.TestCase):
         original.unlink()
         with self.assertRaisesRegex(ValueError, "missing original"):
             review(self.folder)
+
+
+class PoseEvidence(unittest.TestCase):
+    def make(self, rifles=True):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name) / ("gait-rifle" if rifles else "gait-standalone")
+        self.folder.mkdir()
+        self.log = self.folder / "steps.log"
+        mods = str(rifles).lower()
+        actor, ally, control = (UUID(int=i) for i in range(1, 4))
+        rows = [f"GAIT START mods={mods} uuid={actor} ally={ally} side=EDC ragdoll=false"]
+        checks = []
+        seq = 1000
+        for phase in POSE_PHASES:
+            moving = phase in POSE_PHASES[:5]
+            live = moving or phase == "FIRE"
+            nato = phase in ("NATO", "REDUCED")
+            vanilla = phase == "VANILLA"
+            side = "NONE" if vanilla else "NATO" if nato else "EDC"
+            who = control if vanilla else ally if nato else actor
+            count = 7 if moving else 2 if live else 1
+            if moving:
+                rows.append(f"GAIT TRAVEL phase={phase} blocks=10 shots=0 arrows=0")
+            for i in range(count):
+                age = i + 12
+                name = f"gait-{seq}-{phase}-{age}"
+                skip = moving and i == 6
+                draw = not skip and not vanilla
+                held = draw and rifles
+                item = ("tacz:m4a1" if nato else "tacz:ak47") if rifles else "minecraft:bow"
+                if not draw:
+                    item = "minecraft:crossbow" if vanilla else "unobserved"
+                rows.append(f"RIFLE_VIEW file={name} render={seq*2} phase={phase} age={age} side={side} uuid={who} "
+                            f"item={item} progress={'0.0' if held else 'na'} reduced={str(phase == 'REDUCED').lower()} "
+                            f"livePhase={str(live).lower()} clientAlive=true "
+                            f"held={str(held).lower()} paired={str(draw).lower()} draws={int(draw)} "
+                            f"bypassed={int(skip)} vanilla={int(vanilla)} bad=0")
+                rows.append(f"GAIT FRAME file={name} uuid={who} same=true elapsedMs={i*33}")
+                (self.folder / (name + ".png")).write_bytes(
+                    bytes.fromhex("89504e470d0a1a0a0000000d4948445200000500000002d0"))
+                seq += 1
+            pairs = 6 if moving else 2 if live else 0
+            checks.extend([
+                f"GAIT RESULT phase={phase} frames={count} spanMs={(count-1)*33} applied={pairs} restored={pairs} "
+                f"bad=0 vanilla={int(vanilla)} travel=10 changed=6 sprint=6 crouch=6 sink=3",
+                f"GAIT TRACE phase={phase} pre=7 post=7 present={count} movingApplied={pairs}",
+                f"RIFLE_CHECK phase={phase} paired={pairs} armed={pairs if rifles else 0} unrelated={int(vanilla)} bad=0"
+            ])
+        rows.append(f"GAIT STOP kills=1 control={control} cleaned=true")
+        rows.extend(checks)
+        rows.extend([f"RIFLE_CHECK PASS frames={seq-1000} restored=true",
+                     f"GAIT PASS mods={mods} cleaned=true ragdoll=false"])
+        self.text = "".join("BA_CLIENT " + row + "\n" for row in rows)
+        self.log.write_text(self.text)
+
+    def test_both_sides_skips_and_death_excluded_from_live_totals(self):
+        for rifles in (False, True):
+            self.make(rifles)
+            result = review(self.folder, pose=True)
+            self.assertEqual(result["NATO"][-1]["weapon"]["bypassed"], "1")
+            self.assertEqual(result["DEATH"][0]["weapon"]["held"], str(rifles).lower())
+            self.assertEqual(result["REDUCED"][0]["weapon"]["reduced"], "true")
+            with self.assertRaises(ValueError):
+                review(self.folder)
+
+    def test_broken_draw_links_and_insufficient_evidence(self):
+        self.make()
+        for old, new in (("render=2002", "render=2000"), ("phase=NATO age=12", "phase=NATO age=13"),
+                         ("side=NATO", "side=EDC"), ("tacz:m4a1", "tacz:ak47"), ("reduced=true", "reduced=false"),
+                         ("livePhase=false", "livePhase=true"), ("clientAlive=true", "clientAlive=false"),
+                         ("progress=0.0", "progress=nan"), ("held=true", "held=false"), ("bad=0", "bad=1"),
+                         ("bypassed=1", "bypassed=0 draws=1"), ("draws=1", "draws=2"),
+                         ("RIFLE_VIEW file=", "OTHER file="), ("RIFLE_CHECK PASS", "OTHER PASS"),
+                         ("armed=6", "armed=5"), ("DEATH paired=0", "DEATH paired=1"),
+                         ("unrelated=1", "unrelated=0"), ("sink=3", "sink=0"),
+                         ("restored=true", "restored=false")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                changed = self.text.replace(old, new, -1 if old == "sink=3" else 1)
+                self.assertNotEqual(changed, self.text)
+                self.log.write_text(changed)
+                review(self.folder, pose=True)
 
 
 if __name__ == "__main__":
