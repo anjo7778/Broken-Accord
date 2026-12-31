@@ -379,6 +379,21 @@ jobs:
             echo "Superseded by $tip. Skipping promotion." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$GITHUB_SHA" -F force=false --silent
-          test "$(gh api "$ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          echo "Promoted $GITHUB_SHA to main" >> "$GITHUB_STEP_SUMMARY"
+          updated=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$GITHUB_SHA" -F force=false --jq .object.sha)
+          if [[ "$updated" != "$GITHUB_SHA" ]]; then
+            echo "::error::Expected main update to $GITHUB_SHA, received $updated"
+            exit 1
+          fi
+          # A read immediately after the update can still return the old tip.
+          # Retry only the read. Require the exact tested SHA before reporting success.
+          for delay in 0 1 2 4 8 16; do
+            sleep "$delay"
+            observed=$(gh api "$ref/heads/main" --jq .object.sha)
+            if [[ "$observed" == "$GITHUB_SHA" ]]; then
+              echo "Promoted $GITHUB_SHA to main" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Observed main at $observed after update to $GITHUB_SHA"
+          done
+          echo "::error::Could not confirm main at $GITHUB_SHA after six reads"
+          exit 1
