@@ -123,6 +123,7 @@
   "brokenaccord.ui.title.quick": "Play Breakthrough",
   "brokenaccord.ui.play.mode_title": "Play",
   "brokenaccord.ui.play.custom": "Custom Game",
+  "brokenaccord.ui.play.mode_short": "Loads its own world, not your saves. You choose when to deploy.",
   "brokenaccord.ui.play.mode_details": "Breakthrough picks a battlefield, loads it and opens deployment. The fight starts only when you confirm. It uses its own world, not your other saves.\n\nCustom Game lets you choose a world and set the rules.",
   "brokenaccord.ui.deploy.quick_title": "Deployment: %s",
   "brokenaccord.ui.deploy.quick_risk": "Deployment moves you. Damage, gear and drops stay in this match's own world.",
