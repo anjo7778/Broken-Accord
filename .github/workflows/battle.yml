@@ -50,6 +50,7 @@ jobs:
           bash -n performance/ci/spectator.sh
           python3 -B performance/ci/test-profile.py
           python3 -B soak/test_validate.py -v
+          python3 -B packaged-soak/test_check.py -v
           python3 -B -m performance.ci.test_soak_windows -v
       - name: Run suite and check fresh evidence
         run: python3 -B integration/verify.py ${{ matrix.suite }}
@@ -59,10 +60,10 @@ jobs:
         if: matrix.suite == 'main'
         run: |
           bash main/hosted-soak.sh standalone full main/build/libs evidence compile
-          for class in PackagedEvidence PackagedObserver SoakSession SoakWindows; do
+          for class in PackagedEvidence PackagedObserver PlayAudit SoakSession SoakWindows; do
             test -s "main/packaged/build/classes/java/main/org/brokenaccord/soak/$class.class"
           done
-          echo "BA_SOAK_COMPILE PASS classes=4 launch=false"
+          echo "BA_SOAK_COMPILE PASS classes=5 launch=false"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -956,17 +957,22 @@ jobs:
               print(suite, 'verified')
           PY
   packaged-soak:
+    name: ${{ contains(github.event.head_commit.message, '[packaged-preflight]') && 'packaged-preflight' || 'packaged-soak' }}
     # Opt in on a candidate push. Keep jars off this public repository's artifacts.
     # The launcher requires byte identity with the reconciled Main and Performance records.
     needs: [reconcile, client]
     if: >-
       github.repository == 'anjo7778/Broken-Accord' &&
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
-      contains(github.event.head_commit.message, '[packaged-soak]')
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]') &&
+      (contains(github.event.head_commit.message, '[packaged-soak]') !=
+       contains(github.event.head_commit.message, '[packaged-preflight]'))
     runs-on: ubuntu-latest
     timeout-minutes: 70
     env:
       START_SCALE: full
+      AUDIT_MODE: ${{ contains(github.event.head_commit.message, '[packaged-preflight]') && 'preflight' || 'full' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -993,24 +999,38 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
-      - name: Verify same-attempt digests and observe 30 active minutes
+      - name: Verify same-attempt digests and run the selected packaged session
         id: observe
+        env:
+          BA_SOAK_PREFLIGHT: ${{ env.AUDIT_MODE == 'preflight' && '1' || '0' }}
         run: bash main/hosted-soak.sh combined full "$RUNNER_TEMP/packaged-jars" records run
       - name: Describe timing windows from the validated packaged trace
-        if: success() && steps.observe.outcome == 'success'
+        if: success() && steps.observe.outcome == 'success' && env.AUDIT_MODE == 'full'
         run: python3 -B -m performance.ci.soak_windows evidence/soak-combined-full records
+      - name: Check movement, restart, objective and shutdown evidence
+        shell: bash
+        run: |
+          out=evidence/soak-combined-full
+          case "$AUDIT_MODE" in
+            preflight) test -s "$out/partial.json" && test ! -e "$out/trace.json" || exit 1 ;;
+            full) test -s "$out/trace.json" && test -s "$out/validation.log" || exit 1 ;;
+            *) exit 2 ;;
+          esac
+          python3 -B packaged-soak/check.py "$AUDIT_MODE" "$out" records | tee "$out/audit.log"
+          test -s "$out/audit.log"
       - name: Classify packaged client errors without exporting launcher text
         if: failure() && steps.observe.outcome == 'failure'
         run: python3 -B integration/client_failure.py --packaged
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: soak-combined-full-${{ github.run_attempt }}
+          name: soak-combined-${{ env.AUDIT_MODE }}-${{ github.run_attempt }}
           path: |
             evidence/soak-combined-full/steps.log
             evidence/soak-combined-full/partial.json
             evidence/soak-combined-full/trace.json
             evidence/soak-combined-full/validation.log
+            evidence/soak-combined-full/audit.log
           retention-days: 14
           if-no-files-found: error
   promote:

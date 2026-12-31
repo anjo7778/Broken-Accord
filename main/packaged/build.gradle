@@ -21,6 +21,7 @@ if (home.parentFile != file(System.getenv('RUNNER_TEMP')).canonicalFile ||
 }
 
 sourceSets.main.java.srcDir '../src/soak/java'
+sourceSets.main.java.srcDir '../../packaged-soak/src/main/java'
 dependencies {
     compileOnly files(playable)
     runtimeOnly fileTree(dir: stage, include: '*.jar')

@@ -35,6 +35,9 @@ public final class PackagedObserver {
     private final String marker = UUID.randomUUID().toString();
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
     private final SoakWindows windows = new SoakWindows();
+    private final PlayAudit audit = new PlayAudit();
+    private final boolean preflight = "1".equals(System.getenv("BA_SOAK_PREFLIGHT"));
+    private final int reopenAfter = preflight ? 1 : 3;
     private volatile Phase phase = Phase.TITLE;
     private Phase seen;
     private long since;
@@ -76,7 +79,13 @@ public final class PackagedObserver {
         } catch (Exception | LinkageError problem) {
             failed(problem);
         }
-        if (failure.get() != null || phase == Phase.DONE) mc.stop();
+        if (failure.get() != null) {
+            try {
+                audit.release(mc);
+            } finally {
+                mc.stop();
+            }
+        } else if (phase == Phase.DONE) mc.stop();
     }
 
     private void drive(Minecraft mc) throws Exception {
@@ -91,6 +100,8 @@ public final class PackagedObserver {
         switch (current) {
             case TITLE -> {
                 if (!screen(mc, "BattleTitleScreen") || mc.getOverlay() != null) return;
+                check(!preflight || ("combined".equals(System.getenv("BA_SOAK_VARIANT"))
+                        && "full".equals(System.getenv("BA_SCALE"))), "invalid preflight workload");
                 evidence = new PackagedEvidence(mc);
                 session = new SoakSession(evidence.settings);
                 evidence.save(session, false);
@@ -125,8 +136,9 @@ public final class PackagedObserver {
                 }
                 // Let the HUD observe RESULT before starting the next round.
                 if (mc.screen != null || mc.isPaused() || now - since < 2_500_000_000L) return;
-                if ((!reopened && completed == 3) || session.coverageMet()) {
-                    quitting = session.coverageMet();
+                audit.clean(mc);
+                quitting = preflight ? reopened && completed == 2 : session.coverageMet();
+                if ((!reopened && completed == reopenAfter) || quitting) {
                     phase = Phase.QUIT;
                     previous = server;
                     mc.level.disconnect();
@@ -140,8 +152,9 @@ public final class PackagedObserver {
                 check(Files.isRegularFile(evidence.home.resolve("saves").resolve(SAVE).resolve("level.dat")),
                         "missing saved level");
                 if (quitting) {
-                    evidence.save(session, true);
-                    System.out.println("BA_SOAK_COMPLETE rounds=" + completed + " activeMs=" + session.activeMs()
+                    evidence.save(session, !preflight);
+                    String marker = preflight ? "BA_SOAK_PREFLIGHT" : "BA_SOAK_COMPLETE";
+                    System.out.println(marker + " rounds=" + completed + " activeMs=" + session.activeMs()
                             + " combatDeaths=" + combatDeaths);
                     phase = Phase.DONE;
                 } else phase = Phase.REOPEN;
@@ -150,8 +163,11 @@ public final class PackagedObserver {
                 phase = Phase.LOADING;
                 mc.createWorldOpenFlows().openWorld(SAVE, () -> failed(new ObservationFailure("reopen cancelled")));
             }
-            case ACTIVE -> check(mc.getSingleplayerServer() == server && mc.level != null
-                    && mc.player != null && owner.equals(mc.player.getUUID()), "lost active world");
+            case ACTIVE -> {
+                check(mc.getSingleplayerServer() == server && mc.level != null
+                        && mc.player != null && owner.equals(mc.player.getUUID()), "lost active world");
+                audit.input(mc);
+            }
             default -> {}
         }
     }
@@ -235,6 +251,7 @@ public final class PackagedObserver {
         var counters = BrokenAccord.profileCounters(level);
         session.start(reply.view(), counters, soldiers, arrows);
         match = counters.get("matchId");
+        audit.start(match, reply.view(), counters);
         System.out.println("BA_SOAK_START match=" + match + " role=" + role);
     }
 
@@ -254,6 +271,13 @@ public final class PackagedObserver {
             if (result.isEmpty()) {
                 var counters = BrokenAccord.profileCounters(server.overworld());
                 check(counters.getOrDefault("matchId", -1L) == match, "lost active match");
+                View view = null;
+                if (counters.get("battleTick") % 20 == 0) {
+                    var live = BattleMenu.handle(server, owner, null, Action.READ, null);
+                    check(live.accepted(), "live menu read rejected");
+                    view = live.view();
+                }
+                audit.tick(counters, view, player);
                 if (System.nanoTime() >= nextReport) {
                     nextReport += 30_000_000_000L;
                     System.out.println("BA_SOAK_LIVE match=" + match + " tick=" + counters.get("battleTick"));
@@ -262,13 +286,14 @@ public final class PackagedObserver {
             }
             var row = result.orElseThrow();
             session.finish(row, samples);
+            audit.finish(row, BrokenAccord.profileCounters(server.overworld()));
             completed++;
             combatDeaths += row.playerCombatDeaths();
             evidence.save(session, false);
             check(session.soldierFallbacks() == 0 && session.targetingFailures() == 0, "fallback or targeting failure");
             check(evidence.rifles ? row.rifleShots() > 0 && row.arrowsFired() == 0
                     : row.arrowsFired() > 0 && row.rifleShots() == 0, "unexpected weapons");
-            if (completed == 3) player.getPersistentData().putString(MARK, marker);
+            if (completed == reopenAfter) player.getPersistentData().putString(MARK, marker);
             System.out.println("BA_SOAK_RESULT match=" + match + " winner=" + row.winner()
                     + " activeMs=" + session.activeMs() + " combatDeaths=" + combatDeaths);
             phase = Phase.RESULT;

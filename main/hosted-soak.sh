@@ -11,6 +11,11 @@ mode=${5:?compile or run required}
 case "$variant" in standalone|rifle|mods|rifle-performance|combined) ;; *) exit 2 ;; esac
 case "$scale" in full|small|tiny) ;; *) exit 2 ;; esac
 case "$mode" in compile|run) ;; *) exit 2 ;; esac
+case "${BA_SOAK_PREFLIGHT:-0}" in
+  0) ;;
+  1) [[ "$mode" == run && "$variant" == combined && "$scale" == full ]] ;;
+  *) exit 2 ;;
+esac
 export BA_SOAK_HOME BA_SCALE="$scale" BA_SOAK_VARIANT="$variant"
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 BA_SOAK_HOME=$(mktemp -d "${RUNNER_TEMP:?}/ba-soak-XXXXXXXX")
@@ -65,7 +70,7 @@ log="$BA_SOAK_HOME/launch.log"
 rc=0
 timeout -k 30s 55m xvfb-run -a -s '-screen 0 1280x720x24' bash main/gradlew -p main/packaged \
     --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3G runClient 2>&1 | tee "$log" | \
-    awk 'match($0, /BA_SOAK_(PHASE|LOADED|START|LIVE|RESULT|REOPEN|FAILED|SITE|COMPLETE) /) {
+    awk 'match($0, /BA_SOAK_(PHASE|LOADED|START|LIVE|RESULT|REOPEN|FAILED|SITE|PREFLIGHT|COMPLETE) /) {
       print substr($0, RSTART); fflush()
     }' | tee "$out/steps.log" || rc=$?
 # Only sanitized observer data leaves the runner. Include shutdown errors and launcher status.
@@ -76,12 +81,16 @@ from soak.validate import read_json
 
 out, rc = Path(sys.argv[1]), int(sys.argv[2])
 home = Path(os.environ["BA_SOAK_HOME"])
-errors, completed, oom = int(rc != 0), 0, False
+preflight = os.environ.get("BA_SOAK_PREFLIGHT") == "1"
+errors, completed, short, oom = int(rc != 0), 0, 0, False
 categories = {}
 exceptions = []
 with (home / "launch.log").open(errors="replace") as stream:
     for line in stream:
         completed += "BA_SOAK_COMPLETE " in line
+        if "BA_SOAK_PREFLIGHT " in line:
+            short += 1
+            errors += int(not re.search(r"BA_SOAK_PREFLIGHT rounds=2 activeMs=[1-9][0-9]* combatDeaths=[0-9]+\s*$", line))
         memory = any(text in line for text in ("OutOfMemoryError", "Cannot allocate memory", "GC overhead limit"))
         oom |= memory
         severity = re.search(r"/(ERROR|FATAL)\](?: \[([A-Za-z0-9_.$-]{1,100})/\])?", line)
@@ -95,7 +104,8 @@ with (home / "launch.log").open(errors="replace") as stream:
             if problem and problem[1] not in exceptions:
                 exceptions.append(problem[1])
         errors += int(memory or bool(severity) or "BA_SOAK_FAILED " in line)
-errors += int(completed != 1)
+errors += int((completed, short) != ((0, 1) if preflight else (1, 0)))
+errors += int(preflight and (home / "trace.json").exists())
 print(f"BA_SOAK_EXIT status={rc} errors={errors} completed={completed} oom={oom}")
 if errors:
     print("BA_SOAK_DIAGNOSTICS", json.dumps({"errorLoggers": categories, "exceptionTypesSeen": exceptions}))
@@ -106,10 +116,17 @@ if not source.is_file():
     raise SystemExit("No packaged client checkpoint")
 row = read_json(source)
 row["errors"] = errors
-name = "trace.json" if errors == 0 and row["end"] == "complete" else "partial.json"
+name = "trace.json" if not preflight and errors == 0 and row["end"] == "complete" else "partial.json"
 (out / name).write_text(json.dumps(row, allow_nan=False), encoding="utf-8")
-if name != "trace.json":
+if preflight:
+    if errors or row["end"] != "partial" or len(row["rounds"]) != 2:
+        raise SystemExit("Incomplete packaged preflight")
+elif name != "trace.json":
     raise SystemExit("Incomplete packaged session")
 PY
+if [[ ${BA_SOAK_PREFLIGHT:-0} == 1 ]]; then
+  # Integration independently checks the two results and audit. Never certify endurance here.
+  exit 0
+fi
 python3 -B soak/validate.py "$out/trace.json" "$records" --variant "$variant" --scale "$scale" \
     --client-exit "$rc" | tee "$out/validation.log"
