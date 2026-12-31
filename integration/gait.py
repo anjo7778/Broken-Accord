@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -83,6 +84,68 @@ def review_pose(records, frames, rifles):
         print(f"BA_GAIT_WEAPON phase={phase} paired={paired} armed={armed} unrelated={unrelated} deathHolds={death_holds}")
     require(next(views, None) is None and records.get("RIFLE_PASS") == [dict(frames=str(total), restored="true")],
             "unmatched weapon totals or preference restoration")
+
+
+def review_hands(lines, frames):
+    """Keep hand attachment observations separate from the eventual item transform."""
+    images = iter(image for group in frames.values() for image in group)
+    previous = fired = compared = changed = 0
+    last = (-1, -1)
+    extra = []
+    actor = frames["WALK"][0]["uuid"]
+    for line in lines:
+        if not line.startswith("BA_CLIENT RIFLE_HAND "):
+            continue
+        fields = line.split()[2:]
+        row = dict(t.split("=", 1) for t in fields)
+        render, age, calls, step = (int(row[k]) for k in ("render", "age", "calls", "step"))
+        require(len(row) == len(fields) and render > previous and age >= 0 and calls >= 0, "invalid hand trace")
+        previous = render
+        phase = row["phase"]
+        order = POSE_PHASES.index(phase), age
+        require(order >= last and row["held"] in ("true", "false") and int(row["draws"]) >= 0
+                and int(row["bypassed"]) >= 0, "incorrect hand sequence")
+        last = order
+        if phase == "FIRE":
+            require(int(row["fired"]) >= fired, "shot count reversed")
+            fired = int(row["fired"])
+        else:
+            require(row["fired"] == "0", "unbound shot count")
+        if row["file"] == "none":
+            require(row["uuid"] == actor and (phase == "FIRE" and age <= 30 or phase == "CROUCH" and age >= 55),
+                    "unexpected extra hand sample")
+            extra.append(row)
+        else:
+            frame = next(images, None)
+            require(frame and all(row[k] == frame["weapon"][k] for k in
+                    ("file", "render", "phase", "age", "uuid", "held", "draws", "bypassed")), "unmatched hand")
+            frame["hand"] = row
+        for name in ("original", "draw", "hand"):
+            if row[name] != "na":
+                arms = [arm.split(",") for arm in row[name].split("/")]
+                require(len(arms) == 2 and all(len(a) == 3 and all(math.isfinite(float(v)) for v in a)
+                                             for a in arms), "invalid arm rotation")
+        if calls:
+            basis = json.loads(row["matrix"])
+            require(isinstance(basis, list) and len(basis) == 16 and all(type(x) in (int, float) and math.isfinite(x) for x in basis)
+                    and row["hand"] != "na" and int(row["tickAge"]) >= 0 and row["pose"] != "unobserved",
+                    "invalid attachment")
+        else:
+            require(step == -1 and row["matrix"] == row["hand"] == "na" and row["pose"] == "unobserved"
+                    and row["tickAge"] == "-1", "unexpected attachment")
+        observed = calls == 1 and step == 4 and row["draw"] != "na"
+        if observed:
+            require(row["original"] != "na" and int(row["draws"]) == 1 and int(row["bypassed"]) == 0,
+                    "missing attachment draw")
+        same = observed and row["draw"] == row["hand"]
+        require(row["observed"] == str(observed).lower() and row["sameRot"] == str(same).lower(),
+                "inconsistent hand comparison")
+        if phase == "FIRE" and observed:
+            compared += 1
+            changed += not same
+    require(next(images, None) is None, "missing hand observations")
+    print(f"BA_GAIT_HAND extra={len(extra)} fireCompared={compared} fireChanged={changed} lastFired={fired}")
+    return extra
 
 
 def review(folder, *, pose=False):
@@ -201,6 +264,10 @@ if __name__ == "__main__":
             "hosted Linux only")
     folder = Path(sys.argv[1])
     report = {k: os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-    require(sys.argv[2:] in ([], ["--pose"]), "unexpected review mode")
-    report.update(variant=folder.name, frames=review(folder, pose=sys.argv[2:] == ["--pose"]), visualReview="pending")
+    mode = sys.argv[2:]
+    require(mode in ([], ["--pose"], ["--pose", "--hand"]), "unexpected review mode")
+    report.update(variant=folder.name, frames=review(folder, pose="--pose" in mode), visualReview="pending")
+    if "--hand" in mode:
+        lines = (folder / "steps.log").read_text(encoding="utf-8").splitlines()
+        report["additionalHands"] = review_hands(lines, report["frames"])
     (folder / "frames.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

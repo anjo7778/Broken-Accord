@@ -24,6 +24,7 @@ public final class RiflemanRenderer extends PillagerRenderer {
     public interface Probe {
         void sample(Pillager actor, ModelPart root, Stage stage, Outcome outcome, boolean reducedMotion);
         default void weapon(Pillager actor, ModelPart root, WeaponStage stage, boolean applied) {}
+        default void hand(Pillager actor, ModelPart root, org.joml.Matrix4fc transform) {}
     }
 
     private static Probe observer;
@@ -71,9 +72,11 @@ public final class RiflemanRenderer extends PillagerRenderer {
         stride.outcome = null;
         stride.sampled = false;
         stride.held = false;
+        stride.observed = observer == null ? null : actor;
         try {
             super.render(actor, yaw, partial, poses, buffers, light);
         } finally {
+            stride.observed = null;
             model = previous;
             try {
                 stride.motion.restore();
@@ -90,11 +93,18 @@ public final class RiflemanRenderer extends PillagerRenderer {
         final PillagerLocomotion motion = new PillagerLocomotion(this, RiflemanRenderer::owned);
         final PillagerRiflePose rifle = new PillagerRiflePose();
         boolean sampled, held;
+        Pillager observed;
         float partial;
         boolean reduced;
         Outcome outcome;
 
         StrideModel(ModelPart root) { super(root); }
+
+        @Override public void translateToHand(net.minecraft.world.entity.HumanoidArm side, PoseStack poses) {
+            super.translateToHand(side, poses);
+            if (observer != null && observed != null && side == net.minecraft.world.entity.HumanoidArm.RIGHT)
+                observer.hand(observed, root(), new org.joml.Matrix4f(poses.last().pose()));
+        }
 
         @Override public void setupAnim(Pillager actor, float swing, float strength, float age, float yaw, float pitch) {
             try {

@@ -43,7 +43,11 @@ import static org.brokenaccord.HostedDeployment.check;
 /** Single-player side view. Only the private trial stages starting positions and posture flags. */
 public final class HostedGait {
     private enum Phase { NATO, REDUCED, WALK, SPRINT, CROUCH, FIRE, DEATH, VANILLA }
-    private record Shot(Phase phase, int age, UUID uuid, int id, double travel) {}
+    private record Shot(Phase phase, int age, UUID uuid, int id, double travel, int fired) {
+        Shot(Phase phase, int age, UUID uuid, int id, double travel) {
+            this(phase, age, uuid, id, travel, 0);
+        }
+    }
     private final MinecraftServer server;
     private final UUID owner;
     private final boolean rifles = Boolean.getBoolean("brokenaccord.expectCompat");
@@ -138,6 +142,9 @@ public final class HostedGait {
         private float aiming;
         private boolean held, reduced;
         private long render;
+        private int handCalls, handStep, actorAge;
+        private float[] atHand, basis;
+        private String posture;
 
         void prepare() throws ReflectiveOperationException {
             preference = Class.forName("org.brokenaccord.client.ui.BattleOptions").getDeclaredField("reducedMotion");
@@ -165,6 +172,10 @@ public final class HostedGait {
             render++;
             complete = vanilla = skipped = 0;
             held = false;
+            handCalls = 0;
+            handStep = actorAge = -1;
+            atHand = basis = null;
+            posture = "unobserved";
             original = draw = null;
             item = "unobserved";
             aiming = -1;
@@ -208,6 +219,35 @@ public final class HostedGait {
         private void step(int expected) {
             if (phase != expected) counts.get(frame.phase).bad++;
             phase = (expected + 1) % 6;
+        }
+
+        // Sample the genuine vanilla right-hand attachment after super.translateToHand.
+        // Neither the eventual gun-model transform nor a ballistic direction is implied.
+        @Override public void hand(Pillager actor, ModelPart root, org.joml.Matrix4fc transform) {
+            if (!tracks(actor)) return;
+            handCalls++;
+            if (handCalls != 1) return;
+            handStep = phase;
+            actorAge = actor.tickCount;
+            posture = actor.getPose().name();
+            atHand = snapshot(root);
+            basis = transform.get(new float[16]);
+            for (float v : basis) if (!Float.isFinite(v)) counts.get(frame.phase).bad++;
+        }
+
+        private String rotations(float[] parts) {
+            if (parts == null) return "na";
+            return parts[3] + "," + parts[4] + "," + parts[5] + "/" + parts[14] + "," + parts[15] + "," + parts[16];
+        }
+
+        void handTrace(String file, Shot s) {
+            boolean observed = handCalls == 1 && handStep == 4 && draw != null;
+            boolean same = observed && Arrays.equals(draw, 3, 6, atHand, 3, 6)
+                    && Arrays.equals(draw, 14, 17, atHand, 14, 17);
+            BrokenAccord.LOG.info("BA_CLIENT RIFLE_HAND file={} render={} phase={} age={} fired={} uuid={} tickAge={} pose={} held={} draws={} bypassed={} calls={} step={} observed={} sameRot={} original={} draw={} hand={} matrix={}",
+                    file, render, s.phase, s.age, s.fired, s.uuid, actorAge, posture, held, complete, skipped,
+                    handCalls, handStep, observed, same, rotations(original), rotations(draw), rotations(atHand),
+                    basis == null ? "na" : Arrays.toString(basis).replace(" ", ""));
         }
 
         @Override public void weapon(Pillager actor, ModelPart root, RiflemanRenderer.WeaponStage stage, boolean applied) {
@@ -553,7 +593,7 @@ public final class HostedGait {
                             battle.weapons.shots, battle.weapons.arrows);
                 }
                 check(age < 1220, "gait casualty timeout");
-                shot = new Shot(Phase.FIRE, age - 300, subject.getUUID(), subject.getId(), 0);
+                shot = new Shot(Phase.FIRE, age - 300, subject.getUUID(), subject.getId(), 0, fired);
                 return;
             }
             if (++dead <= 60) {
@@ -701,8 +741,13 @@ public final class HostedGait {
         if (s == null) return;
         var c = counts.get(s.phase);
         boolean moving = s.phase.ordinal() <= Phase.CROUCH.ordinal();
-        if (moving ? s.age < 12 || s.age > 46 || c.frames >= 65 : s.phase == Phase.VANILLA ? s.age < 10 || c.frames >= 3
-                : s.phase == Phase.DEATH ? s.age < 1 + c.frames * 8 : s.age < 8 || c.frames >= 4) return;
+        boolean skip = moving ? s.age < 12 || s.age > 46 || c.frames >= 65 : s.phase == Phase.VANILLA ? s.age < 10 || c.frames >= 3
+                : s.phase == Phase.DEATH ? s.age < 1 + c.frames * 8 : s.age < 8 || c.frames >= 4;
+        if (skip) {
+            if (s.phase == Phase.FIRE && s.age <= 30 || s.phase == Phase.CROUCH && s.age >= 55)
+                audit.handTrace("none", s);
+            return;
+        }
         var mc = Minecraft.getInstance();
         String name = "gait-" + (1000 + sequence++) + "-" + s.phase + "-" + s.age;
         try {
@@ -721,6 +766,7 @@ public final class HostedGait {
             boolean same = entity instanceof Pillager && s.uuid.equals(entity.getUUID());
             if (same) c.present++;
             audit.index(name, s, same, same && entity.isAlive());
+            audit.handTrace(name, s);
             BrokenAccord.LOG.info("BA_CLIENT GAIT FRAME file={} uuid={} same={} travel={} draws={} applied={} restored={} sprint={} crouch={} vanilla={} elapsedMs={}",
                     name, s.uuid, same, s.travel, c.draws, c.applied, c.restored, c.sprint, c.crouch,
                     c.vanilla, (time - c.first) / 1000000);

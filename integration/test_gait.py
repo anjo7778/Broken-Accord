@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from uuid import UUID
 
-from gait import PHASES, POSE_PHASES, review
+from gait import PHASES, POSE_PHASES, review, review_hands
 
 
 class GaitEvidence(unittest.TestCase):
@@ -102,6 +102,53 @@ class GaitEvidence(unittest.TestCase):
         original.unlink()
         with self.assertRaisesRegex(ValueError, "missing original"):
             review(self.folder)
+
+
+class HandEvidence(unittest.TestCase):
+    def setUp(self):
+        self.rotation = "0.1,0.2,0.3/0.4,0.5,0.6"
+        self.matrix = "[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]"
+        self.actor = str(UUID(int=1))
+        self.frames = {}
+        self.lines = []
+        for phase, age, render, shots in (("WALK", 30, 9, 0), ("CROUCH", 56, 10, 0),
+                                          ("FIRE", 5, 11, 1), ("FIRE", 10, 12, 2)):
+            saved = render in (9, 12)
+            file = f"gait-{render}-{phase}-{age}" if saved else "none"
+            info = dict(file=file, render=str(render), phase=phase, age=str(age), uuid=self.actor,
+                        held="true", draws="1", bypassed="0")
+            if saved:
+                self.frames[phase] = [dict(uuid=self.actor, weapon=info.copy())]
+            info.update(fired=shots, tickAge=render+100, pose="STANDING", calls=1, step=4,
+                        observed="true", sameRot="true", original=self.rotation, draw=self.rotation,
+                        hand=self.rotation, matrix=self.matrix)
+            self.lines.append("BA_CLIENT RIFLE_HAND " + " ".join(f"{k}={v}" for k, v in info.items()))
+
+    def test_match_and_changed_rotation(self):
+        self.lines[3] = self.lines[3].replace("hand=0.1", "hand=-0.3").replace("sameRot=true", "sameRot=false")
+        extra = review_hands(self.lines, self.frames)
+        self.assertEqual([r["fired"] for r in extra], ["0", "1"])
+        self.assertEqual(self.frames["FIRE"][0]["hand"]["sameRot"], "false")
+
+    def test_skipped_call_never_proves_rotation(self):
+        self.lines[2] = self.lines[2].split("tickAge=")[0] + (
+            "tickAge=-1 pose=unobserved calls=0 step=-1 observed=false sameRot=false "
+            "original=na draw=na hand=na matrix=na")
+        self.assertEqual(review_hands(self.lines, self.frames)[1]["observed"], "false")
+        with self.assertRaises(ValueError):
+            review_hands([row.replace("observed=false", "observed=true") for row in self.lines], self.frames)
+
+    def test_missing_malformed_and_misattributed_samples(self):
+        for old, new in (("step=4", "step=3"), ("calls=1", "calls=2"), ("render=12", "render=11"),
+                         ("fired=2", "fired=0"), ("hand=0.1", "hand=NaN"), ("draw=0.1", "draw=-1.0"),
+                         (self.matrix, "[1]"), (self.actor, str(UUID(int=2))),
+                         ("file=gait", "file=other"), ("age=10", "age=11"), ("held=true", "held=false")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                review_hands(self.lines[:-1] + [self.lines[-1].replace(old, new)], self.frames)
+        with self.assertRaises(ValueError):
+            review_hands(self.lines[:-1], self.frames)
+        with self.assertRaises(ValueError):
+            review_hands([row.replace("age=56", "age=53") for row in self.lines], self.frames)
 
 
 class PoseEvidence(unittest.TestCase):
