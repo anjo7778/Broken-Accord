@@ -1,0 +1,70 @@
+# Single-player performance comparison
+
+**Pending hosted measurement.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
+
+## Why measure Lithium first
+
+[Lithium 0.15.3 for NeoForge 1.21.1](https://modrinth.com/mod/lithium/version/mc1.21.1-0.15.3-neoforge) is available as a separate LGPL-3.0-only mod. It optimizes Minecraft game logic. Broken Accord's worker computes nearest enemies from its own roster. The two approaches may have different effects on simulation time and frame pacing. Neither a synthetic targeting scan nor headless tick timing measures their combined effect in a rendered world. Defer new general AI, entity-query and collision optimizations until attribution is clear.
+
+| Variant | Lithium | Targeting jar | Question |
+| --- | --- | --- | --- |
+| baseline | absent | absent | How does main perform by itself with the gameplay mods? |
+| lithium | present | absent | How much can Lithium alone improve this battle? |
+| targeting | absent | present | How much can offloading target selection improve it? |
+| both | present | present | Does targeting add value over Lithium alone? |
+
+Keep NeoForge 21.1.262, Java 21, TaCZ 1.2.0-hotfix2, Gore Ragdoll 0.6.1, main and the observation jar fixed. The observer is compiled separately and excluded from the release jar. The two synchronous variants omit the provider entirely. No gameplay dependency on Lithium is added.
+
+## HQ hosted job contract
+
+Integration owns Battle CI and source candidates. Coordinate the graphical harness with HQ. The scripts in this directory do not dispatch jobs. Run each sample in a fresh GitHub-hosted Linux job. The existing headless jobs do not start a single-player client.
+
+1. In the checkout root, use `bash performance/ci/stage-profile.sh "$variant"`. This builds the observer and provider, calls HQ's pinned gameplay dependency helper and puts only the selected jars under the runner's temporary directory. For Lithium it requests Modrinth project gvQqBUqZ, version RXHf27Wv, validates loader and game metadata and checks the primary file against the SHA-512 in that version's metadata. Save the printed SHA-256 values. The Lithium hash comes from the same upstream API, with no separately pinned digest yet.
+2. The next step receives `BA_PROFILE_DIR` and `BA_VARIANT`. Launch main's client with `-PcompatDir="$BA_PROFILE_DIR"` in HQ's hosted graphical harness. Use disposable copies of the same prepared solo world. Fix seed, terrain, camera route, resolution, render settings, frame cap, JVM heap, CPU allocation, game versions, bot counts and starting orders. Record the renderer. A software renderer is a distinct environment.
+3. Warm up before sampling. First check the ordinary NATO rifleman experience in a private Survival world without cheats. Leave two empty inventory slots including the selected slot, run `/ba play` and use `/ba_profile` after the squads spawn. The command is restricted to the hosted integrated world's owner. For this 120-second scenario set `BA_PROFILE_SECONDS=60` in both the launch and validation steps. Its output is diagnostic only. Record EDC separately via `/ba play edc`. For AI-only runs use `/ba spectate` in Spectator mode and set `BA_PROFILE_MODE=spectator` for the validator. HUD-only watching does not establish spectator mode. Record team membership from main separately.
+   
+   For M3 leave `BA_PROFILE_SECONDS` unset (300 seconds). Use a prepared longer scenario with the same two sectors, ample time and tickets. The short default round is insufficient. The observer prints `BA_PROFILE_RESULT` JSON. End the client cleanly and keep the full console log. Early shutdown, opening LAN, changing mode or level, a pause, missing actors, an inactive provider or a failed launch invalidate the sample. The observer monitors the current main Soldier class. Any replacement NPC provider requires a new observation adapter.
+4. Use `python3 performance/ci/check-profile.py "$BA_VARIANT" "$client_log"` in the same hosted job. Require successful client exit too. Archive only evidence, never the world, upstream jars or credentials. Record commit, scale, loaded versions, hardware, player role, battle events, team sizes, seed and run links alongside the JSON. The validator checks sample integrity. It cannot establish correct faction membership, camera following, rifle hits or visible ragdolls.
+5. After M2, start at 8v8 and progress to 16v16 then 32v32 only when the previous size passes. Take three independent five-minute samples per variant per size. Rotate variant order and compare matched runs. Repeat separately when playing a faction. Pausing, saving, returning to title and reopening are separate lifecycle checks outside the timing window.
+
+## Separate optimizer trials
+
+For the four-way M3 comparison leave `BA_OPTIONAL_OPTIMIZER` unset. For a separate diagnostic set it throughout an isolated baseline job to exactly one of `sodium`, `immediatelyfast`, `entityculling` or `ferritecore`. The staging script uses [the reviewed release IDs](AUDIT.md). The validator checks the loaded IDs and forbids uploading these runs as M3 records. Pair each with a plain baseline and perform the visual and gameplay checks for that candidate before considering any combinations. No trial has been run by this worker. See [tuning](TUNING.md) for desktop settings, CPU and frame statistics and the regional prototype.
+
+## Matching M3 samples on hosted Actions
+
+Use one independent group per size, role and fixture. Each group requires twelve successful client exits. Never combine the smoke diagnostics with a full window. For each hosted job, pass the following labels to the validator in addition to the settings above.
+
+| Environment input | Meaning |
+| --- | --- |
+| `BA_PROFILE_FIXTURE` | Shared identifier for a fixed terrain snapshot, starting orders, gameplay settings, HUD, resource pack, render settings and runner class. Change it for any changed condition, including destruction. |
+| `BA_PROFILE_CAMERA`, `BA_PROFILE_RENDERER` | Camera or movement script revision and actual renderer configuration. |
+| `BA_PROFILE_ROLE` | `nato`, `edc` or `spectator`. Use the matching observed game mode and check faction in main's evidence. |
+| `BA_PROFILE_BOTS`, `BA_PROFILE_REPEAT` | Requested bots per army (8, 16 or 32) and matched repetition (1, 2 or 3). Confirm actual deployment with main's slot counts. |
+| `BA_TARGET_OWNER` | Defaults to `builtin`. If another controller owns target choice, name it here. The validator records a declared bypass and excludes that run. |
+
+After a successful client exit, pass a fresh output path to `python3 performance/ci/check-profile.py "$BA_VARIANT" "$client_log" "$record"`. Collect those JSON records for the group. Run `python3 performance/ci/compare-profiles.py <twelve record paths>` on the hosted runner. It rejects repeated samples, missing variants, unmatched setup labels and changed observed conditions, including seed, dimension, game mode, resolution, GUI scale, heap limit, processor count, Java and mod versions. The summary gives per-run p95 values and counters, medians and signed paired differences in milliseconds. A negative difference is a shorter time for the first named variant. No summary certifies a size automatically. Labels describe the harness configuration and do not prove what happened in the world.
+
+The profiler logs `BA_PROFILE_SKIPPED` if no built-in soldier is present. A targeting jar with no admissions, no applications or a disabled pool fails the activity check. These conditions alone cannot identify which controller selected targets. Report an external bypass only when the provider configuration confirms it. Do not run two targeting controllers on one NPC.
+
+## Aligning live order counters
+
+Each observer window starts just before a server tick and ends after a complete tick. The independent observer reads [Main's snapshot](API.md#requested-m3-observer-bridge-in-main) and targeting counters on the same boundaries. [Headless checks](https://github.com/anjo7778/Broken-Accord/actions/runs/52915349498/job/163822401749) covered round identity, live counters and clean shutdown. The integrated observer still needs a client trial. A missing snapshot, changed round or invalid counter marks the window unusable for M3. Whole-round log totals remain separate. A diagnostic may still record render and tick data without these counters.
+
+The validated JSON contains a `battle` object of per-window deltas. Require `orders = fallbackScans + providerTargets`, with local acquisitions bounded by actual searches and provider orders bounded by applications. Records must show the expected active faction or spectator, no HUD-only watcher intervals and the configured bot count per side. Role counters are once-per-second observations. They do not prove uninterrupted role membership or camera following. The paired report retains the raw deltas for each of the twelve trials.
+
+## Accounting for unfinished targeting work
+
+A completed batch awaiting collection counts as pending. A single active battle may have one pending batch at either edge. In a valid M3 sample with no worker failures, require `initialPending + accepted = completed + expired + finalPending`. A cancellation or counter reset can break this equality. Investigate it before using that trial. Compare pending batches separately from the queued tasks that have yet to start.
+
+The observer records the number of server ticks ending with queued work and the longest such streak, alongside the initial and final pending counts. Peaks include the sample boundaries. A streak can span different tasks. It does not measure how long a specific task waited. Review long streaks against expired batches, rejected submissions and frame times. Any observed queue above eight tasks per worker fails validation. A full single-battle trial also fails if more than one match has pending work.
+
+HQ can exercise the record and comparison scripts with `python3 performance/ci/test-profile.py` in a GitHub-hosted job before a graphical run. The script uses disposable synthetic fixtures for rejection paths, all twelve paired records, a repeated sample and a changed seed. Keep the three Python files together. This check does not start Minecraft or produce client measurements.
+
+## Reading the evidence
+
+- `tickP95Ms` measures integrated ServerTickEvent Pre to Post. `frameIntervalP95Ms` measures elapsed time between client render starts, including pacing and stalls. This is a frame interval, not GPU execution time. Both use 0.1 ms bins capped at 10 seconds. A paused window is unusable.
+- `sampledHeapBytes` is peak sampled JVM heap use, shared with rendering. It excludes native memory. `peakSoldiers` and `emptyPolls` use one-second world samples. `peakPending` and `peakQueued` use end-of-tick observations, which can miss short bursts. Compare accepted, applied, failed, rejected, expired and invalidated counter deltas. Invalidated candidates were discarded before application.
+- Compare `submittedTasks` and `splitBatches` to `accepted`. Small matches typically use one task per update even with multiple workers. Main owns local fallback scans. Record its actual counts alongside the observer JSON. Discarded proposals and fallback searches measure different events. An absence of invalid applications needs an independent gameplay check.
+- Report each run and the median of the three p95 values per variant, independently for frames and ticks. Compare lithium against baseline, targeting against baseline and both against lithium. Check whether the direction repeats across matched runs. Do not infer smooth rendering from faster simulation alone.
+- Preserve the 50 ms p95 simulation budget, no invalid applications, no crashes and bounded backlog. A reduction in simulated tick time with poorer frame pacing requires investigation. Keep the targeting module optional when the benefit is unclear. No battle size is certified yet.

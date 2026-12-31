@@ -24,3 +24,109 @@ checks age, identity, life, level and range before each callback. Main must chec
 current hostility, orders, visibility and any game-specific rules in stillEnemies.
 Only set the target in apply. Use vanilla targeting for missing, pending or rejected results.
 Call cancel on match end/reset, before reusing a key. Level unload and server stop also clear work.
+Keep the predicate pure. If a callback throws, the batch is discarded and the exception reaches
+the caller. A callback may cancel the match to stop later applications in that batch.
+
+## Behavior and limits
+
+- Call after ServerStartedEvent. The server-side engine accepts up to eight outstanding matches
+  across all dimensions. A completed but undrained batch still occupies a slot.
+- The engine assigns up to four worker threads per server, by default one fewer than the visible
+  processor count, with a minimum of one. JVM property `-Dbrokenaccord.workers=0` disables the
+  engine. Values from 1 through 4 override its size. Mod presence alone does not imply acceptance.
+- Each job uses up to one part per worker, capped at ceil(roster size / 64). Queue capacity is
+  eight parts per configured worker. Extra submissions return false. No server-thread search
+  runs inside the provider when saturated. The owner never waits on an unfinished future.
+- Workers compare squared 3D distances and break equal-distance ties by Java UUID order.
+  This is a bounded quadratic scan. A small battle can use one background task even with a
+  multi-thread pool. No pathfinding, world lookups, visibility checks, damage or rendering run there.
+- Results expire after ten server ticks. A five-tick update cadence fits this window.
+  A changed entity runtime ID, dead or unloaded entity, spectator, different level, or
+  out-of-range pair is discarded before calling main. Main still owns team and sight checks.
+  Revalidation cannot guarantee the target remains the nearest after intervening movement.
+- `Map<String, Long> stats(ServerLevel)` returns immutable per-server counters or an empty
+  map if inactive. `workers` is the configured limit, `queued` counts waiting parts and
+  `pending` counts retained matches. `accepted`, `rejected` (capacity or duplicate),
+  `expired`, `failed` and `completed` count batches. A completed batch can yield zero
+  applicable targets. Rejected malformed input and explicit cancellations have no dedicated counter.
+  `applied` counts successful callbacks and `invalidated` counts proposed pairs discarded by
+  live checks or the caller predicate. `submittedTasks` counts tasks in fully admitted batches,
+  including tasks that may be cancelled later. `splitBatches` counts accepted batches split into
+  multiple tasks. Neither value proves simultaneous thread execution. For 2–64 actors the current
+  algorithm submits a single task per batch. At 65 actors a pool of at least two workers can split
+  it. Counters restart on integrated-server restart. Main must count fallback searches at its
+  own search loop. Subtracting applications from submissions mixes different units.
+
+The main module's `org.brokenaccord.Targeting` bridge resolves the v1 signatures above.
+Each order update in `Battle` must retain its own local search for actors without an applied decision.
+
+## Optional V1 extensions
+
+The original submit, drain and cancel signatures remain unchanged. With `brokenaccord.candidates`
+set to 2 or 3, the provider evaluates candidates in distance and UUID order and stops at the first
+live pair that passes the predicate. Multiple proposals per actor can be invalidated. At most one
+callback per actor is applied per batch. Stats now include the active `candidates` and 0/1 flags
+`grid` and `adaptive`. See [tuning](TUNING.md) for the opt-in switches.
+
+- `visibilityForPass(ServerLevel)` returns a `BiPredicate<LivingEntity, LivingEntity>`. Main may
+  resolve the method reflectively and share the result across worker revalidation and fallback
+  within **one uninterrupted order pass**. It memoizes up to 512 negative LOS checks using both
+  identities, runtime IDs, positions and eye positions. Positive checks always call live LOS.
+  Recreate the memo on any intervening terrain or visibility change. Never reuse it for firing,
+  damage, faction, membership, order or range validation. On missing API use ordinary live LOS.
+- `plan(ServerLevel, UUID, TacticalPlan.Input)` tries to admit one spare-capacity advisory task.
+  `takePlan(ServerLevel, UUID, long revision)` returns an optional one-use result. Poll without
+  blocking. Absence means keep existing navigation. Cancel, unload, pressure, expiry or changing
+  revision can make an answer unavailable. Share the returned immutable route within the squad
+  only while its inputs remain current. This extension needs an optional adapter in Main.
+- Main supplies at most 256 indexed nodes with up to eight validated outgoing edges each, a
+  start and objective node, 0–100 cover/exposure scores, and up to 16 distinct member UUIDs.
+  The revision must change for roster, terrain, objective and control changes. Use one squad
+  revision namespace per match. An empty path means unreachable. Main must independently
+  verify every next step, cover position and assignment against the current world and orders.
+  Never send an NPC controller the same order from two planners.
+
+## Infantry and battlefield boundary
+
+Main is the only gameplay adapter. Its current target selection, visibility, navigation,
+damage, ownership and fallback remain authoritative. Infantry may consume one verified
+position after target selection. The planner returns **node IDs**, never world positions.
+Main must retain the exact graph and its node-to-foot-position mapping for the supplied
+revision. Resolve only the entry for the live member's UUID. Check membership, active
+sector, dimension, current bounds, loaded terrain, traversability and orders again.
+A sector, roster, terrain or plan edit invalidates outstanding advice. Polling the current
+revision discards mismatched completed advice. Cancel the match on reset or unload.
+
+Use the full approved battlefield plan for future edited layouts. Menu preview centers
+alone do not describe bounds or deployment grids. Never generate advisory nodes from
+unloaded areas. Use the existing slot destination when advice or validation is absent.
+No dependency on a specialist package or new controller is required for V0.1.
+
+## Requested M3 observer bridge in Main
+
+Main supplies this read-only method on `org.brokenaccord.BrokenAccord`. The
+[hosted battle checks](https://github.com/anjo7778/Broken-Accord/actions/runs/52915349498/job/163822401749)
+exercised its round lifecycle. The release targeting jar has no dependency on it.
+
+```java
+public static Map<String, Long> profileCounters(ServerLevel level)
+```
+
+Return an immutable snapshot on the integrated server thread. Return an empty map when
+there is no active battle in this level. Include the following keys as longs.
+
+- `matchId` is a unique sequence number for this round within the server session.
+  Keep it stable through sector changes and respawns. Never reuse it for a replay.
+- `botsPerSide` is the configured per-army slot count.
+- `orders`, `fallbackScans`, `providerTargets`, `localTargets`, `natoPlayerSeconds`,
+  `edcPlayerSeconds`, `spectatorSeconds` and `watcherSeconds` are cumulative round counters.
+
+The development observer looks up this method by reflection for all four variants. It reads
+both Main and provider counters immediately before the first measured tick and after the last.
+A missing bridge is reported as unavailable. Short diagnostics still run. Five-minute M3
+records require matching battle IDs, role evidence and consistent deltas. Main does not
+need to run the profiler, import the performance mod or change its targeting signatures.
+
+The planning and visibility hooks have no consumer in Main yet. Both stay optional. The
+regional prototype and cosmetic budget have no automatic world, save, renderer or third-party
+side effects.

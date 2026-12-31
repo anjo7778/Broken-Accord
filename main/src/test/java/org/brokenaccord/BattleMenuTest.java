@@ -24,6 +24,19 @@ final class BattleMenuTest {
         for (var action : Action.values()) assertFalse(reply.view().allows(action));
     }
 
+    @Test void changingCameraOrKitAvailabilityRequiresFreshConfirmation() {
+        UUID session = UUID.randomUUID();
+        View preview = setup(session, true, 2);
+        assertFalse(setup(session, false, 2).matches(preview));
+        assertFalse(setup(session, true, 1).matches(preview));
+        assertTrue(setup(session, true, 3).matches(preview));
+    }
+
+    private static View setup(UUID session, boolean camera, int free) {
+        return new View(session, "minecraft:overworld", Stage.SETUP, Settings.DEFAULT, List.of(), Role.NONE,
+                "Bow", "Bow", false, camera, free, null, null, Map.of(), "");
+    }
+
     @Test void previewIsImmutableAndCannotAuthorizeAnotherSession() {
         var points = new ArrayList<>(List.of(new Point(10, 65, -10, "north", 6)));
         var reasons = new EnumMap<Action,String>(Action.class);

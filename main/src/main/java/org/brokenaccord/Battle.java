@@ -155,15 +155,6 @@ final class Battle {
         return weapon + " in " + location + " with " + kit.supply().getCount() + (kit.rifle() ? " spare rounds." : " arrows.");
     }
 
-    private String objective(ServerPlayer player) {
-        Side side = team(player);
-        if (side == null || player.isSpectator() || player.isCreative()) return round.status() + " | " + front().center().toShortString();
-        Vec3 delta = Vec3.atBottomCenterOf(front().center()).subtract(player.position());
-        String location = front().contains(player) ? "On point"
-                : Rifleman.bearing(delta.x, delta.z) + " " + (int)Math.ceil(delta.length()) + "m";
-        return (side == Side.NATO ? "NATO attack" : "EDC defend") + " | " + location + " | " + round.status();
-    }
-
     private void spawn(Slot slot) {
         Vec3 point = front().spawn(level, slot.side, slot.number);
         slot.due = ticks + 40;
@@ -279,7 +270,6 @@ final class Battle {
                         else edcPlayerSeconds++;
                     }
                 }
-                player.displayClientMessage(Component.literal(objective(player)), true);
             }
         }
         if (round.winner() != null) close(round.status());

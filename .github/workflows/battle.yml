@@ -33,6 +33,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Check evidence parser fixtures
         run: python3 -B integration/test_verify.py
+      - name: Check profile staging syntax and sample validation
+        if: matrix.suite == 'downloads'
+        run: |
+          bash -n performance/ci/stage-profile.sh
+          python3 -B performance/ci/test-profile.py
       - name: Run suite and check fresh evidence
         run: python3 -B integration/verify.py ${{ matrix.suite }}
         env:

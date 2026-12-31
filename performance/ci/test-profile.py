@@ -1,0 +1,97 @@
+"""Hosted-only fixtures for the observer evidence tools. Generates no client evidence."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+    sys.exit("Hosted Actions only")
+
+HERE = Path(__file__).resolve().parent
+VARIANTS = ("baseline", "lithium", "targeting", "both")
+
+
+def example(variant, repeat):
+    active = variant in ("targeting", "both")
+    n = int(active)
+    return dict(
+        sampleId=f"fixture-{variant}-{repeat}", variant=variant, gameMode="spectator",
+        seed="99", dimension="overworld", width=1920, height=1080, guiScale=2, displayChanged=False,
+        processors=4, heapLimit=1000000, java="21", requestedSeconds=300, seconds=300.02,
+        end="elapsed", paused=False, ticks=6000, frames=12000, sampledHeapBytes=400000,
+        tickP50Ms=8, tickP95Ms=12, tickP99Ms=22, frameIntervalP50Ms=25, frameIntervalP95Ms=30,
+        frameIntervalP99Ms=36, onePercentLowFps=26, peakSoldiers=16, emptyPolls=0,
+        neoforge="fixture", brokenaccord="fixture", tacz="fixture", activeragdoll="fixture",
+        lithium="fixture" if variant in ("lithium", "both") else "absent",
+        brokenaccord_performance="fixture" if active else "absent",
+        sodium="absent", immediatelyfast="absent", entityculling="absent", ferritecore="absent",
+        workers=2*n, grid=0, candidates=n, adaptive=0, initialPending=n, finalPending=0,
+        peakPending=n, peakQueued=n, queuedTicks=3*n, longestQueuedTicks=2*n,
+        accepted=99*n, completed=99*n, expired=n, failed=0, applied=1000*n, rejected=0,
+        submittedTasks=99*n, splitBatches=0, invalidated=3*n,
+        targetingActivity="active" if active else "absent", battleWindow="aligned", botsPerSide=8,
+        battle=dict(orders=1500, fallbackScans=1500-900*n, providerTargets=900*n,
+                    localTargets=500, natoPlayerSeconds=0, edcPlayerSeconds=0,
+                    spectatorSeconds=300, watcherSeconds=0))
+
+
+class ProfileEvidence(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def invoke(self, script, *args, repeat=1, failure=None):
+        env = dict(os.environ, BA_PROFILE_MODE="spectator", BA_PROFILE_FIXTURE="fixture",
+                   BA_PROFILE_CAMERA="fixed", BA_PROFILE_RENDERER="fixture", BA_PROFILE_ROLE="spectator",
+                   BA_PROFILE_BOTS="8", BA_PROFILE_REPEAT=str(repeat), BA_PROFILE_SECONDS="300",
+                   BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER="none")
+        run = subprocess.run([sys.executable, HERE / script, *args], cwd=self.root, env=env,
+                             capture_output=True, text=True, timeout=20)
+        if failure:
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(failure, run.stderr)
+        else:
+            self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout
+
+    def record(self, row, repeat=1, failure=None):
+        log = self.root / "fixture.log"
+        log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
+        dest = self.root / (row["sampleId"] + ".json")
+        self.invoke("check-profile.py", row["variant"], log, dest, repeat=repeat, failure=failure)
+        self.assertEqual(dest.exists(), failure is None)
+        return dest
+
+    def test_rejections(self):
+        for changes, reason in [
+                (dict(peakQueued=17), "queue samples"),
+                (dict(longestQueuedTicks=4), "queue samples"),
+                (dict(peakPending=2), "Unaccounted targeting batches"),
+                (dict(finalPending=1), "Unaccounted targeting batches"),
+                (dict(expired=-1), "monotonic counters"),
+                (dict(battleWindow="round_changed"), "matching round counters"),
+                (dict(botsPerSide=16), "differs from the fixture"),
+                (dict(applied=899), "Inconsistent or absent targeting use")]:
+            with self.subTest(changes=changes):
+                self.record(example("targeting", 1) | changes, failure=reason)
+        row = example("baseline", 1)
+        row["battle"]["watcherSeconds"] = 1
+        self.record(row, failure="Observed role")
+
+    def test_paired_evidence(self):
+        files = [self.record(example(v, r), r) for v in VARIANTS for r in range(1, 4)]
+        report = json.loads(self.invoke("compare-profiles.py", *files))
+        self.assertEqual(report["variants"]["both"]["runs"][0]["longestQueuedTicks"], 2)
+        self.invoke("compare-profiles.py", *files[:-1], files[0], failure="sample was reused")
+        changed = json.loads(files[-1].read_text(encoding="utf-8"))
+        changed["seed"] = "100"
+        files[-1].write_text(json.dumps(changed), encoding="utf-8")
+        self.invoke("compare-profiles.py", *files, failure="different seed")
+
+
+if __name__ == "__main__":
+    unittest.main()

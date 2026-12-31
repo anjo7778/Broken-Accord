@@ -38,7 +38,9 @@ public final class BattleMenu {
         }
         boolean matches(View previous) {
             return ready() && previous != null && revision.equals(previous.revision())
-                    && dimension.equals(previous.dimension()) && stage == previous.stage() && role == previous.role() && route.equals(previous.route());
+                    && dimension.equals(previous.dimension()) && stage == previous.stage() && role == previous.role()
+                    && route.equals(previous.route()) && spectatorCamera == previous.spectatorCamera()
+                    && (freeSlots >= 2) == (previous.freeSlots() >= 2);
         }
         public boolean ready() { return stage != Stage.UNAVAILABLE; }
         public String reason(Action action) { return ready() ? reasons.getOrDefault(action, "") : message; }

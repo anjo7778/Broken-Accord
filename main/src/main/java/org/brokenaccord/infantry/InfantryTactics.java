@@ -1,5 +1,8 @@
 package org.brokenaccord.infantry;
 
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -120,6 +123,70 @@ public final class InfantryTactics {
     /** Watch is a look direction hint only. It never authorizes a target, shot or pursuit. */
     public record Decision(Intent intent, Point destination, Optional<Point> watch,
                            boolean requestRepath, Memory memory) {}
+
+    /** One living built-in squad member. The snapshot and previous memory remain private to this actor. */
+    public record Member(Snapshot snapshot, Optional<Memory> previous) {
+        public Member {
+            Objects.requireNonNull(snapshot);
+            Objects.requireNonNull(previous);
+        }
+    }
+
+    /**
+     * Use instead of individual calls for a complete squad in the same order pass.
+     * Preserve one mobile attacker when everyone would rally and send at most one mobile
+     * defender to the center. UUID order breaks ties independently of roster iteration.
+     * No contact or position is copied between members.
+     */
+    public static Map<UUID, Decision> decideSquad(List<Member> members) {
+        List<Member> squad = List.copyOf(members);
+        if (squad.isEmpty() || squad.size() > 16) throw new IllegalArgumentException("Expected 1-16 members");
+        Snapshot first = squad.getFirst().snapshot;
+        Map<UUID, Decision> orders = new HashMap<>();
+        Snapshot lead = null;
+        boolean pushing = false;
+        for (Member member : squad) {
+            Snapshot now = member.snapshot;
+            UUID id = now.scope.soldier;
+            if (!samePass(first, now) || now.squad.otherMembers != squad.size() - 1 || orders.containsKey(id))
+                throw new IllegalArgumentException("Incomplete, duplicate or mixed squad");
+            Decision order = decide(now, member.previous);
+            orders.put(id, order);
+            if (order.intent == Intent.SECURE || order.intent == Intent.ADVANCE && !now.blocked)
+                pushing = true;
+            if (!now.blocked && (order.intent == Intent.REGROUP || order.intent == Intent.COUNTERATTACK)
+                    && (lead == null || id.compareTo(lead.scope.soldier) < 0))
+                lead = now;
+        }
+
+        if (lead != null && !pushing) {
+            if (lead.scope.role == Role.ATTACKER) {
+                redirect(orders, lead, Intent.ADVANCE);
+            } else {
+                for (Member member : squad) {
+                    Snapshot now = member.snapshot;
+                    if (!now.scope.soldier.equals(lead.scope.soldier)
+                            && orders.get(now.scope.soldier).intent == Intent.COUNTERATTACK)
+                        redirect(orders, now, Intent.RETURN);
+                }
+            }
+        }
+        return Map.copyOf(orders);
+    }
+
+    private static boolean samePass(Snapshot a, Snapshot b) {
+        return a.tick == b.tick && a.scope.match.equals(b.scope.match) && a.scope.sector == b.scope.sector
+                && a.scope.role == b.scope.role && a.objective.center.equals(b.objective.center)
+                && a.objective.pressure == b.objective.pressure && a.objective.secondsLeft == b.objective.secondsLeft
+                && a.objective.attackerTickets == b.objective.attackerTickets;
+    }
+
+    private static void redirect(Map<UUID, Decision> orders, Snapshot now, Intent intent) {
+        UUID id = now.scope.soldier;
+        Decision own = orders.get(id);
+        // Keep the original rally deadline even when squad priority overrides movement.
+        orders.put(id, new Decision(intent, destination(now, intent), own.watch, own.requestRepath, own.memory));
+    }
 
     /** Pass Optional.empty() on deployment. Ticks increase strictly within a scope. */
     public static Decision decide(Snapshot now, Optional<Memory> previous) {

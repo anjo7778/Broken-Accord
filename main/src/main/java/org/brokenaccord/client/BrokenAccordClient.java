@@ -1,0 +1,14 @@
+package org.brokenaccord.client;
+
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
+import org.brokenaccord.client.ui.BattleUi;
+
+/** Physical client only. The common entry point also runs in the headless GameTest harness. */
+@Mod(value = "brokenaccord", dist = Dist.CLIENT)
+public final class BrokenAccordClient {
+    public BrokenAccordClient(IEventBus modBus) {
+        BattleUi.install(modBus);
+    }
+}

@@ -1,0 +1,73 @@
+# Broken Accord • Breakthrough
+
+**Single-player only.** Minecraft Java 1.21.1, NeoForge 21.1.262 and Java 21. The main project has no required gameplay dependencies. Use a private single-player world. The rifleman start works without cheats. Custom sector setup, the `/ba demo` command and repeatable kit commands require cheats. Commands are limited to the world owner in a private world. Opening to LAN stops the battle. See [the handoff](HANDOFF.md) for exact optional files and the CI matrix.
+
+## Start from the menu
+
+The [client interface](MENU.md) is wired in source and awaits hosted compilation and graphical playtesting. Commands remain available.
+
+1. Select **Play Broken Accord** and choose **Quick demo world** for a new flat Survival save with commands enabled. You can also select or create a Minecraft world. Back up existing saves before playing. Deployment moves your character and combat can change your inventory and world.
+2. Confirm the battle settings with **Choose side**. Keep **NATO rifleman** for the first match and press **Deploy**. Before deployment you can back out, move to clearer terrain and reopen setup with **B**.
+3. Follow the objective in the upper left. Use **B** or **Broken Accord** in Minecraft’s pause menu for battle controls. You can remap B in Minecraft’s controls. End the battle through the confirmation screen or let it finish to see the result and replay.
+
+For AI vs AI, choose **Watch with HUD** in Survival. You remain vulnerable. For free flight, enter Spectator mode near ground level before opening setup, then choose **Spectate**. Broken Accord leaves your game mode unchanged.
+
+## Play as a NATO rifleman
+
+Use a disposable single-player world on Easy, Normal or Hard. Start on flat, clear ground in an area with at least 25 blocks of clear space behind you and 55 ahead. Stand at the first objective and face the direction of attack. Leave two inventory slots empty and select an empty hotbar slot if convenient.
+
+1. Run `/ba play` in Survival. With no existing battle or plan, this creates two sectors 32 blocks apart with 8 bots on each side, 30 NATO tickets and 120 seconds per sector. It deploys you beside your NATO squad facing the first objective. The squad advances on its own.
+2. With TaCZ and its default pack, take the M4A1 and 30 spare rounds. Without them, use the bow and 32 arrows. Your items stay in their slots. If your inventory was full, free two slots and use `/ba supply`.
+3. Follow the HUD bearing and distance to the white ring. Hold it with your allies until NATO takes the sector. Move on foot to the next point or choose `/ba deploy` to teleport to your new spawn. EDC fights on its own.
+4. After death, respawn normally. The mod remembers your side for this battle and redeploys you in the same dimension if space is clear. Riflemen receive a fresh kit when vanilla death drops are enabled. With `keepInventory` enabled you keep the original kit. Existing drops remain subject to world rules.
+
+Use `/ba play edc` to defend with the fictional EDC and its AK-47 or bow. Either play command can join a round already in progress. When a plan exists without a running battle, play reuses its positions and starts with the default 8 bots per side, 30 tickets and 120-second timer. Use `/ba reset` to start somewhere else.
+
+**Inventory effects.** One standard issue per life in a battle. Leaving and rejoining does not refresh it. Starting a new battle can grant another kit. Issued weapons and supplies remain ordinary items when the round ends, so this changes survival progression. No additional armor or equipment mod is required.
+
+### Other ways to play
+
+**Watch AI vs AI.** With cheats enabled and an empty plan, enter `/gamemode spectator` before `/ba demo` for an overhead view. The camera moves to the next active sector when NATO advances. Fly freely, use `/ba spectate` to recenter, or use `/ba leave` to end tracking. After the round you remain in spectator mode at your current location. Move to a safe spot before switching back. You can also start from another game mode to see only the HUD.
+
+**Bring your own gear.** Use `/ba join nato` or `/ba join edc` in an active round in Survival or Adventure to enlist without automatic kits. The mod never changes game mode, clears inventories or restores lost items. Ordinary damage, hunger, equipment loss and world rules still apply. Soldiers use pillager models, with silver helmets and aqua names for NATO and gold helmets and red names for the fictional EDC. The active capture circle is marked with white particles.
+
+### A custom checkpoint and village
+
+1. Run `/ba reset`. Stand at the road checkpoint, face toward the village, and use `/ba sector 6`.
+2. Stand in the village square, face the same direction, and use `/ba sector 8`. Place both centers at foot height. Keep lines of approach navigable and avoid water, cliffs and obstructions.
+3. Run `/ba start 8 30 120`. Only the checkpoint scores. When it falls, the bots redeploy at the square and you can advance on foot. You can join after the start.
+4. Use `/ba status` to see the current objective, tickets, progress, clock, deployment and combat counters, and optional targeting activity. After the round, use the same start command to replay the plan.
+
+| Command | Effect |
+| --- | --- |
+| `/ba play`, `/ba play nato`, `/ba play edc` | Start or join as a rifleman. NATO is the default. |
+| `/ba supply` | Collect an outstanding rifleman kit after freeing two slots. |
+| `/ba demo` | Start a two-sector AI-only demonstration. Requires cheats and an empty plan. |
+| `/ba watch` | Follow the HUD only, without camera movement. |
+| `/ba spectate` | While in Spectator mode, leave your faction and follow the active sector from above. |
+| `/ba join nato`, `/ba join edc` | Enlist and deploy. Joined players in Survival or Adventure count for captures. |
+| `/ba deploy` | Teleport to the current faction spawn. Respawning there is automatic in the battle dimension when space is clear. |
+| `/ba leave` | Remove membership or observer HUD. Logout also removes membership. |
+| `/ba sector <radius>` | Append a sector of radius 3–10 at your position and facing. Up to 12 in one dimension. |
+| `/ba start <bots> <tickets> <seconds>` | 0–32 bots per side, 1–1000 tickets and 10–3600 seconds per sector. These input limits do not imply tested capacity. |
+| `/ba kit` | Issue an extra kit to two free slots. Requires cheats. Repeatable, with no inventory rollback. |
+| `/ba stop` | End the battle, remove live soldiers and tracked arrows, release the active chunk ticket and retain the plan. |
+| `/ba reset` | Stop and forget all sectors. |
+
+### Scoring
+
+NATO must capture every sector in order. Each second, up to three uncontested NATO occupants add one point each toward 12. Opposing occupants freeze progress. Without NATO, one point decays per second. Occupants must be within four vertical blocks of the center. Each nonfinal capture restores five tickets and resets the sector timer. A capture on the last second counts. Each NATO soldier or enlisted NATO player death costs one ticket. EDC wins at zero tickets or when time expires. Bot replacements are due after four seconds for NATO and seven for EDC, subject to free space.
+
+### Optional mods
+
+[Dochi’s Warfare evaluation](DOCHI.md) covers a potential NPC provider. The current build uses its own soldiers. No Dochi mod is required or wired into the round.
+
+* With the official TaCZ default pack, the adapter requests an M4A1 and 5.56×45 ammunition for NATO, an AK-47 and 7.62×39 for EDC. Soldiers use the TaCZ operator API. An empty bot weapon is replaced after depletion with a firing delay. Native reload animation and ammo consumption still need verification. Drawing, cooldown and reload states wait for the operator. A soldier with repeated unrecognized firing failures switches to a bow. Missing or incompatible API methods trigger a logged battle-wide bow fallback. A third-party mod failing during loader startup can still prevent a launch.
+* Gore Ragdoll handles ordinary pillager deaths itself. The battle does not create replacement corpses or suppress death events. The server test checks casualties with the mod loaded. Client physics and visuals need separate evidence.
+* The optional performance mod uses [API v1](../performance/API.md). Each battle has its own UUID. Every five ticks, main drains and validates current actors, teams, range and sight on the server thread, then submits the next roster. Missing decisions use a nearest visible enemy scan. Shutdown cancels the job. No performance benefit is assumed.
+
+### Scope
+
+One in-memory battle and sector plan in the current single-player world. No terrain building, saved matches, loadout rollback or automatic return to the original location. Removal at a sector change is a redeployment, not a casualty. Friendly damage is canceled for attacks attributed to participants. Environmental damage, unrelated mobs, delayed projectiles, loot and other mods may still affect the world. Use an isolated arena. Opening to LAN and dedicated-server play are outside this release.
+
+All verification belongs on GitHub Actions. See [HANDOFF.md](HANDOFF.md) for evidence requirements.

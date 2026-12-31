@@ -43,13 +43,33 @@ public record BattlefieldPlan(String name, String dimension, Bounds bounds, List
 
     public record Point(int x, int y, int z) {}
 
-    /** Both corners are inclusive. Supply world limits using maxBuildHeight - 1. */
+    /** Both corners are inclusive. Use fromWorld for continuous border coordinates. */
     public record Bounds(Point min, Point max) {
         public Bounds {
             Objects.requireNonNull(min);
             Objects.requireNonNull(max);
             if (min.x > max.x || min.y > max.y || min.z > max.z)
                 throw new IllegalArgumentException("Minimum bounds must not exceed maximum bounds.");
+        }
+
+        /**
+         * Retain complete block cells only. Border edges are continuous and the
+         * height ceiling is exclusive. A partial edge block cannot host a spawn.
+         */
+        public static Bounds fromWorld(double minX, double minZ, double maxX, double maxZ,
+                                       int minBuildHeight, int maxBuildHeightExclusive) {
+            if (maxBuildHeightExclusive <= minBuildHeight)
+                throw new IllegalArgumentException("Empty build height range.");
+            Point low = new Point(block(Math.ceil(minX)), minBuildHeight, block(Math.ceil(minZ)));
+            Point high = new Point(block(Math.floor(maxX) - 1), maxBuildHeightExclusive - 1,
+                    block(Math.floor(maxZ) - 1));
+            return new Bounds(low, high);
+        }
+
+        private static int block(double coordinate) {
+            if (!Double.isFinite(coordinate) || coordinate < Integer.MIN_VALUE || coordinate > Integer.MAX_VALUE)
+                throw new IllegalArgumentException("Invalid world border coordinate.");
+            return (int) coordinate;
         }
 
         public boolean contains(Point p) {

@@ -62,6 +62,25 @@ class BattlefieldPlanTest {
                 () -> new BattlefieldPlan("Wide", DIMENSION, huge, demo.sectors()).requireValid());
     }
 
+    @Test void worldEdgesExcludePartialBlocksAndTheBuildCeiling() {
+        var world = Bounds.fromWorld(-32.75, -32, 65, 33.25, -64, 320);
+        assertEquals(new Point(-32, -64, -32), world.min());
+        assertEquals(new Point(64, 319, 32), world.max());
+        demo.requireFits(DIMENSION, world);
+        assertFalse(world.containsStandingColumn(new Point(0, 319, 0)));
+        assertTrue(world.containsStandingColumn(new Point(0, 318, 0)));
+        var narrowed = Bounds.fromWorld(-32, -32, 64.99, 33, -64, 320);
+        assertThrows(IllegalArgumentException.class, () -> demo.requireFits(DIMENSION, narrowed));
+        assertEquals(-3, Bounds.fromWorld(-8, -8, -1.5, -1, 0, 10).max().x());
+    }
+
+    @Test void rejectsUnusableWorldLimitsBeforePositionSampling() {
+        for (double edge : List.of(Double.NaN, Double.POSITIVE_INFINITY, Double.MAX_VALUE))
+            assertThrows(IllegalArgumentException.class, () -> Bounds.fromWorld(0, 0, edge, 8, 0, 10));
+        assertThrows(IllegalArgumentException.class, () -> Bounds.fromWorld(0.1, 0, 1.9, 8, 0, 10));
+        assertThrows(IllegalArgumentException.class, () -> Bounds.fromWorld(0, 0, 8, 8, 0, Integer.MIN_VALUE));
+    }
+
     @Test void worldChecksIncludeBothCornersAndDimension() {
         var bounds = demo.bounds();
         demo.requireFits(DIMENSION, bounds);

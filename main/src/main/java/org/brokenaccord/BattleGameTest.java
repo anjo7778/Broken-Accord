@@ -80,11 +80,28 @@ public final class BattleGameTest {
             }
             helper.assertTrue(helper.getLevel().getEntitiesOfClass(Soldier.class, new AABB(mid).inflate(40),
                     bot -> bot.battle == battle && bot.isAlive()).isEmpty(), "Surviving soldier leaked");
+            int actualWorkers = parallel ? providerWorkers(helper) : 0;
+            int expectedWorkers = Integer.getInteger("brokenaccord.workers", -1);
+            helper.assertTrue(!parallel || (actualWorkers > 0 && actualWorkers == expectedWorkers),
+                    "Expected " + expectedWorkers + " targeting workers, observed " + actualWorkers);
             String report = "BA_GAME_TEST PASS botsPerSide=" + bots + " compat=" + compat + " parallel=" + parallel
+                    + " providerWorkers=" + actualWorkers
                     + " " + battle.status() + " " + battle.evidence();
             writeEvidence("brokenaccord.evidence", report);
             helper.succeed();
         });
+    }
+
+    // Only the combined fixture loads the optional provider. This is a pool limit, not a usage count.
+    private static int providerWorkers(GameTestHelper helper) {
+        try {
+            var api = Class.forName("dev.brokenaccord.performance.TargetingApi");
+            var method = api.getMethod("stats", net.minecraft.server.level.ServerLevel.class);
+            var stats = (java.util.Map<?, ?>) method.invoke(null, helper.getLevel());
+            return stats.get("workers") instanceof Number n ? n.intValue() : -1;
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot read targeting pool size", error);
+        }
     }
 
     // Separate batch because both fixtures exercise the same singleton round lifecycle.

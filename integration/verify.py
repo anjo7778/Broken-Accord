@@ -18,6 +18,15 @@ PINS = {
     "gore.jar": "ff2a28746a1a7b3cf465671832a931de8d69ab775cafe37450107d10b4fad05f",
 }
 PROVIDER = "brokenaccord-performance-1.0.0.jar"
+BLOCKOUT = "assets/brokenaccord/equipment/blockout.properties"
+# Minimum distinct methods from the full candidate, independent of Gradle discovery.
+JUNIT_MINIMUMS = {
+    "ShotPolicyTest": 3, "BattleMenuTest": 4, "RiflemanTest": 3,
+    "battlefield.BattlefieldPlanTest": 7, "battlefield.PresetTest": 4,
+    "battlefield.SpawnPreviewTest": 4, "infantry.InfantryTacticsTest": 14,
+    "infantry.SquadOrdersTest": 6,
+    "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
+}
 
 
 def require(ok, message):
@@ -50,18 +59,30 @@ def check_compat(suite, directory):
     return hashes
 
 
+def check_blockout(jar, source):
+    require(jar.namelist().count(BLOCKOUT) == 1, "Missing or duplicate equipment blockout")
+    require(jar.read(BLOCKOUT) == source.read_bytes(), "Packaged blockout differs from source")
+
+
 def inspect_jar(project):
     main = project == "main"
     filename = "brokenaccord-0.1.0.jar" if main else PROVIDER
     path = Path(project, "build/libs", filename)
     prefix = "org/brokenaccord/" if main else "dev/brokenaccord/performance/"
     classes = (("BrokenAccord", "Soldier", "Battle", "Weapons", "ShotPolicy", "Rifleman",
-                "BattleMenu", "MenuController", "client/BattleClient") if main else
+                "BattleMenu", "MenuController", "client/BattleClient", "client/ui/BattleUi",
+                "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
                ("TargetingApi", "TargetingEngine", "PerformancePolicy", "TargetSearch",
                 "TacticalPlan", "VisibilityMemo"))
     with ZipFile(path) as jar:
         require(jar.testzip() is None, f"Corrupt {filename}")
         entries = jar.namelist()
+        if main:
+            check_blockout(jar, Path("main/src/main/resources") / BLOCKOUT)
+            language = "assets/brokenaccord/lang/en_us.json"
+            require(entries.count(language) == 1 and
+                    json.loads(jar.read(language)).get("key.brokenaccord.battle_menu", "").strip(),
+                    "Missing packaged battle menu translation")
         for cls in classes:
             require(entries.count(prefix + cls + ".class") == 1, f"Missing or duplicate {cls}")
         for name in entries:
@@ -92,8 +113,9 @@ def junit(directory):
                     f"Unsuccessful test in {path.name}")
             name = case.attrib["classname"]
             counts.setdefault(name, set()).add(case.attrib["name"])
-    for cls in ("ShotPolicyTest", "BattleMenuTest", "RiflemanTest"):
-        require(len(counts.get("org.brokenaccord." + cls, ())) >= 3, f"Expected three cases in {cls}")
+    for cls, minimum in JUNIT_MINIMUMS.items():
+        found = len(counts.get("org.brokenaccord." + cls, ()))
+        require(found >= minimum, f"Expected at least {minimum} cases in {cls}, found {found}")
     return {name: len(cases) for name, cases in counts.items()}
 
 
@@ -133,6 +155,7 @@ def battle(suite, marker):
     v = fields(marker)
     v.update(winner=winner, lastSector=int(sector), autonomousSweep=winner == "NATO")
     flag = str(compat).lower()
+    expect(v, providerWorkers=2 if parallel else 0)
     expect(v, botsPerSide=8, slots="8/8", compat=flag, parallel=str(parallel).lower(),
            TaCZ=flag, activeragdoll=flag, soldierFallbacks=0,
            natoPlayerSeconds=0, edcPlayerSeconds=0, spectatorSeconds=0, watcherSeconds=0)

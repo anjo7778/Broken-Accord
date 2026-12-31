@@ -2,6 +2,7 @@
 import tempfile
 from pathlib import Path
 import unittest
+from zipfile import ZipFile
 
 import verify
 
@@ -10,7 +11,7 @@ verify.hosted()
 COMBINED = (
     "BA_GAME_TEST PASS botsPerSide=8 compat=true parallel=true NATO wins | All sectors taken | "
     "Sector 2/2 | hits=119 deaths=14 TaCZ=true rifleShots=37 arrows=0 soldierFallbacks=0 "
-    "activeragdoll=true API submits=128 applied=666 NATO/EDC slots=8/8 orders=700 "
+    "activeragdoll=true providerWorkers=2 API submits=128 applied=666 NATO/EDC slots=8/8 orders=700 "
     "fallbackScans=40 localTargets=32 providerTargets=660 natoPlayerSeconds=0 "
     "edcPlayerSeconds=0 spectatorSeconds=0 watcherSeconds=0"
 )
@@ -36,6 +37,9 @@ class EvidenceTests(unittest.TestCase):
 
     def test_combined(self):
         self.assertTrue(verify.battle("combined", COMBINED)["autonomousSweep"])
+        for replacement in ("providerWorkers=1", ""):
+            with self.assertRaisesRegex(ValueError, "providerWorkers"):
+                verify.battle("combined", COMBINED.replace("providerWorkers=2", replacement))
         defense = COMBINED.replace("NATO wins | All sectors taken", "EDC wins | Time expired")
         self.assertFalse(verify.battle("combined", defense.replace("2/2", "1/2"))["autonomousSweep"])
         for old, new in (("arrows=0", "arrows=94"), ("TaCZ=true", "TaCZ=false"),
@@ -47,9 +51,12 @@ class EvidenceTests(unittest.TestCase):
 
     def test_sync_modes(self):
         sync = (COMBINED.replace("parallel=true", "parallel=false")
+                .replace("providerWorkers=2", "providerWorkers=0")
                 .replace("API submits=128 applied=666", "local targeting")
                 .replace("providerTargets=660", "providerTargets=0").replace("orders=700", "orders=40"))
         verify.battle("mods", sync)
+        with self.assertRaisesRegex(ValueError, "providerWorkers"):
+            verify.battle("mods", sync.replace("providerWorkers=0", "providerWorkers=2"))
         with self.assertRaises(ValueError):
             verify.battle("main", sync)
         solo = sync.replace("=true", "=false").replace("rifleShots=37 arrows=0", "rifleShots=0 arrows=5")
@@ -68,15 +75,39 @@ class EvidenceTests(unittest.TestCase):
     def test_junit_classes(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            for cls in ("BattleMenuTest", "RiflemanTest", "ShotPolicyTest"):
+            for cls, count in verify.JUNIT_MINIMUMS.items():
                 path = directory / f"TEST-{cls}.xml"
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
-                                for i in range(3))
-                path.write_text(f'<testsuite tests="3" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertEqual(sum(verify.junit(directory).values()), 9)
-            path.write_text(path.read_text().replace('skipped="0"', 'skipped="1"'))
+                                for i in range(count))
+                path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 60)
+            path = directory / "TEST-equipment.KitCatalogTest.xml"
+            baseline = path.read_text()
+            path.write_text(baseline.replace('skipped="0"', 'skipped="1"'))
             with self.assertRaises(ValueError):
                 verify.junit(directory)
+            path.write_text(baseline.replace('name="10"', 'name="9"'))
+            with self.assertRaisesRegex(ValueError, "KitCatalogTest"):
+                verify.junit(directory)
+            path.rename(directory / "unreported.xml")
+            with self.assertRaisesRegex(ValueError, "KitCatalogTest"):
+                verify.junit(directory)
+
+    def test_packaged_blockout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "source.properties"
+            source.write_bytes(b"geometry=fixture\n")
+            archive = Path(temp) / "fixture.jar"
+            for data in (None, b"stale", source.read_bytes()):
+                with ZipFile(archive, "w") as jar:
+                    if data is not None:
+                        jar.writestr(verify.BLOCKOUT, data)
+                with ZipFile(archive) as jar:
+                    if data == source.read_bytes():
+                        verify.check_blockout(jar, source)
+                    else:
+                        with self.assertRaises(ValueError):
+                            verify.check_blockout(jar, source)
 
     def test_benchmark_matrix(self):
         rows = []

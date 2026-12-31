@@ -94,7 +94,7 @@ final class MenuController {
         View live = snapshot(p);
         if (action == Action.READ) return new Reply(true, live, live.message());
         if (action == null || !live.matches(previous))
-            return new Reply(false, live, "Battle or location changed. Review the updated preview.");
+            return new Reply(false, live, "Battle, location or deployment conditions changed. Review the updated preview.");
         if (!live.allows(action)) return new Reply(false, live, live.reason(action));
 
         var source = p.createCommandSourceStack();
@@ -126,8 +126,10 @@ final class MenuController {
                 } else if (match.rifleman.pending(p.getUUID())) notice = "Deployed. Free two slots to collect your kit.";
             }
             case SPECTATE -> {
-                if (p.isSpectator()) match.spectate(p);
-                else {
+                if (p.isSpectator()) {
+                    // start() already centered the spectator on a newly created front.
+                    if (!start) match.spectate(p);
+                } else {
                     match.watchers.add(p.getUUID());
                     notice = "Watching with the HUD. Your current game mode is unchanged.";
                 }
