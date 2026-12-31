@@ -385,7 +385,8 @@ jobs:
   cityworld:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
-      contains(github.event.head_commit.message, '[cityworld]') &&
+      (contains(github.event.head_commit.message, '[cityworld]') ||
+       contains(github.event.head_commit.message, '[cityworld-replica]')) &&
       !contains(github.event.head_commit.message, '[capacity]') &&
       !contains(github.event.head_commit.message, '[capacity-search]') &&
       !contains(github.event.head_commit.message, '[packaged-soak]')
@@ -402,6 +403,9 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Enable backup verification only for the disposable reopening comparison
+        if: contains(github.event.head_commit.message, '[cityworld-replica]')
+        run: echo 'BA_CITY_RECOVERY=backup-replica' >> "$GITHUB_ENV"
       - name: Prepare the isolated discovery driver and virtual display
         run: |
           bash -n ci/cityworld.sh

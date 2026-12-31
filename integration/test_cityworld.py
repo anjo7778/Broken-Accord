@@ -61,12 +61,42 @@ class CityIdentity(unittest.TestCase):
             ])
         self.rows.append(PASS)
 
-    def read(self, rows):
+    def read(self, rows, *, replica=False):
         (self.root / "steps.log").write_text("\n".join(rows), encoding="utf-8")
-        return identities(self.root)
+        return identities(self.root, replica=replica)
 
     def test_all_three_passes(self):
         self.assertEqual([row["phase"] for row in self.read(self.rows)], list(PHASES))
+
+    def test_backup_is_bound_to_the_same_detached_session(self):
+        keys = ("selectWorld.backupJoinConfirmButton", "selectWorld.backupJoinSkipButton", "gui.cancel")
+        prefix = "BA_CLIENT CITYWORLD ui="
+        steps = [prefix + "backupReady phase=RECOVERY detached=true prior=0",
+                 prefix + "BackupConfirmScreen phase=RECOVERY stage=LOADING",
+                 *(prefix + f"warningButton phase=RECOVERY index={i} key={key} active=true visible=true"
+                   for i, key in enumerate(keys, 1)),
+                 prefix + "warningTitle phase=RECOVERY key=selectWorld.backupQuestion.experimental buttons=3 decision=pending",
+                 prefix + "backupConfirm phase=RECOVERY attempt=1 experimental=true skip=false",
+                 prefix + "backupVerified phase=RECOVERY archives=1 levelDat=matched crc=true"]
+        def session(events, split=2):
+            return self.rows[:split] + events + self.rows[split:]
+        valid = session(steps[:-1] + [prefix + "LevelLoadingScreen phase=RECOVERY stage=LOADING",
+                                     prefix + "none phase=RECOVERY stage=LOADING", steps[-1]])
+        self.assertEqual(len(self.read(valid, replica=True)), 3)
+        with self.assertRaises(ValueError):
+            self.read(valid)
+        for i in range(len(steps)):
+            for n in (0, 2):
+                with self.subTest(i=i, copies=n), self.assertRaises(ValueError):
+                    self.read(session(steps[:i] + [steps[i]] * n + steps[i+1:]), replica=True)
+        for split in (0, 1, 3, 4, 6):
+            with self.assertRaises(ValueError):
+                self.read(session(steps, split), replica=True)
+        for old, new in (("experimental", "unknown"), ("skip=false", "skip=true"), ("prior=0", "prior=1"),
+                         ("active=true", "active=false"), ("archives=1", "archives=2"), ("crc=true", "crc=false"),
+                         (keys[0], keys[1]), ("LevelLoadingScreen", "AlertScreen"), ("RECOVERY", "CONTROL")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.read([s.replace(old, new) for s in valid], replica=True)
 
     def test_camera_abort_keeps_only_verified_export(self):
         lines = [self.rows[0], "BA_CLIENT CITYWORLD abort=CAMERA phase=FIRST screen=none type=IllegalStateException"]

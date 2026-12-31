@@ -88,9 +88,22 @@ def preserve_exports(folder, lines):
         print(f"BA_CITY_EXPORT phase={phase} digest={match['digest']}")
 
 
-def identities(folder):
+BACKUP_SEQUENCE = (
+    "backupReady phase=RECOVERY detached=true prior=0",
+    "BackupConfirmScreen phase=RECOVERY stage=LOADING",
+    "warningButton phase=RECOVERY index=1 key=selectWorld.backupJoinConfirmButton active=true visible=true",
+    "warningButton phase=RECOVERY index=2 key=selectWorld.backupJoinSkipButton active=true visible=true",
+    "warningButton phase=RECOVERY index=3 key=gui.cancel active=true visible=true",
+    "warningTitle phase=RECOVERY key=selectWorld.backupQuestion.experimental buttons=3 decision=pending",
+    "backupConfirm phase=RECOVERY attempt=1 experimental=true skip=false",
+    "backupVerified phase=RECOVERY archives=1 levelDat=matched crc=true",
+)
+
+
+def identities(folder, *, replica=False):
     rows = []
     active = finished = False
+    backup_step = 0
     for line in (folder / "steps.log").read_text(encoding="utf-8").splitlines():
         require(not line.startswith(("BA_CLIENT FAIL", "BA_CLIENT DEATH", "BA_CLIENT CITYWORLD abort=")),
                 "failed discovery")
@@ -104,11 +117,23 @@ def identities(folder):
             require(active and line == f"BA_CLIENT CITYWORLD stopped={rows[-1]['phase']} detached=true",
                     "missing or incorrect server stop")
             active = False
-        elif not line.startswith("BA_CLIENT CITYWORLD ui="):
+        elif line.startswith("BA_CLIENT CITYWORLD ui="):
+            ui = line.removeprefix("BA_CLIENT CITYWORLD ui=")
+            if ui.lower().startswith(("backup", "warning")):
+                require(replica and len(rows) == 1 and not active and backup_step < len(BACKUP_SEQUENCE)
+                        and ui == BACKUP_SEQUENCE[backup_step], "unexpected backup or warning event")
+                backup_step += 1
+            elif replica and len(rows) == 1 and not active and backup_step:
+                require(backup_step in (1, 7) and re.fullmatch(
+                    r"(none|GenericMessageScreen|ProgressScreen|LevelLoadingScreen|ReceivingLevelScreen) "
+                    r"phase=RECOVERY stage=LOADING", ui), "unexpected screen during recovery")
+        else:
             match = IDENTITY.fullmatch(line)
             require(match and not active and len(rows) < 3, "invalid or overlapping world identities")
             row = match.groupdict()
             phase = PHASES[len(rows)]
+            if replica and phase == "RECOVERY":
+                require(backup_step == len(BACKUP_SEQUENCE), "missing verified backup before recovery")
             require(row["phase"] == phase and row["export"] == phase.lower()
                     and row["folder"] == ("control" if phase == "CONTROL" else "first"),
                     "wrong discovery pass or folder")
@@ -405,8 +430,8 @@ def occupancy(group):
     return original, occupied
 
 
-def review(folder):
-    sessions = identities(folder)
+def review(folder, *, replica=False):
+    sessions = identities(folder, replica=replica)
     groups = records((folder / "steps.log").read_text(encoding="utf-8").splitlines())
     originals = folder / "frames"
     require(originals.is_dir() and originals.resolve() == originals.absolute(), "invalid frame directory")
@@ -470,7 +495,10 @@ if __name__ == "__main__":
         sys.exit(0)
     require(len(sys.argv) == 1, "unexpected discovery argument")
     require(lines[-2:] == ["BA_CITYWORLD_LAUNCH oom=0", "BA_CITYWORLD_EXIT code=0"], "unclean launch")
-    report = review(folder)
+    recovery = os.environ.get("BA_CITY_RECOVERY")
+    require(recovery in (None, "backup-replica"), "unexpected recovery mode")
+    report = review(folder, replica=recovery == "backup-replica")
+    report["backupVerified"] = recovery == "backup-replica"
     for row in report["identities"]:
         require(export_digest(folder / "exports" / row["export"]) == row["digest"], "missing archive export")
     report.update({key: os.environ[key] for key in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")})

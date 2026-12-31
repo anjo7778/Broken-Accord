@@ -1,5 +1,8 @@
 package org.brokenaccord;
 
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
@@ -27,6 +30,110 @@ public final class HostedCityDiscovery {
     private volatile boolean cancelled;
     private boolean incomplete;
     private int warningTicks;
+
+    // Dedicated, disposable GitHub comparison. Never enabled by the ordinary discovery profile.
+    private static final boolean REPLICA = "backup-replica".equals(System.getenv("BA_CITY_RECOVERY"));
+    private Path replica, backups;
+    private byte[] beforeOpen;
+    private boolean requested, verified;
+    private net.minecraft.client.gui.screens.Screen observedPrompt;
+    private boolean promptClosed;
+
+    private static void requireReplica(boolean ok) {
+        if (!ok) throw new IllegalStateException("unverified disposable replica");
+    }
+
+    private void detached(Minecraft mc) {
+        requireReplica(REPLICA && "cityworld".equals(System.getenv("GITHUB_JOB"))
+                && "anjo7778/Broken-Accord".equals(System.getenv("GITHUB_REPOSITORY"))
+                && "refs/heads/integration/next".equals(System.getenv("GITHUB_REF"))
+                && "push".equals(System.getenv("GITHUB_EVENT_NAME"))
+                && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                && "Linux".equals(System.getenv("RUNNER_OS")) && "true".equals(System.getenv("GITHUB_ACTIONS"))
+                && "true".equals(System.getenv("BA_CITYWORLD")) && Boolean.getBoolean("brokenaccord.clientSmoke")
+                && pass == Pass.RECOVERY && original != null && session != null && owner != null
+                && "BA-City-first".equals(session.folderName()) && previous != null && previous.isStopped()
+                && mc.isSameThread() && mc.level == null && mc.player == null && mc.getSingleplayerServer() == null
+                && !cancelled && !requested && !verified);
+    }
+
+    private byte[] originalLevel() throws java.io.IOException {
+        Path dat = replica.resolve("level.dat");
+        requireReplica(replica.equals(replica.toRealPath()) && Files.isRegularFile(dat, LinkOption.NOFOLLOW_LINKS)
+                && Files.size(dat) > 0 && Files.size(dat) <= 16_777_216);
+        return Files.readAllBytes(dat);
+    }
+
+    private void emptyBackups() throws java.io.IOException {
+        if (Files.notExists(backups, LinkOption.NOFOLLOW_LINKS)) return;
+        requireReplica(backups.equals(backups.toRealPath()) && Files.isDirectory(backups, LinkOption.NOFOLLOW_LINKS));
+        try (var files = Files.list(backups)) { requireReplica(files.findAny().isEmpty()); }
+    }
+
+    private void prepareBackup(Minecraft mc) throws java.io.IOException {
+        detached(mc);
+        Path home = mc.gameDirectory.toPath().toRealPath();
+        requireReplica(beforeOpen == null && home.equals(Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath())
+                && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
+                && home.getFileName().toString().startsWith("ba-client-city-")
+                && mc.getLevelSource().getBaseDir().toRealPath().equals(home.resolve("saves")));
+        replica = home.resolve("saves").resolve(session.folderName());
+        backups = home.resolve("backups");
+        emptyBackups();
+        beforeOpen = originalLevel();
+        BrokenAccord.LOG.info("BA_CLIENT CITYWORLD ui=backupReady phase=RECOVERY detached=true prior=0");
+    }
+
+    private void requestBackup(Minecraft mc) throws java.io.IOException {
+        detached(mc);
+        var prompt = mc.screen;
+        requireReplica(stage == Stage.LOADING && prompt != null && mc.getOverlay() == null
+                && "BackupConfirmScreen".equals(prompt.getClass().getSimpleName())
+                && "selectWorld.backupQuestion.experimental".equals(safeKey(prompt.getTitle())));
+        var keys = java.util.List.of("selectWorld.backupJoinConfirmButton", "selectWorld.backupJoinSkipButton", "gui.cancel");
+        var buttons = prompt.children().stream().filter(net.minecraft.client.gui.components.Button.class::isInstance)
+                .map(net.minecraft.client.gui.components.Button.class::cast).toList();
+        requireReplica(prompt.children().stream().filter(net.minecraft.client.gui.components.AbstractButton.class::isInstance).count() == 3
+                && buttons.size() == 3 && buttons.stream().allMatch(b -> b.active && b.visible)
+                && buttons.stream().map(b -> safeKey(b.getMessage())).toList().equals(keys)
+                && beforeOpen != null && java.util.Arrays.equals(beforeOpen, originalLevel()));
+        emptyBackups();
+        requireReplica(prompt == observedPrompt && !promptClosed && !cancelled
+                && System.nanoTime() - since <= 180_000_000_000L);
+        requested = true;
+        BrokenAccord.LOG.info("BA_CLIENT CITYWORLD ui=backupConfirm phase=RECOVERY attempt=1 experimental=true skip=false");
+        buttons.getFirst().onPress();
+    }
+
+    private void verifyBackup() throws java.io.IOException {
+        requireReplica(requested && promptClosed && !verified && pass == Pass.RECOVERY && beforeOpen != null
+                && backups.equals(backups.toRealPath()) && Files.isDirectory(backups, LinkOption.NOFOLLOW_LINKS));
+        Path zip;
+        try (var stream = Files.list(backups)) {
+            var files = stream.limit(2).toList();
+            requireReplica(files.size() == 1);
+            zip = files.getFirst();
+        }
+        requireReplica(Files.isRegularFile(zip, LinkOption.NOFOLLOW_LINKS) && zip.equals(zip.toRealPath())
+                && zip.getFileName().toString().endsWith("_BA-City-first.zip"));
+        try (var archive = new java.util.zip.ZipFile(zip.toFile())) {
+            var levels = archive.stream().filter(e -> e.getName().equals("level.dat") || e.getName().endsWith("/level.dat"))
+                    .limit(2).toList();
+            requireReplica(levels.size() == 1);
+            var level = levels.getFirst();
+            requireReplica(level.getName().equals("BA-City-first/level.dat") && !level.isDirectory()
+                    && level.getSize() == beforeOpen.length);
+            try (var input = archive.getInputStream(level)) {
+                var bytes = input.readNBytes(beforeOpen.length + 1);
+                var crc = new java.util.zip.CRC32();
+                crc.update(bytes);
+                requireReplica(crc.getValue() == level.getCrc() && java.util.Arrays.equals(beforeOpen, bytes));
+            }
+        }
+        verified = true;
+        beforeOpen = null;
+        BrokenAccord.LOG.info("BA_CLIENT CITYWORLD ui=backupVerified phase=RECOVERY archives=1 levelDat=matched crc=true");
+    }
 
     public static final class Read {
         final MinecraftServer server;
@@ -104,7 +211,8 @@ public final class HostedCityDiscovery {
             BrokenAccord.LOG.info("BA_CLIENT CITYWORLD ui=warningButton phase={} index={} key={} active={} visible={}",
                     pass, buttons, safeKey(button.getMessage()), button.active, button.visible);
         }
-        BrokenAccord.LOG.info("BA_CLIENT CITYWORLD ui=warningTitle phase={} key={} buttons={} continued=false",
+        BrokenAccord.LOG.info(REPLICA ? "BA_CLIENT CITYWORLD ui=warningTitle phase={} key={} buttons={} decision=pending"
+                : "BA_CLIENT CITYWORLD ui=warningTitle phase={} key={} buttons={} continued=false",
                 pass, safeKey(prompt.getTitle()), buttons);
     }
 
@@ -130,6 +238,28 @@ public final class HostedCityDiscovery {
             screen = current;
             BrokenAccord.LOG.info("BA_CLIENT CITYWORLD ui={} phase={} stage={}", screen, pass, stage);
         }
+        if (REPLICA && stage == Stage.LOADING && pass == Pass.RECOVERY) {
+            if (current.equals("BackupConfirmScreen")) {
+                requireReplica(!cancelled && now - since <= 180_000_000_000L);
+                requireReplica(!promptClosed && mc.screen.getClass() == net.minecraft.client.gui.screens.BackupConfirmScreen.class
+                        && safeKey(mc.screen.getTitle()).equals("selectWorld.backupQuestion.experimental"));
+                if (observedPrompt == null) observedPrompt = mc.screen;
+                requireReplica(mc.screen == observedPrompt);
+                if (!requested && mc.getOverlay() == null && ++warningTicks >= 20) {
+                    describeWarning(mc.screen);
+                    requestBackup(mc);
+                }
+                return false;
+            }
+            if (observedPrompt != null) {
+                requireReplica(requested);
+                observedPrompt = null;
+                promptClosed = true;
+            }
+            requireReplica(current.equals("none") || current.equals("LevelLoadingScreen")
+                    || current.equals("ReceivingLevelScreen") || current.equals("GenericMessageScreen")
+                    || current.equals("ProgressScreen"));
+        }
         if (stage == Stage.LOADING && mc.getOverlay() == null
                 && (screen.contains("Confirm") || screen.contains("Warning") || screen.contains("Alert")
                 || screen.contains("Backup") || screen.contains("Error")) && ++warningTicks >= 20) {
@@ -142,8 +272,13 @@ public final class HostedCityDiscovery {
         switch (stage) {
             case HOME -> {
                 if (!home(mc)) return false;
-                if (pass == Pass.RECOVERY) session.reopen(mc, () -> cancelled = true);
-                else session = HostedCityWorld.create(mc, mc.screen, pass == Pass.CONTROL);
+                if (pass == Pass.RECOVERY) {
+                    if (REPLICA) prepareBackup(mc);
+                    session.reopen(mc, () -> cancelled = true);
+                } else {
+                    if (REPLICA && pass == Pass.CONTROL) requireReplica(verified);
+                    session = HostedCityWorld.create(mc, mc.screen, pass == Pass.CONTROL);
+                }
                 entered = 0;
                 next(Stage.LOADING);
             }
@@ -159,6 +294,7 @@ public final class HostedCityDiscovery {
                 previous = null;
                 if (owner == null) owner = mc.player.getUUID();
                 else if (!owner.equals(mc.player.getUUID())) throw new IllegalStateException("client owner changed");
+                if (REPLICA && pass == Pass.RECOVERY) verifyBackup();
                 session.bind(mc);
                 read = new Read(server, session, pass, entered, reference);
                 NeoForge.EVENT_BUS.register(read);
@@ -200,6 +336,7 @@ public final class HostedCityDiscovery {
                 if (!previous.isStopped() || !home(mc)) return false;
                 BrokenAccord.LOG.info("BA_CLIENT CITYWORLD stopped={} detached=true", pass);
                 if (pass == Pass.CONTROL) {
+                    if (REPLICA) requireReplica(requested && verified);
                     previous = null;
                     session = null;
                     if (incomplete) throw new IllegalStateException("survey incomplete after scene capture");
@@ -215,3 +352,4 @@ public final class HostedCityDiscovery {
         return false;
     }
 }
+
