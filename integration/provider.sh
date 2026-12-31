@@ -47,7 +47,14 @@ log="$BA_PROVIDER_HOME/launch.log"
   match($0, /BA_PROVIDER TITLE ticks=20 main=0\.1\.0 tacz=[[:alnum:]._+-]+ ragdollified=[[:alnum:]._+-]+ gore=false trauma=false world=false$/) {
     print substr($0, RSTART); titles++
   }
-  /BA_PROVIDER FAIL / {failed=1}
-  END {exit !(titles == 1 && !failed)}
+  /BA_PROVIDER FAIL / {
+    if (!failed && match($0, /BA_PROVIDER FAIL (home|profile|client_state|overlay_timeout|title_timeout)$/))
+      print substr($0, RSTART)
+    failed=1
+  }
+  END {
+    if (titles != 1) print "BA_PROVIDER valid_titles=" (titles+0)
+    exit !(titles == 1 && !failed)
+  }
 '
 printf 'BA_PROVIDER STARTUP sha=%s attempt=%s gameplay=unverified\n' "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT"

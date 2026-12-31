@@ -127,11 +127,23 @@ public final class HostedShotScene {
         if (settled == null) settled = server.submit(() -> {
             checkOwner();
             if (target.tickCount < 6) return false;
-            require(battle.level.getEntity(p.uuid()) == target && target.isAlive()
-                    && target.position().distanceToSqr(p.feet()) < 0.001 && target.getTarget() == null
-                    && player.position().distanceToSqr(p.lane()) < 0.001 && player.hasLineOfSight(target)
-                    && originalLook.dot(player.getLookAngle()) > 0.99999
-                    && target.getBoundingBox().contains(player.getEyePosition().add(player.getLookAngle().scale(4))),
+            boolean identity = battle.level.getEntity(p.uuid()) == target;
+            double targetError = target.position().distanceToSqr(p.feet());
+            double playerError = player.position().distanceToSqr(p.lane());
+            boolean sight = player.hasLineOfSight(target);
+            var look = player.getLookAngle();
+            double dot = originalLook.dot(look);
+            var ray = player.getEyePosition().add(look.scale(4));
+            boolean torso = target.getBoundingBox().contains(ray);
+            BrokenAccord.LOG.info("BA_CLIENT LANE_POSE role={} tick={} age={} identity={} alive={} idle={} targetErrorSq={} playerErrorSq={} sight={} dot={} torso={} stand={}",
+                    view.role(), server.getTickCount(), target.tickCount, identity, target.isAlive(),
+                    target.getTarget() == null, targetError, playerError, sight, dot, torso,
+                    battle.level.getBlockState(step) == STAND);
+            BrokenAccord.LOG.info("BA_CLIENT LANE_GEOMETRY original={} lane={} actual={} motion={} intended={} target={} targetMotion={} initialLook={} look={} ray={} bounds={}",
+                    p.origin(), p.lane(), player.position(), player.getDeltaMovement(), p.feet(), target.position(),
+                    target.getDeltaMovement(), originalLook, look, ray, target.getBoundingBox());
+            require(identity && target.isAlive() && targetError < 0.001 && target.getTarget() == null
+                    && playerError < 0.001 && sight && dot > 0.99999 && torso,
                     "Target or player pose changed");
             return true;
         });

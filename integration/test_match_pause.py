@@ -46,7 +46,7 @@ def fixture(role="NATO", profile="standalone", input_late=False):
     neutral = "first=true neutral=true forwardPress=1 forwardRelease=1"
     if not input_late:
         emit("INPUT", "us=5200200 " + neutral)
-    emit("IN_PLACE", snapshot(5210000, 2, 1, True))
+    emit("IN_PLACE", snapshot(5210000, 2, 1, True) + " order=EXACT")
     emit("FIRST", "requestUs=5200000 " + snapshot(5220000, 3, 1))
     if input_late:
         emit("INPUT", "us=5230000 " + neutral)
@@ -72,6 +72,29 @@ class PauseChecks(unittest.TestCase):
                 for late in (True, False):
                     data = fixture(role, profile, late)
                     self.assertEqual(trace(data.splitlines(), profile, role)["pauseUs"], 3000000)
+
+    def test_client_before_server(self):
+        escape = "5199999,46,1.5,65.0,-4.0,-0.125,-0.078,0.25,20.0,0.0,0.0"
+        pre = "5200120," + escape.split(",", 1)[1]
+        post = "5200180,47,1.375,65.0,-3.75,-0.0625,-0.078,0.125,20.0,0.0,0.0"
+        source = (fixture("EDC").replace("releaseUs=5200100", "releaseUs=5200100 client=" + escape)
+                  .replace("forwardRelease=1", f"forwardRelease=1 clientPre={pre} clientPost={post}")
+                  .replace("x=1.5 y=65.0 z=-4.0 reserve=32 order=EXACT",
+                           "x=1.375 y=65.0 z=-3.75 reserve=32 order=CLIENT_FIRST"))
+        self.assertEqual(trace(source.splitlines(), "standalone", "EDC")["order"], "CLIENT_FIRST")
+        direct = source.replace("x=1.375 y=65.0 z=-3.75 reserve=32 order=CLIENT_FIRST",
+                                "x=1.5 y=65.0 z=-4.0 reserve=32 order=EXACT").replace("5210000", "5200150")
+        self.assertEqual(trace(direct.splitlines(), "standalone", "EDC")["order"], "EXACT")
+        for old, new in (("CLIENT_FIRST", "EXACT"), ("CLIENT_FIRST", "UNKNOWN"),
+                         (" clientPre=" + pre, ""), (" order=CLIENT_FIRST", ""),
+                         (escape, escape.replace("1.5", "1.6")), (pre, pre.replace("0.25", "0.5")),
+                         (pre, pre.replace("5200120", "5200050")), (post, post.replace("47,", "48,")),
+                         (post, post.replace("5200180", "5210000")), (post, post.replace("0.0,0.0", "0.0,1.0")),
+                         (post, post.replace("20.0", "19.0")), (post, post.replace("65.0", "65.1")),
+                         ("1.375", "1.375000000000001"), ("z=-3.75", "z=-3.8"),
+                         ("reserve=32 order=", "reserve=31 order="), ("clientPost=" + post, "clientPost=na")):
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                trace(source.replace(old, new).splitlines(), "standalone", "EDC")
 
     def test_broken_evidence(self):
         source = fixture()

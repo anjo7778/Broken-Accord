@@ -73,7 +73,7 @@ public final class HostedMatchPause {
     private volatile Sample combat, follow;
     private volatile RuntimeException failure;
     private volatile boolean closed, ending, cleaned;
-    private volatile long resumeRequest;
+    private volatile long resumeRequest, resumeRelease;
     private volatile Feet atEscape, clientPre, clientPost;
 
     // Client thread only.
@@ -323,24 +323,54 @@ public final class HostedMatchPause {
         log("PRE_ROSTER", "expected=" + b.soldiers.size() + " actual=" + current.size() + " changed=" + changed);
     }
 
+    private static boolean neutralFeet(Feet f) {
+        return f.forward == 0 && f.left == 0 && Double.isFinite(f.motion.x)
+                && Double.isFinite(f.motion.y) && Double.isFinite(f.motion.z);
+    }
+
+    // The first local tick can complete before the integrated server starts its
+    // first world update. Admit only the exact horizontal step already in motion
+    // on Escape. No rounding tolerance, height adjustment or inferred samples.
+    private boolean clientFirst(Body base, Body actual, Feet pre, Feet post, long at) {
+        Feet escape = atEscape;
+        long press = resumeRequest, release = resumeRelease;
+        if (escape == null || pre == null || post == null || press <= 0 || release < press
+                || escape.nanos > press || release > pre.nanos
+                || pre.nanos / 1000 >= post.nanos / 1000 || post.nanos / 1000 >= at / 1000) return false;
+        if (!neutralFeet(escape) || !neutralFeet(pre) || !neutralFeet(post)
+                || escape.tick != pre.tick || post.tick != pre.tick + 1 || !escape.motion.equals(pre.motion)
+                || !escape.position.equals(base.position) || !pre.position.equals(base.position)
+                || base.id != actual.id || base.side != actual.side || base.health != actual.health
+                || escape.hp != base.health || pre.hp != base.health || post.hp != base.health) return false;
+        Vec3 p = pre.position, q = post.position;
+        return (q.x != p.x || q.z != p.z) && q.y == p.y
+                && q.x == p.x + pre.motion.x && q.z == p.z + pre.motion.z
+                && actual.position.equals(q);
+    }
+
     // NeoForge increments the server tick immediately before Pre. Compare the actual
     // bodies before the world can move a soldier or apply a legitimate incoming hit.
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void before(ServerTickEvent.Pre e) {
         if (e.getServer() != server || closed || failure != null || frozen == null || inPlace) return;
+        Feet post = clientPost;
         long at = now();
-        Feet pre = clientPre, post = clientPost;
+        Feet pre = clientPre;
         try {
             check(resumeRequest > 0 && !server.isPaused(), "server advanced during pause");
             State s = state();
             State base = frozen.state;
+            boolean exact = s.player.equals(base.player);
             check(s.tick == base.tick + 1 && s.world == base.world && s.matchTick == base.matchTick
-                    && s.player.equals(base.player) && s.soldiers.equals(base.soldiers) && s.kit.equals(base.kit)
+                    && (exact || clientFirst(base.player, s.player, pre, post, at))
+                    && s.soldiers.equals(base.soldiers) && s.kit.equals(base.kit)
                     && s.counters.equals(base.counters) && s.seconds == base.seconds && s.tickets == base.tickets
-                    && s.sector == base.sector && s.progress == base.progress && s.shots == base.shots,
+                    && s.sector == base.sector && s.progress == base.progress && s.status.equals(base.status)
+                    && s.shots == base.shots && s.spawns == base.spawns && s.deaths == base.deaths
+                    && s.replacements == base.replacements,
                     "changed before first resumed world tick");
             inPlace = true;
-            log("IN_PLACE", describe(new Sample(now(), s)));
+            log("IN_PLACE", describe(new Sample(at, s)) + " order=" + (exact ? "EXACT" : "CLIENT_FIRST"));
         } catch (RuntimeException ex) {
             try {
                 explainPre(at, pre, post);
@@ -520,7 +550,9 @@ public final class HostedMatchPause {
         } finally {
             client.keyboardHandler.keyPress(window, key, scan, GLFW.GLFW_RELEASE, 0);
         }
-        log("KEY", "action=" + action + " synthetic=true pressUs=" + at / 1000 + " releaseUs=" + now() / 1000
+        long released = now();
+        if (action.equals("RESUME")) resumeRelease = released;
+        log("KEY", "action=" + action + " synthetic=true pressUs=" + at / 1000 + " releaseUs=" + released / 1000
                 + " client=" + position(input));
     }
 

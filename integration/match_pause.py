@@ -16,6 +16,44 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def client_sample(raw):
+    fields = raw.split(",")
+    require(len(fields) == 11, "missing client boundary")
+    us, tick = map(int, fields[:2])
+    x, y, z, vx, vy, vz, hp, forward, left = map(float, fields[2:])
+    require(min(us, tick) >= 0 and all(math.isfinite(v) for v in (x, y, z, vx, vy, vz, hp))
+            and hp > 0 and forward == left == 0, "invalid client boundary")
+    return us, tick, (x, y, z), (vx, vy, vz), hp
+
+
+def resumed_state(base, before, resume, keys):
+    expected = {**base, "tick": str(int(base["tick"]) + 1)}
+    observed = dict(before)
+    server_us = int(observed.pop("us"))
+    order = observed.pop("order", None)
+    if order == "EXACT":
+        require(observed == expected, "changed at exact resume")
+        return
+    require(order == "CLIENT_FIRST", "unknown resume ordering")
+    require("client" in resume and "clientPre" in keys and "clientPost" in keys, "missing client samples")
+    escape = client_sample(resume["client"])
+    pre = client_sample(keys["clientPre"])
+    post = client_sample(keys["clientPost"])
+    require(0 <= escape[0] <= int(resume["pressUs"]) <= int(resume["releaseUs"])
+            <= pre[0] < post[0] < server_us and post[0] <= int(keys["us"]),
+            "ambiguous first client tick")
+    frozen = tuple(float(base[k]) for k in ("x", "y", "z"))
+    require(escape[1:] == pre[1:] and pre[2] == frozen and pre[4] == float(base["hp"])
+            and post[1] == pre[1] + 1 and post[4] == pre[4], "changed client baseline")
+    x, y, z = frozen
+    dx, _, dz = pre[3]
+    require(post[2] == (x + dx, y, z + dz) and post[2] != frozen
+            and float(observed["x"]) == post[2][0] and float(observed["z"]) == post[2][2],
+            "unexplained first client motion")
+    require(observed == {**expected, "x": observed["x"], "z": observed["z"]},
+            "other change before first world tick")
+
+
 def trace(lines, profile, role):
     require(profile in ("standalone", "mods") and role in ("NATO", "EDC"), "invalid matrix")
     require(lines[-2:] == ["BA_MATCH_PAUSE_LAUNCH oom=0",
@@ -103,8 +141,8 @@ def trace(lines, profile, role):
     before = logs["IN_PLACE"][0]
     first = logs["FIRST"][0]
     follow = logs["FOLLOW"][0]
-    require(state(before) == {**base, "tick": str(int(base["tick"]) + 1)}
-            and first["requestUs"] == resume["pressUs"]
+    resumed_state(base, before, resume, logs["INPUT"][0])
+    require(first["requestUs"] == resume["pressUs"]
             and int(first["requestUs"]) <= int(before["us"]) <= int(first["us"]), "changed before resume")
     for row, n in ((first, 1), (follow, int(follow["ticks"]))):
         require(all(int(row[k]) == int(base[k]) + n for k in ("tick", "world", "battle"))
@@ -152,7 +190,8 @@ def trace(lines, profile, role):
     require(logs["STOP"][0] == dict(stage="SETUP", match="1") and int(end["neutralTicks"]) >= 2
             and end["complete"] == end["cleaned"] == end["summaryMatches"] == "true"
             and logs["CLOSED"][0] == dict(frames="3", inputsReleased="true"), "incomplete cleanup")
-    return dict(seed=seed, pauseUs=clocks[2] - clocks[0], follow=follow, summary=summary, hud=logs["HUD"])
+    return dict(seed=seed, pauseUs=clocks[2] - clocks[0], order=before["order"],
+                follow=follow, summary=summary, hud=logs["HUD"])
 
 
 

@@ -3,7 +3,7 @@ package org.brokenaccord.integration;
 import java.io.IOException;
 import java.nio.file.Path;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.TitleScreen;
+import org.brokenaccord.client.ui.BattleTitleScreen;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
@@ -25,13 +25,20 @@ public final class ProviderStartup {
     public static void tick(ClientTickEvent.Post event) {
         if (done || !Boolean.getBoolean("brokenaccord.providerAudit")) return;
         Minecraft mc = Minecraft.getInstance();
-        if (++ticks > 2400 || mc.level != null || mc.player != null || mc.getSingleplayerServer() != null) {
+        if (mc.level != null || mc.player != null || mc.getSingleplayerServer() != null) {
             done = true;
             System.out.println("BA_PROVIDER FAIL client_state");
             mc.stop();
             return;
         }
-        if (!(mc.screen instanceof TitleScreen) || mc.getOverlay() != null) {
+        if (++ticks > 2400) {
+            done = true;
+            System.out.println("BA_PROVIDER FAIL " + (mc.getOverlay() != null ? "overlay_timeout" : "title_timeout"));
+            mc.stop();
+            return;
+        }
+        // BattleUi replaces the vanilla title in a fresh default profile.
+        if (!(mc.screen instanceof BattleTitleScreen) || mc.getOverlay() != null) {
             title = 0;
             return;
         }
