@@ -64,6 +64,7 @@ public final class HostedLanePair {
         final Battle battle;
         final boolean rifle, guarded;
         final long match;
+        final HostedLanePairAudit audit;
         record Position(Side team, int number) {}
         final HashMap<Position, UUID> slots = new HashMap<>();
         final HashMap<UUID, UUID> returns = new HashMap<>();
@@ -96,6 +97,7 @@ public final class HostedLanePair {
             battle = new Battle(helper.getLevel(), route, 8, 30, 35);
             match = battle.profileCounters().get("matchId");
             if (guarded) battle.lanes = new Battle.Lanes();
+            audit = new HostedLanePairAudit(battle, match, guarded);
             battle.shotProbe = this;
             battle.scoreObserver = (tick, sector, a, d, live, pending, due, returns, points) -> {
                 peak = Math.max(peak, points);
@@ -140,6 +142,7 @@ public final class HostedLanePair {
             decision = null;
             sample = null;
             measured = 0;
+            audit.begin(shooter);
             start = System.nanoTime();
         }
 
@@ -148,6 +151,7 @@ public final class HostedLanePair {
             sample = result;
             decision = verdict;
             measured = nanos;
+            audit.sampled(result, verdict);
         }
 
         @Override public void friendlyContact() { contacts++; }
@@ -156,6 +160,7 @@ public final class HostedLanePair {
             attempts.add(System.nanoTime() - start);
             var w = battle.weapons;
             int fired = w.shots + w.arrows - shots;
+            audit.end(fired == 1);
             int after = ammo(shooter);
             if (!expected.contains(shooter.getUUID()) || shooter.rifle != rifle || ammo < 0 || after < 0
                     || fired < 0 || fired > 1 || w.fallbacks != 0 || shooter.shotPolicy.faults() != 0) failures++;
@@ -223,6 +228,7 @@ public final class HostedLanePair {
             var w = battle.weapons;
             var lanes = battle.lanes;
             int rechecks = guarded ? lanes.rechecks : 0;
+            if (!audit.finish(attempts.size(), w.shots + w.arrows, contacts, inLane + crossing)) failures++;
             long total = checks.stream().mapToLong(Long::longValue).sum();
             long maximum = checks.stream().mapToLong(Long::longValue).max().orElse(0);
             BrokenAccord.LOG.info("BA_LANE_PAIR RESULT match={} guarded={} rifle={} attempts={} nato={} edc={} attemptP95Ns={} checks={} totalNs={} p95Ns={} maxNs={} identities={} checkedIds={} returnsChecked={} postReplacement={} postAdvance={} inLane={} crossing={} resumed={} rechecks={} contacts={} shots={} arrows={} ammoSpent={} resupplies={} hits={} deaths={} replacements={} natoReached={} edcReached={} peak={} sectorsTaken={} winner={} seconds={} weaponFallbacks={} failures={}",
