@@ -1,5 +1,15 @@
 # Broken Accord • Road to 0.1
 
+**Single-player only for now.** Join either army or spectate AI vs AI. Multiplayer, LAN support and dedicated server distribution are deferred. Headless GameTests remain internal checks. Verify the actual player experience in an integrated single-player world.
+
+## Reuse decisions before expanding AI
+
+Keep TaCZ and Gore Ragdoll as the intended integrations. Retain ownership of sector rules, tickets, army management and match cleanup.
+
+1. Evaluate [Dochi’s Warfare](https://www.curseforge.com/minecraft/mc-mods/dochis-warfare) using supported interfaces only. Require automatic team assignment, objective changes, respawning and cleanup without editing each NPC. Check that only one system controls targeting and that TaCZ damage and ragdoll visuals work. Keep the current soldier path while evaluating.
+2. If that fails, compare [SmartBrainLib](https://www.curseforge.com/minecraft/mc-mods/smartbrainlib/files/6101242) with existing goals for a single behavior before changing the AI architecture. [Recruits](https://www.curseforge.com/minecraft/mc-mods/recruits) is a squad command reference. Build missing behaviors independently and respect upstream licenses.
+3. Benchmark [Lithium](https://modrinth.com/mod/lithium) separately and together with the targeting module. Record integrated-server tick time and client frame time independently. No new mandatory dependencies until compatibility is demonstrated.
+
 The first release should let someone choose NATO or EDC in an existing Minecraft world, start a battle and see the front move without directing every soldier. The reference scenario is a road checkpoint followed by a village square. NATO must take both in order. EDC can win by exhausting tickets or holding until time expires.
 
 [Milestones](https://github.com/anjo7778/Broken-Accord/milestones) · [Hosted evidence](https://github.com/anjo7778/Broken-Accord/actions/workflows/battle.yml)
@@ -14,7 +24,7 @@ These are proposed acceptance targets. Check a box only with evidence tied to a 
 ## M1 • First playable Breakthrough | requires M0
 - [ ] Main supplies a reproducible two-sector setup in an existing world, team selection, spectator view and visible tickets, timer, active sector and contest state.
 - [ ] Run 8 NATO vs 8 EDC with no player input. Observe movement, enemy targeting, deaths, reinforcements and a terminal result. Verify contested progress pauses, capture moves the front and attackers cannot skip the first point.
-- [ ] Force separate capture, ticket exhaustion and timeout cases. Verify a late join, respawn and disconnect. Stop and restart three rounds without duplicate soldiers, stale objectives or damage to unrelated entities.
+- [ ] Force separate capture, ticket exhaustion and timeout cases. Verify entering a running match, respawning, pausing and reopening a save. Stop and restart three rounds without duplicate soldiers, stale objectives or damage to unrelated entities.
 
 ## M2 • Armed infantry | requires M1 for end-to-end acceptance
 - [ ] Main tests the standalone fallback, then both external mods together, then both with parallel targeting. Check actual loaded mod IDs. A fallback projectile cannot satisfy a TaCZ test.
@@ -28,7 +38,7 @@ These are proposed acceptance targets. Check a box only with evidence tied to a 
 
 ## M4 • 0.1 alpha candidate | requires M1–M3
 - [ ] HQ documents install order, exact versions, commands, sample scenario, supported battle size and known limitations. Include only our own JARs.
-- [ ] Recheck the packaged builds on a clean hosted server and client, including a 30-minute repeated-round soak at the recommended size. Record all failures and reduced runs.
+- [ ] Recheck the packaged builds in a clean GitHub-hosted single-player instance, including a 30-minute repeated-round soak at the recommended size. Record all failures and reduced runs.
 - [ ] Reporting produces a release checklist linked to the candidate commit. HQ requests release approval after blockers are resolved.
 
 ## M5 • After alpha
