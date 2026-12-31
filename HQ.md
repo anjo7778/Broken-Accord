@@ -4,7 +4,7 @@ Target Minecraft 1.21.1, NeoForge 21.1.x, Java 21. This supersedes earlier Forge
 
 The intended gameplay setup includes Gore Ragdoll and TaCZ for NeoForge 1.21.1. Keep a standalone fallback for testing. Record exact versions and prerequisites. Test both mods together with soldier gunfire and deaths, then repeat with parallel targeting enabled. Report runtime compatibility only after observing it.
 
-Follow [the roadmap](ROADMAP.md). All builds and tests, including heavy runs and mod downloads, run on GitHub-hosted Actions only. Record run links in the reporting thread. Reserve HQ chat for roadmap and design decisions.
+Follow [the roadmap](ROADMAP.md). Routine builds, tests and mod downloads run on GitHub-hosted Actions. The only PC exceptions are HQ's four-hour local benchmark and explicit user requests to test on their PC. Other workers must not start independent PC runs. Reporting may read the private reports/PC-BENCHMARK.md summary. Keep personal data off GitHub. Reserve HQ chat for roadmap and design decisions.
 
 ## First playable build
 

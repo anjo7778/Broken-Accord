@@ -9,5 +9,6 @@
 **/local.properties
 *.log
 *.class
+reports/PC-BENCHMARK.md
 *.jar
 !**/gradle-wrapper.jar

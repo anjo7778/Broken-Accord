@@ -58,7 +58,7 @@
 
 - [ ] Repeat the same scenarios with four configurations: baseline, Lithium, targeting, both. Compare 8v8, 16v16 and 32v32 in ascending order only after each smaller size passes. Use three five-minute samples and report client frame times separately from simulation ticks.
 - [ ] Recommend only verified presets with p95 simulation ticks at or below 50 ms, bounded queues, valid targeting and no crashes. Flag reduced runs separately. Recheck final packaged jars, exact versions, fresh install and a repeated-round soak.
-- [ ] All evidence comes from GitHub-hosted runners. A headless result cannot certify menus, visual effects or performance on a specific PC.
+- [ ] Use GitHub-hosted release evidence and keep authorized local benchmarks separate. A synthetic CPU result cannot certify menus, visual effects or in-game frame rates.
 
 ### V1.0 • Breakthrough release
 
