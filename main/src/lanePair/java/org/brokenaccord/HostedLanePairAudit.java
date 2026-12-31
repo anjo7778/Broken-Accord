@@ -34,8 +34,63 @@ public final class HostedLanePairAudit {
     private int sequence, emitted, joined, attached, missing, contacts, unknown, bad, waits, resolved;
     private int grouped, allowed, discharged, longest, firstShot = -1;
     private boolean stopped;
+    private int nearAttempts, nearShots, nearChecked, nearHolds, nearDamage, nearOffTarget;
+    private final Set<UUID> damaging = new HashSet<>();
     private Attempt current;
     private final Map<UUID, Flight> flights = new HashMap<>();
+    // Guarded bows only. Buffer at most sixteen observations per live projectile.
+    // Emit the prefix on its first allied cancellation, then complete the short history.
+    private final Map<UUID, History> histories = new HashMap<>();
+    private int historiesStarted, historiesEnded, historiesEmitted, historyRows, overflow;
+
+    private final class History {
+        final Projectile arrow;
+        final Attempt shot;
+        final List<String> prior = new ArrayList<>(8);
+        int count;
+        boolean emitting;
+
+        History(Projectile arrow, Attempt shot) {
+            this.arrow = arrow;
+            this.shot = shot;
+            historiesStarted++;
+        }
+
+        void add(String kind, String data) {
+            int tick = now(), age = tick - shot.tick;
+            if (age > 2 && !kind.equals("CANCEL")) return;
+            if (count >= 16) {
+                overflow++;
+                return;
+            }
+            String row = "match=" + match + " seq=" + shot.seq + " projectile=" + arrow.getUUID()
+                    + " index=" + (++count) + " tick=" + tick + " age=" + age + " kind=" + kind
+                    + " pos=" + xyz(arrow.position()) + " velocity=" + xyz(arrow.getDeltaMovement()) + data;
+            if (emitting) emit(row);
+            else prior.add(row);
+        }
+
+        void cancel(Soldier victim) {
+            historiesEmitted++;
+            emitting = true;
+            prior.forEach(this::emit);
+            prior.clear();
+            add("CANCEL", " victim=" + victim.getUUID() + " canceled=true");
+        }
+
+        void emit(String row) {
+            historyRows++;
+            BrokenAccord.LOG.info("BA_LANE_PAIR HISTORY {}", row);
+        }
+
+        void finish(String cause) {
+            historiesEnded++;
+            if (emitting) BrokenAccord.LOG.info(
+                    "BA_LANE_PAIR HISTORY_END match={} seq={} projectile={} tick={} count={} cause={}",
+                    match, shot.seq, arrow.getUUID(), now(), count, cause);
+            prior.clear();
+        }
+    }
     private final Set<UUID> contacted = new HashSet<>();
     private final Map<UUID, List<Hold>> pending = new HashMap<>();
 
@@ -45,6 +100,12 @@ public final class HostedLanePairAudit {
         LaneSample sample;
         LaneDecision decision;
         int observed;
+        boolean near, checked, overlap, inside;
+        net.minecraft.world.phys.AABB sourceBox;
+        Vec3 muzzle;
+        net.minecraft.world.phys.AABB box;
+        UUID projectile;
+        LaneDecision direct;
 
         Attempt(Soldier actor, int seq, int tick) {
             shooter = actor.getUUID();
@@ -84,11 +145,24 @@ public final class HostedLanePairAudit {
         if (current != null || stopped || sequence >= LIMIT) throw new IllegalStateException("Lane audit overflow");
         current = new Attempt(actor, ++sequence, now());
         if (current.target == null) bad++;
+        else if (!actor.rifle) {
+            current.muzzle = new Vec3(actor.getX(), actor.getEyeY() - 0.1, actor.getZ());
+            current.box = actor.getTarget().getBoundingBox();
+            current.sourceBox = actor.getBoundingBox();
+            current.overlap = current.sourceBox.intersects(current.box);
+            current.inside = current.box.contains(current.muzzle);
+            current.near = current.box.inflate(0.3).contains(current.muzzle);
+        }
     }
 
     void sampled(Sampling sample, LaneDecision decision) {
         current.sample = sample.sample();
         current.decision = decision;
+        var lanes = battle.lanes;
+        current.direct = lanes.guardExpandedBow ? lanes.unextended : decision;
+        current.checked = lanes.guardExpandedBow && lanes.checkedFirstStep;
+        if (current.direct == null || current.checked != (lanes.guardExpandedBow && current.near
+                && current.direct.mayFire()) || (!current.checked && !decision.equals(current.direct))) bad++;
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -100,6 +174,15 @@ public final class HostedLanePairAudit {
         if (flights.size() >= LIMIT) throw new IllegalStateException("Lane projectile overflow");
         var flight = new Flight(current, projectile.position(), projectile.getDeltaMovement());
         if (flights.putIfAbsent(projectile.getUUID(), flight) != null) bad++;
+        else if (guarded && projectile instanceof net.minecraft.world.entity.projectile.Arrow) {
+            var history = new History(projectile, current);
+            histories.put(projectile.getUUID(), history);
+            history.add("JOIN", "");
+        }
+        if (current.near) {
+            if (current.observed != 0 || projectile.position().distanceToSqr(current.muzzle) > 1e-10) bad++;
+            current.projectile = projectile.getUUID();
+        }
         current.observed++;
         joined++;
     }
@@ -112,6 +195,21 @@ public final class HostedLanePairAudit {
             emitted++;
             if (a.observed > 0) attached++; else missing++;
         } else if (a.observed != 0) bad++;
+        if (a.near) {
+            nearAttempts++;
+            if (fired) nearShots++;
+            if (a.checked) nearChecked++;
+            if (a.checked && a.decision != null && a.decision.action() == LaneDecision.Action.WAIT) nearHolds++;
+            if (fired != (a.projectile != null)) bad++;
+            BrokenAccord.LOG.info("BA_LANE_PAIR NEAR match={} seq={} tick={} shooter={} target={} muzzle={} lower={} upper={} sourceLower={} sourceUpper={} overlap={} inside={} expanded300=true direct={} checked={} final={} blocker={} fired={} projectile={}",
+                    match, a.seq, a.tick, a.shooter, a.target, xyz(a.muzzle),
+                    xyz(a.box.minX, a.box.minY, a.box.minZ), xyz(a.box.maxX, a.box.maxY, a.box.maxZ),
+                    xyz(a.sourceBox.minX, a.sourceBox.minY, a.sourceBox.minZ),
+                    xyz(a.sourceBox.maxX, a.sourceBox.maxY, a.sourceBox.maxZ), a.overlap, a.inside,
+                    a.direct == null ? "NONE" : a.direct.action(), a.checked,
+                    a.decision == null ? "NONE" : a.decision.action(),
+                    a.decision == null ? null : a.decision.friendly(), fired, a.projectile);
+        }
         if (!guarded) return;
         if (a.decision == null || a.decision.action() == LaneDecision.Action.RECHECK) {
             bad++;
@@ -169,7 +267,8 @@ public final class HostedLanePairAudit {
     public void leave(EntityLeaveLevelEvent event) {
         if (event.getLevel() != battle.level) return;
         var entity = event.getEntity();
-        flights.remove(entity.getUUID());
+        Flight departing = flights.remove(entity.getUUID());
+        if (departing != null) removal(departing, entity.getUUID(), "LEAVE");
         if (entity instanceof Soldier actor && actor.battle == battle) {
             var groups = pending.get(actor.getUUID());
             if (groups != null) resolve(actor.getUUID(), battle.closed ? "END"
@@ -184,8 +283,73 @@ public final class HostedLanePairAudit {
     private static String xyz(Point3 p) { return xyz(p.x(), p.y(), p.z()); }
     private static String xyz(Vec3 p) { return xyz(p.x, p.y, p.z); }
 
+    private void removal(Flight flight, UUID id, String cause) {
+        var history = histories.remove(id);
+        if (history != null) history.finish(cause);
+        if (flight.shot.near) BrokenAccord.LOG.info(
+                "BA_LANE_PAIR NEAR_END match={} seq={} projectile={} tick={} age={} cause={} damaging={}",
+                match, flight.shot.seq, id, now(), now() - flight.shot.tick, cause, damaging.contains(id));
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void impact(net.neoforged.neoforge.event.entity.ProjectileImpactEvent event) {
+        if (event.getProjectile().level() != battle.level) return;
+        UUID id = event.getProjectile().getUUID();
+        var flight = flights.get(id);
+        if (flight == null) return;
+        var ray = event.getRayTraceResult();
+        var entity = ray instanceof net.minecraft.world.phys.EntityHitResult e ? e.getEntity() : null;
+        UUID target = entity == null ? null : entity.getUUID();
+        var history = histories.get(id);
+        if (history != null) {
+            var cell = ray instanceof net.minecraft.world.phys.BlockHitResult block ? block.getBlockPos() : null;
+            String blockPos = cell == null ? "na" : cell.getX() + "," + cell.getY() + "," + cell.getZ();
+            String state = entity instanceof net.minecraft.world.entity.LivingEntity living
+                    ? " healthMilli=" + Math.round(living.getHealth() * 1000) + " invulnerable=" + living.invulnerableTime
+                    : " healthMilli=na invulnerable=na";
+            history.add("IMPACT", " type=" + ray.getType() + " at=" + xyz(ray.getLocation())
+                    + " entity=" + target + " block=" + blockPos + " canceled=" + event.isCanceled() + state);
+        }
+        if (!flight.shot.near) return;
+        BrokenAccord.LOG.info("BA_LANE_PAIR NEAR_IMPACT match={} seq={} projectile={} tick={} age={} type={} at={} entity={} canceled={}",
+                match, flight.shot.seq, id, now(), now() - flight.shot.tick, ray.getType(), xyz(ray.getLocation()),
+                target, event.isCanceled());
+    }
+
+    // Only direct Arrow UUIDs, never a nearby shot or the most recent attacker.
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void nearDamage(net.neoforged.neoforge.event.entity.living.LivingDamageEvent.Post event) {
+        if (battle.closed || BrokenAccord.battle != battle || event.getNewDamage() <= 0
+                || !(event.getSource().getDirectEntity() instanceof net.minecraft.world.entity.projectile.Arrow arrow)
+                || !(event.getEntity() instanceof Soldier victim) || victim.battle != battle) return;
+        var flight = flights.get(arrow.getUUID());
+        var history = histories.get(arrow.getUUID());
+        if (history != null) history.add("DAMAGE", " victim=" + victim.getUUID()
+                + " milli=" + Math.round(event.getNewDamage() * 1000));
+        if (flight == null || !flight.shot.near) return;
+        var a = flight.shot;
+        if (!(event.getSource().getEntity() instanceof Soldier shooter) || shooter.battle != battle
+                || !a.shooter.equals(shooter.getUUID()) || shooter.side == victim.side) {
+            bad++;
+            return;
+        }
+        boolean intended = victim.getUUID().equals(a.target);
+        boolean distinct = damaging.add(arrow.getUUID());
+        if (distinct && intended) nearDamage++;
+        else if (distinct) nearOffTarget++;
+        BrokenAccord.LOG.info("BA_LANE_PAIR NEAR_DAMAGE match={} seq={} tick={} projectile={} victim={} intended={} distinct={} milli={}",
+                match, a.seq, now(), arrow.getUUID(), victim.getUUID(), intended, distinct,
+                Math.round(event.getNewDamage() * 1000));
+    }
+
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
     public void damage(LivingIncomingDamageEvent event) {
+        if (event.getSource().getDirectEntity() instanceof net.minecraft.world.entity.projectile.Arrow arrow
+                && arrow.level() == battle.level) {
+            var history = histories.get(arrow.getUUID());
+            if (history != null) history.add("INCOMING", " victim=" + event.getEntity().getUUID()
+                    + " canceled=" + event.isCanceled() + " milli=" + Math.round(event.getAmount() * 1000));
+        }
         if (!event.isCanceled() || !(event.getSource().getEntity() instanceof Soldier shooter)
                 || !(event.getEntity() instanceof Soldier victim) || shooter == victim
                 || shooter.battle != battle || victim.battle != battle || shooter.side != victim.side
@@ -203,6 +367,8 @@ public final class HostedLanePairAudit {
         }
         if (contacted.size() >= LIMIT) throw new IllegalStateException("Lane contact overflow");
         boolean distinct = contacted.add(projectile);
+        var history = histories.get(projectile);
+        if (distinct && history != null) history.cancel(victim);
         var a = flight.shot;
         FriendlyBody body = null;
         if (a.sample != null) for (var candidate : a.sample.bodies()) {
@@ -210,22 +376,26 @@ public final class HostedLanePairAudit {
         }
         if (guarded && (a.decision == null || !a.decision.mayFire())) bad++;
         var box = victim.getBoundingBox();
-        BrokenAccord.LOG.info("BA_LANE_PAIR CONTACT match={} seq={} launch={} tick={} projectile={} distinct={} shooter={} victim={} target={} muzzle={} velocity={} intended={} aim={} lower={} upper={} motion={} directPos={} hitLower={} hitUpper={}",
+        BrokenAccord.LOG.info("BA_LANE_PAIR CONTACT match={} seq={} launch={} tick={} projectile={} distinct={} shooter={} victim={} target={} muzzle={} velocity={} intended={} aim={} lower={} upper={} motion={} directPos={} hitLower={} hitUpper={} overlap={} inside={} expanded300={} checked={}",
                 match, a.seq, a.tick, now(), projectile, distinct, a.shooter, victim.getUUID(), a.target,
                 xyz(flight.start), xyz(flight.velocity), a.sample == null ? "na" : xyz(a.sample.shot().start()),
                 a.sample == null ? "na" : xyz(a.sample.shot().end()), body == null ? "na" : xyz(body.min()),
                 body == null ? "na" : xyz(body.max()), body == null ? "na" : xyz(body.velocity()),
-                xyz(direct.position()), xyz(box.minX, box.minY, box.minZ), xyz(box.maxX, box.maxY, box.maxZ));
+                xyz(direct.position()), xyz(box.minX, box.minY, box.minZ), xyz(box.maxX, box.maxY, box.maxZ),
+                a.overlap, a.inside, a.near, a.checked);
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void tick(ServerTickEvent.Post event) {
-        if (event.getServer() == battle.level.getServer() && battle.closed) release();
+        if (event.getServer() != battle.level.getServer()) return;
+        for (var history : histories.values()) history.add("POST", "");
+        if (battle.closed) release();
     }
 
     private void release() {
         if (stopped) return;
         for (UUID id : List.copyOf(pending.keySet())) resolve(id, "END", null);
+        flights.forEach((id, flight) -> removal(flight, id, "END"));
         flights.clear();
         stopped = true;
         NeoForge.EVENT_BUS.unregister(this);
@@ -239,6 +409,19 @@ public final class HostedLanePairAudit {
         if (current != null || !flights.isEmpty() || !pending.isEmpty() || sequence != attempts || emitted != shots
                 || contacts != canceled || waits != held || resolved != waits || attached + missing != emitted
                 || discharged > allowed || allowed > waits || (guarded && discharged == 0)) bad++;
+        if (nearDamage + nearOffTarget != damaging.size() || damaging.size() > nearShots
+                || nearHolds > nearChecked || nearChecked > nearAttempts) bad++;
+        BrokenAccord.LOG.info("BA_LANE_PAIR OVERLAP match={} near={} fired={} checked={} extraHolds={} intended={} other={} noDamage={}",
+                match, nearAttempts, nearShots, nearChecked, nearHolds, nearDamage, nearOffTarget,
+                nearShots - damaging.size());
+        damaging.clear();
+        if (guarded && !battle.weapons.available()) {
+            if (historiesStarted != joined || historiesStarted != historiesEnded || !histories.isEmpty()
+                    || historiesEmitted != contacted.size() || overflow != 0) bad++;
+            BrokenAccord.LOG.info("BA_LANE_PAIR HISTORIES match={} started={} ended={} emitted={} rows={} overflow={} remaining={}",
+                    match, historiesStarted, historiesEnded, historiesEmitted, historyRows, overflow, histories.size());
+        }
+        histories.clear();
         BrokenAccord.LOG.info("BA_LANE_PAIR AUDIT match={} guarded={} attempts={} firstShot={} shots={} linkedShots={} unobserved={} spawned={} contacts={} unique={} unknown={} waits={} groups={} allowed={} discharged={} maxShotTicks={} failures={} released={}",
                 match, guarded, sequence, firstShot, emitted, attached, missing, joined, contacts, contacted.size(),
                 unknown, waits, grouped, allowed, discharged, longest, bad, stopped);
