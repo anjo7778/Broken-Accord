@@ -33,7 +33,8 @@ class EvidenceTests(unittest.TestCase):
             package = Path("org/brokenaccord/smoke")
             isolated = build / "clientSmoke/classes" / package
             isolated.mkdir(parents=True)
-            expected = ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks")
+            expected = ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks",
+                        "player/HostedPlayerChecks")
             for name in expected:
                 path = isolated / f"{name}.class"
                 path.parent.mkdir(exist_ok=True)

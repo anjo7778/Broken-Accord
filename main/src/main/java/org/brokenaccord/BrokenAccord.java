@@ -26,6 +26,8 @@ public final class BrokenAccord {
     static final Logger LOG = LogUtils.getLogger();
     static Battle battle;
     private static MenuController menu;
+    private static RoundSummary lastRound;
+    private static java.lang.ref.WeakReference<ServerLevel> lastLevel = new java.lang.ref.WeakReference<>(null);
     static MenuController menu() { return menu; }
     final List<Sector> plan = new ArrayList<>();
     ServerLevel field;
@@ -51,6 +53,24 @@ public final class BrokenAccord {
         return current.profileCounters();
     }
 
+    /** Server observations after teardown. NONE means manual stop. Counts cover all fronts. */
+    public record RoundSummary(long matchId, BattleMenu.Role winner, int natoDeployed, int edcDeployed,
+                               int playerDeaths, int playerCombatDeaths, int remainingSoldiers, int remainingArrows,
+                               int soldierFallbacks, int arrowsFired, int rifleShots, int targetingFailures,
+                               int natoPlayerSeconds, int edcPlayerSeconds, int spectatorSeconds, int watcherSeconds) {}
+
+    public static Optional<RoundSummary> lastRound(ServerLevel level) {
+        if (!level.getServer().isSameThread()) throw new IllegalStateException("Read results on the server thread");
+        return battle == null && lastLevel.get() == level ? Optional.ofNullable(lastRound) : Optional.empty();
+    }
+
+    private void finishRound() {
+        lastRound = battle.summary();
+        lastLevel = new java.lang.ref.WeakReference<>(battle.level);
+        menu.ended(battle);
+        battle = null;
+    }
+
     private void tick(ServerTickEvent.Post event) {
         if (battle == null || battle.level.getServer() != event.getServer()) return;
         if (event.getServer().isSingleplayer() && event.getServer().isPublished()) {
@@ -61,9 +81,8 @@ public final class BrokenAccord {
             if (before != battle.round.index()) menu.invalidate();
         }
         if (battle.closed) {
-            menu.ended(battle);
             result = battle.status();
-            battle = null;
+            finishRound();
         }
     }
 
@@ -91,6 +110,9 @@ public final class BrokenAccord {
         if (battle != null && event.getEntity() instanceof ServerPlayer player && player.level() == battle.level
                 && battle.team(player) != null && !player.isCreative() && !player.isSpectator()) {
             menu.invalidate();
+            battle.playerDeaths++;
+            if (event.getSource().getEntity() instanceof Soldier attacker && attacker.battle == battle
+                    && attacker.side != battle.team(player)) battle.playerCombatDeaths++;
             battle.round.death(battle.team(player));
         }
     }
@@ -123,12 +145,13 @@ public final class BrokenAccord {
         if (battle == null) return;
         battle.close("Stopped by player");
         result = "Stopped. " + battle.status();
-        menu.ended(battle);
-        battle = null;
+        finishRound();
     }
 
     private void reset() {
         menu.reset();
+        lastRound = null;
+        lastLevel.clear();
         if (battle != null) battle.close("Battle stopped");
         battle = null;
         plan.clear();

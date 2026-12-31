@@ -13,7 +13,7 @@ final class Targeting {
     private final ServerLevel level;
     private Method submit, drain, cancel;
     private boolean enabled;
-    int accepted, applied;
+    int accepted, applied, failures;
 
     Targeting(ServerLevel level) {
         this.level = level;
@@ -43,6 +43,7 @@ final class Targeting {
     }
 
     private void disable(Throwable error) {
+        failures++;
         enabled = false;
         BrokenAccord.LOG.warn("Using local targeting", error);
     }

@@ -1,8 +1,11 @@
 package dev.brokenaccord.profile;
 
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 import net.minecraft.client.Minecraft;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
@@ -18,10 +21,13 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 /** Opt-in hosted observer smoke trial. Never loaded as part of the production mod. */
 final class SpectatorDiagnostic {
     private static final long SEED = 21010074L;
+    private static final int SECTORS = 12;
     private static final String SAVE = "BA-spectator-diagnostic";
     private enum Phase { TITLE, LOAD, SETUP, WARMUP, MEASURE, DONE, FAILED }
     private volatile Phase phase = Phase.TITLE;
     private int warmup;
+    private volatile int lastSector;
+    private ObjectiveReader objectives;
     private Phase observed;
     private long observedAt;
     private long firstRender, nextRenderTrace;
@@ -120,7 +126,8 @@ final class SpectatorDiagnostic {
 
     // The logical server holds every live player reference and dispatches as the world owner.
     void server(ServerTickEvent.Post event) {
-        if (phase != Phase.SETUP && phase != Phase.WARMUP) return;
+        if (phase != Phase.SETUP && phase != Phase.WARMUP
+                && !(phase == Phase.MEASURE && event.getServer().getTickCount() % 20 == 0)) return;
         try {
             var server = event.getServer();
             if (!server.isSingleplayer() || server.isPublished() || server.getPlayerCount() != 1)
@@ -132,19 +139,69 @@ final class SpectatorDiagnostic {
                 throw new DiagnosticFailure("Unexpected spectator fixture");
             if (!player.isSpectator()) throw new DiagnosticFailure("Spectator mode required");
             if (phase == Phase.SETUP) {
-                // Flat preset surface at Y=-60. Extra sectors allow a short natural battle to continue.
-                for (int z = 0; z <= 96; z += 32) {
+                // Use the full supported route. The four-sector fixture finished during sampling.
+                for (int sector = 0; sector < SECTORS; sector++) {
+                    int z = sector * 32;
                     player.teleportTo(level, 0.5, -60, z + 0.5, 0, 0);
                     run(player, "ba sector 6");
                 }
                 run(player, "ba start 8 250 300");
+                objectives = new ObjectiveReader();
+                observeFront(player);
+                if (lastSector != 1) throw new DiagnosticFailure("Expected first objective");
                 phase = Phase.WARMUP;
+            } else if (phase == Phase.MEASURE) {
+                observeFront(player);
             } else if (++warmup >= 200) {
+                observeFront(player);
                 run(player, "ba_profile");
                 phase = Phase.MEASURE;
             }
         } catch (Exception failure) {
             fail(failure);
+        }
+    }
+
+    // Use Main's public read-only menu action on the server thread. Resolve it once
+    // per fixture so the observer can still be compiled independently of Main.
+    private static final class ObjectiveReader {
+        private final Method handle, view, objective, sector, count;
+        private final Object read;
+
+        ObjectiveReader() throws ReflectiveOperationException {
+            var menu = Class.forName("org.brokenaccord.BattleMenu");
+            var action = Class.forName(menu.getName() + "$Action");
+            var snapshot = Class.forName(menu.getName() + "$View");
+            handle = menu.getMethod("handle", MinecraftServer.class, UUID.class, snapshot, action,
+                    Class.forName(menu.getName() + "$Settings"));
+            read = action.getField("READ").get(null);
+            view = handle.getReturnType().getMethod("view");
+            objective = snapshot.getMethod("objective");
+            sector = objective.getReturnType().getMethod("sector");
+            count = objective.getReturnType().getMethod("count");
+        }
+
+        int current(ServerPlayer player) throws ReflectiveOperationException {
+            var reply = handle.invoke(null, player.serverLevel().getServer(), player.getUUID(), null, read, null);
+            var front = objective.invoke(view.invoke(reply));
+            if (front == null) return 0; // Match may already be closed.
+            int index = (int)sector.invoke(front);
+            if ((int)count.invoke(front) != SECTORS || index < 1 || index > SECTORS)
+                throw new DiagnosticFailure("Unexpected objective route");
+            return index;
+        }
+    }
+
+    private void observeFront(ServerPlayer player) {
+        if (objectives == null || phase == Phase.FAILED || phase == Phase.DONE) return;
+        try {
+            int sector = objectives.current(player);
+            if (sector > 0 && sector != lastSector) {
+                lastSector = sector;
+                System.out.printf("BA_SPECTATOR_FRONT sector=%d sectors=%d%n", sector, SECTORS);
+            }
+        } catch (ReflectiveOperationException failure) {
+            throw new DiagnosticFailure("Objective read failed " + failure.getClass().getSimpleName());
         }
     }
 
@@ -157,7 +214,8 @@ final class SpectatorDiagnostic {
     void finished(String reason) {
         if (phase != Phase.MEASURE) return;
         if ("elapsed".equals(reason)) {
-            System.out.println("BA_SPECTATOR_DONE bots=8 sectors=4 warmup=200");
+            System.out.printf("BA_SPECTATOR_DONE bots=8 sectors=%d warmup=200 lastSector=%d end=elapsed%n",
+                    SECTORS, lastSector);
             phase = Phase.DONE;
         } else fail(new DiagnosticFailure(reason));
     }
@@ -168,7 +226,7 @@ final class SpectatorDiagnostic {
 
     private void fail(Exception failure) {
         String reason = failure instanceof DiagnosticFailure ? failure.getMessage() : failure.getClass().getName();
-        System.err.println("BA_SPECTATOR_FAILED phase=" + phase + " cause=" + reason);
+        System.err.println("BA_SPECTATOR_FAILED phase=" + phase + " lastSector=" + lastSector + " cause=" + reason);
         phase = Phase.FAILED;
     }
 }

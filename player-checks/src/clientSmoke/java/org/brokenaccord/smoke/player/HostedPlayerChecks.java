@@ -1,0 +1,259 @@
+package org.brokenaccord.smoke.player;
+
+import com.mojang.logging.LogUtils;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.screens.DeathScreen;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.storage.LevelResource;
+import org.brokenaccord.BattleMenu;
+import org.brokenaccord.BattleMenu.*;
+import org.slf4j.Logger;
+
+/**
+ * Driven only by HostedClientSmoke between the active frame and the pause menu.
+ * Attribute scripted melee damage to live soldiers. No gun, projectile or AI firing assertions.
+ */
+public final class HostedPlayerChecks {
+    private static final Logger LOG = LogUtils.getLogger();
+    private enum Phase { DAMAGE, DEATH_SCREEN, RESPAWN, VERIFY }
+    private int completed;
+    private Phase phase;
+    private LocalPlayer original;
+    private Trial trial;
+    private CompletableFuture<Boolean> pending;
+
+    public void begin(Minecraft mc, View active) throws IOException {
+        require(Boolean.getBoolean("brokenaccord.clientSmoke") && "true".equals(System.getenv("GITHUB_ACTIONS"))
+                && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                && "Linux".equals(System.getenv("RUNNER_OS")), "Hosted smoke only");
+        Path home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
+        var server = mc.getSingleplayerServer();
+        require(server != null && home.equals(mc.gameDirectory.toPath().toRealPath())
+                && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
+                && home.getFileName().toString().startsWith("ba-client-")
+                && home.resolve("saves").equals(server.getWorldPath(LevelResource.ROOT).toRealPath().getParent()),
+                "Outside the disposable client");
+        require(phase == null && completed < 2 && active.stage() == Stage.ACTIVE
+                && active.role() == (completed == 0 ? Role.NATO : Role.EDC)
+                && mc.player != null && mc.player.isAlive() && mc.screen == null, "Unexpected deployment");
+        original = mc.player;
+        trial = new Trial(server, original.getUUID(), active);
+        phase = Phase.DAMAGE;
+        LOG.info("BA_CLIENT PLAYER begin role={} scripted=true keepInventory={}", active.role(), trial.keep);
+    }
+
+    /** Return true while the driver must leave the screen and inputs to this helper. */
+    public boolean tick(Minecraft mc) {
+        try {
+            require(mc.getSingleplayerServer() == trial.server && System.nanoTime() - trial.deadline < 0,
+                    "World changed or 45s timeout in " + phase);
+            switch (phase) {
+                case DAMAGE -> {
+                    if (pending == null) pending = trial.server.submit(trial::damage);
+                    if (!pending.isDone()) return true;
+                    if (pending.join()) phase = Phase.DEATH_SCREEN;
+                    pending = null;
+                }
+                case DEATH_SCREEN -> {
+                    if (!(mc.screen instanceof DeathScreen screen) || mc.getOverlay() != null) return true;
+                    // The combat-kill packet can open this screen before the last health update.
+                    require(mc.player == original, "Local player changed before respawn");
+                    if (!original.isDeadOrDying()) return true;
+                    String label = Component.translatable("deathScreen.respawn").getString();
+                    for (var child : screen.children()) {
+                        if (child instanceof AbstractButton button && button.active && button.visible
+                                && label.equals(button.getMessage().getString())) {
+                            require(screen.mouseClicked(button.getX() + button.getWidth() / 2.0,
+                                    button.getY() + button.getHeight() / 2.0, 0), "Respawn click rejected");
+                            phase = Phase.RESPAWN;
+                            break;
+                        }
+                    }
+                }
+                case RESPAWN -> {
+                    if (mc.screen != null || mc.getOverlay() != null || mc.player == null || mc.player == original
+                            || !mc.player.isAlive() || mc.isPaused()) return true;
+                    require(mc.player.getUUID().equals(trial.owner), "Local player identity changed");
+                    pending = trial.server.submit(trial::verify);
+                    phase = Phase.VERIFY;
+                }
+                case VERIFY -> {
+                    if (!pending.isDone()) return true;
+                    require(pending.join(), "Server verification failed");
+                    if (mc.screen != null || mc.getOverlay() != null || mc.isPaused() || mc.player == null
+                            || !mc.player.isAlive() || !kitMatches(mc.player, completed + 1)) return true;
+                    LOG.info("BA_CLIENT PLAYER respawn role={} clientKits={} supplyRejected=true", trial.role, completed + 1);
+                    pending = null;
+                    original = null;
+                    trial = null;
+                    phase = null;
+                    if (++completed == 2) {
+                        LOG.info("BA_CLIENT PLAYER PASS scripted=true roles=NATO,EDC allyBlocked=2 enemyHurt=2 deaths=2 respawns=2 ticketCosts=1,0 duplicateKits=0");
+                    }
+                    return false;
+                }
+            }
+            return true;
+        } catch (RuntimeException failure) {
+            trial.server.execute(trial::restore);
+            throw new IllegalStateException("PLAYER role=" + trial.role + " phase=" + phase + " " + failure, failure);
+        }
+    }
+
+    // Only immutable inputs cross to the integrated server. All mutable trial state stays there.
+    private static final class Trial {
+        final MinecraftServer server;
+        final UUID owner;
+        final Role role;
+        final boolean keep;
+        final View deployment;
+        final long deadline = System.nanoTime() + 45_000_000_000L;
+        private ServerPlayer dead;
+        private boolean ruleChanged;
+
+        Trial(MinecraftServer server, UUID owner, View deployment) {
+            this.server = server;
+            this.owner = owner;
+            this.deployment = deployment;
+            role = deployment.role();
+            keep = role == Role.EDC;
+        }
+
+        private View read() {
+            require(server.isSameThread() && System.nanoTime() - deadline < 0
+                    && "Broken Accord Demo".equals(server.getWorldData().getLevelName()), "Expected private demo");
+            // The production read also verifies private single-player ownership and a running server.
+            Reply reply = BattleMenu.handle(server, owner, null, Action.READ, null);
+            View view = reply.view();
+            require(reply.accepted() && view.stage() == Stage.ACTIVE && view.role() == role
+                    && view.objective() != null && view.objective().sector() == 1
+                    && view.route().equals(deployment.route()), "Lost active faction or front");
+            return view;
+        }
+
+        private Pillager soldier(ServerPlayer player, Role side) {
+            return player.serverLevel().getEntitiesOfClass(Pillager.class, player.getBoundingBox().inflate(64),
+                    bot -> bot.isAlive() && bot.getClass().getName().equals("org.brokenaccord.Soldier")
+                            && bot.getCustomName() != null && side.name().equals(bot.getCustomName().getString()))
+                    .stream().findFirst().orElse(null);
+        }
+
+        // One server task brackets both hits and death. No battle tick can debit a bot in between.
+        boolean damage() {
+            View before = read();
+            ServerPlayer player = server.getPlayerList().getPlayer(owner);
+            require(before.revision().equals(deployment.revision()) && player.isAlive()
+                    && before.allows(Action.REDEPLOY) && !player.isCreative() && !player.isSpectator(),
+                    "Expected living deployed player");
+            // Let ordinary spawn protection and hurt cooldown expire without editing either.
+            if (player.tickCount < 65 || player.invulnerableTime > 0) return false;
+            Pillager ally = soldier(player, role);
+            Pillager enemy = soldier(player, keep ? Role.NATO : Role.EDC);
+            if (ally == null || enemy == null) return false;
+            require(ally.isAlliedTo(player) && !enemy.isAlliedTo(player), "Incorrect faction recognition");
+            require(kitMatches(player, keep ? 2 : 1), "Unexpected pre-death inventory");
+            var rule = player.serverLevel().getGameRules().getRule(GameRules.RULE_KEEPINVENTORY);
+            require(!rule.get(), "Demo must start with normal inventory loss");
+            float health = player.getHealth();
+            require(health > 2 && !player.hurt(player.damageSources().mobAttack(ally), 2)
+                    && player.getHealth() == health, "Friendly hit was not blocked");
+            var attack = player.damageSources().mobAttack(enemy);
+            require(player.hurt(attack, 2) && player.isAlive() && player.getHealth() < health,
+                    "Enemy hit did not reduce health");
+            float hurt = player.getHealth();
+            int tickets = before.objective().tickets();
+            require(tickets > 1 && read().objective().tickets() == tickets, "Invalid tickets before lethal hit");
+
+            if (keep) {
+                ruleChanged = true;
+                rule.set(true, server);
+            } else {
+                // Keep genuine death drops well away from both deployment areas and the next kit.
+                Point front = before.route().getFirst();
+                Direction lateral = Direction.byName(front.facing()).getClockWise();
+                player.teleportTo(player.serverLevel(), front.x() + 0.5 + 18 * lateral.getStepX(), front.y(),
+                        front.z() + 0.5 + 18 * lateral.getStepZ(), player.getYRot(), 0);
+            }
+            // A larger hit clears the remaining health even with vanilla's same-tick hurt cooldown.
+            require(player.hurt(attack, 1000) && player.isDeadOrDying(), "Enemy lethal hit failed");
+            dead = player;
+            int remaining = read().objective().tickets();
+            require(tickets - remaining == (keep ? 0 : 1), "Ticket mismatch " + tickets + " -> " + remaining);
+            require(kitMatches(player, keep ? 2 : 0), "Incorrect inventory at death");
+            LOG.info("BA_CLIENT PLAYER death role={} source=mobAttack allyBlocked=true health={}->{} tickets={}->{} keepInventory={}",
+                    role, health, hurt, tickets, remaining, keep);
+            return true;
+        }
+
+        boolean verify() {
+            try {
+                View live = read();
+                ServerPlayer player = server.getPlayerList().getPlayer(owner);
+                require(player != dead && player.isAlive() && !player.isRemoved()
+                        && live.allows(Action.REDEPLOY) && !live.revision().equals(deployment.revision()),
+                        "No live replacement on the same side");
+                require(player.serverLevel().getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY) == keep,
+                        "Inventory rule changed during respawn");
+                Point front = live.route().getFirst();
+                Direction forward = Direction.byName(front.facing());
+                double distance = (player.getX() - front.x() - 0.5) * forward.getStepX()
+                        + (player.getZ() - front.z() - 0.5) * forward.getStepZ();
+                require(Math.abs(distance - (keep ? 1 : -1) * (front.radius() + 7)) <= 4.5,
+                        "Wrong deployment side after respawn");
+                Pillager ally = soldier(player, role);
+                require(ally != null && ally.isAlliedTo(player), "Ally lost the respawned player");
+                int kits = keep ? 2 : 1;
+                require(kitMatches(player, kits) && !live.allows(Action.SUPPLY), "Wrong kit or supply still available");
+                Reply retry = BattleMenu.handle(server, owner, live, Action.SUPPLY, live.settings());
+                require(!retry.accepted() && live.revision().equals(retry.view().revision())
+                        && retry.message().equals(live.reason(Action.SUPPLY)) && kitMatches(player, kits),
+                        "Duplicate supply was not refused cleanly");
+                return true;
+            } finally {
+                restore();
+            }
+        }
+
+        void restore() {
+            if (ruleChanged) {
+                server.overworld().getGameRules().getRule(GameRules.RULE_KEEPINVENTORY).set(false, server);
+                ruleChanged = false;
+            }
+        }
+    }
+
+    // The second deployment already carries the first round's kit. Include all slots and
+    // enforce exact stack sizes so a merged ammo grant cannot hide behind a free-slot count.
+    private static boolean kitMatches(Player player, int expected) {
+        boolean compat = Boolean.getBoolean("brokenaccord.expectCompat");
+        int weapons = 0, supplies = 0;
+        var inventory = player.getInventory();
+        for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+            var stack = inventory.getItem(slot);
+            if (stack.isEmpty()) continue;
+            boolean tacz = "tacz".equals(BuiltInRegistries.ITEM.getKey(stack.getItem()).getNamespace());
+            if ((compat ? tacz : stack.is(Items.BOW)) && stack.getCount() == 1) weapons++;
+            else if ((compat ? tacz : stack.is(Items.ARROW)) && stack.getCount() == (compat ? 30 : 32)) supplies++;
+            else return false;
+        }
+        return weapons == expected && supplies == expected;
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) throw new IllegalStateException(message);
+    }
+}

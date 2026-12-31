@@ -30,9 +30,24 @@ rc=0
     cd main
     timeout -k 30s 16m xvfb-run -a -s '-screen 0 1280x720x24' bash gradlew --no-daemon \
         --max-workers=2 -PbaProfile -PcompatDir="$mods" runClient
-) 2>&1 | tee "$log" | awk '/BA_SPECTATOR_|BA_PROFILE_/ {print; fflush()}' | tee "$out/trace.log" || rc=$?
+) 2>&1 | tee "$log" | awk '
+    /BA_SPECTATOR_|BA_PROFILE_/ {print; fflush()}
+    /Broken Accord ended \[/ {
+        # Retain only known outcomes and the final sector. Never echo the raw battle log.
+        reason = ""
+        if (/NATO wins \| All sectors taken/) reason = "captured"
+        if (/EDC wins \| No reinforcements/) reason = "tickets"
+        if (/EDC wins \| Time expired/) reason = "time"
+        if (reason != "" && match($0, /Sector [0-9]+\/12 /)) {
+            sector = substr($0, RSTART + 7, RLENGTH - 11)
+            print "BA_SPECTATOR_OUTCOME sector=" sector " end=" reason
+            fflush()
+        }
+    }
+' | tee "$out/trace.log" || rc=$?
 if (( rc != 0 )) || grep -q 'BA_SPECTATOR_FAILED' "$log" ||
-        ! grep -Fq 'BA_SPECTATOR_DONE bots=8 sectors=4 warmup=200' "$log"; then
+        ! grep -Fq 'BA_SPECTATOR_FRONT sector=1 sectors=12' "$log" ||
+        ! grep -Eq 'BA_SPECTATOR_DONE bots=8 sectors=12 warmup=200 lastSector=([1-9]|1[0-2]) end=elapsed' "$log"; then
     # Only bounded failure categories. Do not print JVM classpaths, saves or launcher arguments.
     awk '/OutOfMemoryError|GC overhead limit|Cannot allocate memory/ {oom=1}
          /\.java:[0-9]+: error:|Compilation failed/ {compile=1}

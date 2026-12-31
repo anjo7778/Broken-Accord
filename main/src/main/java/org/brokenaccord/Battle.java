@@ -29,7 +29,8 @@ final class Battle {
     private final List<Slot> slots = new ArrayList<>();
     private ChunkPos held;
     private int ticks;
-    int deaths, hits, spawns, replacements;
+    int deaths, hits, spawns, replacements, playerDeaths, playerCombatDeaths;
+    private int remainingArrows, remainingSoldiers;
     int natoDeployed, edcDeployed, natoOnPoint, edcOnPoint, contestedSeconds;
     int natoKills, edcKills;
     long ordersIssued, fallbackScans, localTargets, providerTargets;
@@ -66,6 +67,16 @@ final class Battle {
                 "spectatorSeconds", (long) spectatorSeconds, "watcherSeconds", (long) watcherSeconds);
     }
 
+    BrokenAccord.RoundSummary summary() {
+        if (!closed) throw new IllegalStateException("Round still running");
+        var winner = round.winner() == null ? BattleMenu.Role.NONE
+                : round.winner() == Side.NATO ? BattleMenu.Role.NATO : BattleMenu.Role.EDC;
+        return new BrokenAccord.RoundSummary(matchId, winner, natoDeployed, edcDeployed,
+                playerDeaths, playerCombatDeaths, remainingSoldiers, remainingArrows,
+                weapons.fallbacks, weapons.arrows, weapons.shots, targeting.failures,
+                natoPlayerSeconds, edcPlayerSeconds, spectatorSeconds, watcherSeconds);
+    }
+
     int elapsedSeconds() { return ticks / 20; }
     Sector front() { return sectors.get(round.index()); }
 
@@ -77,11 +88,17 @@ final class Battle {
 
     private void release() {
         for (Slot slot : slots) {
-            if (slot.soldier != null && slot.soldier.isAlive()) slot.soldier.discard();
+            if (slot.soldier != null && slot.soldier.isAlive()) {
+                slot.soldier.discard();
+                if (!slot.soldier.isRemoved()) remainingSoldiers++;
+            }
             slot.soldier = null;
             slot.due = ticks + 20;
         }
-        arrows.forEach(Arrow::discard);
+        for (Arrow arrow : arrows) {
+            arrow.discard();
+            if (!arrow.isRemoved()) remainingArrows++;
+        }
         arrows.clear();
         level.getChunkSource().removeRegionTicket(FRONT, held, 4, held, true);
     }

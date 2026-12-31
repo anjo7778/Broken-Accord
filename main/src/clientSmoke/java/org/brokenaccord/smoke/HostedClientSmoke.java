@@ -19,8 +19,10 @@ import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import org.brokenaccord.BattleMenu.*;
+import org.brokenaccord.BrokenAccord;
 import org.brokenaccord.client.BattleClient;
 import org.brokenaccord.smoke.accessibility.HostedMenuChecks;
+import org.brokenaccord.smoke.player.HostedPlayerChecks;
 import org.slf4j.Logger;
 
 /** GitHub Actions development client only. Drives real widgets and observes the local server. */
@@ -28,13 +30,14 @@ import org.slf4j.Logger;
 public final class HostedClientSmoke {
     private static final Logger LOG = LogUtils.getLogger();
     private enum Step {
-        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, MENU, END, STOPPED,
+        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED, MENU, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN, DONE
     }
     private static final Role[] ROLES = { Role.NATO, Role.EDC, Role.SPECTATE };
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
     private static final HostedMenuChecks ACCESS = new HostedMenuChecks();
+    private static final HostedPlayerChecks PLAYER = new HostedPlayerChecks();
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
     private static long visibleSince;
@@ -45,6 +48,8 @@ public final class HostedClientSmoke {
     private static java.util.List<Point> observerRoute;
     private static java.util.UUID firstResult;
     private static double cameraY;
+    private static long previousMatch;
+    private static CompletableFuture<BrokenAccord.RoundSummary> summary;
 
     private HostedClientSmoke() {}
 
@@ -125,6 +130,25 @@ public final class HostedClientSmoke {
                 if (run == 0) ACCESS.accepted();
                 LOG.info("BA_CLIENT role={} sector={} issuedSlots={} pausedSetup=true", role, view.objective().sector(), expected);
                 capture(mc);
+                if (role == Role.NATO || role == Role.EDC) {
+                    PLAYER.begin(mc, view);
+                    next(Step.PLAYER_CHECK);
+                    return;
+                }
+                KeyMapping.click(menu.getDefaultKey());
+                next(Step.MENU);
+            }
+            case PLAYER_CHECK -> {
+                if (PLAYER.tick(mc)) return;
+                next(Step.REJOINED);
+            }
+            case REJOINED -> {
+                // The HUD drops its previous view when the local player instance changes.
+                if (Util.getMillis() - started < 350 || mc.screen != null || mc.isPaused()) return;
+                View view = read();
+                if (view == null) return;
+                require(view.stage() == Stage.ACTIVE && view.role() == role && view.allows(Action.REDEPLOY)
+                        && !view.allows(Action.SUPPLY), "Lost the respawned role or kit");
                 KeyMapping.click(menu.getDefaultKey());
                 next(Step.MENU);
             }
@@ -140,6 +164,7 @@ public final class HostedClientSmoke {
                 if (view == null) return;
                 require(view.stage() == Stage.SETUP && view.role() == Role.NONE && view.objective() == null,
                         "Battle did not stop " + view);
+                if (!verifiedRound(mc, Role.NONE, run < 2 ? 1 : 0)) return;
                 if (++run < ROLES.length) {
                     KeyMapping.click(menu.getDefaultKey());
                     next(Step.SETUP);
@@ -237,6 +262,7 @@ public final class HostedClientSmoke {
                         && (result.winner() == Role.NATO && result.sectorsTaken() == 2
                         || result.winner() == Role.EDC && result.sectorsTaken() < 2),
                         "Invalid natural result " + view);
+                if (!verifiedRound(mc, result.winner(), 0)) return;
                 boolean first = step == Step.RESULT;
                 require(first || !view.revision().equals(firstResult), "Replay reused the old result");
                 if (first) firstResult = view.revision();
@@ -254,6 +280,29 @@ public final class HostedClientSmoke {
             }
             case DONE -> { }
         }
+    }
+
+    private static boolean verifiedRound(Minecraft mc, Role winner, int expectedDeaths) {
+        if (summary == null) {
+            var server = mc.getSingleplayerServer();
+            summary = server.submit(() -> BrokenAccord.lastRound(server.overworld()).orElseThrow());
+        }
+        var row = summary.getNow(null);
+        if (row == null) return false;
+        require(row.winner() == winner && row.playerDeaths() == expectedDeaths
+                && row.playerCombatDeaths() == expectedDeaths && row.matchId() > 0
+                && (previousMatch == 0 || row.matchId() == previousMatch + 1)
+                && row.natoDeployed() == 8 && row.edcDeployed() == 8
+                && row.remainingSoldiers() == 0 && row.remainingArrows() == 0
+                && row.soldierFallbacks() == 0 && row.targetingFailures() == 0
+                && (!MODS || row.arrowsFired() == 0)
+                && (winner == Role.NONE || row.spectatorSeconds() > 0 && row.natoPlayerSeconds() == 0
+                        && row.edcPlayerSeconds() == 0 && row.watcherSeconds() == 0),
+                "Unexpected final observations " + row);
+        previousMatch = row.matchId();
+        LOG.info("BA_CLIENT SUMMARY {}", row);
+        summary = null;
+        return true;
     }
 
     private static boolean kitVisible(Minecraft mc) {

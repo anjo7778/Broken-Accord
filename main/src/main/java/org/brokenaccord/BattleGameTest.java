@@ -36,6 +36,7 @@ public final class BattleGameTest {
         BrokenAccord.LOG.info("BA_GAME_TEST starting {} vs {}", bots, bots);
         Battle battle = new Battle(helper.getLevel(), route(helper), bots, 30, 35);
         BrokenAccord.battle = battle;
+        helper.assertTrue(BrokenAccord.lastRound(helper.getLevel()).isEmpty(), "Stale result at start");
         var opening = BrokenAccord.profileCounters(helper.getLevel());
         helper.assertTrue(opening.get("matchId") > 0 && opening.get("botsPerSide") == bots
                 && opening.get("orders") == 0, "Invalid initial battle counters");
@@ -62,6 +63,14 @@ public final class BattleGameTest {
             helper.assertTrue(battle.closed && battle.round.winner() != null, "No natural winner");
             helper.assertTrue(BrokenAccord.battle == null, "Active match leaked");
             helper.assertTrue(BrokenAccord.profileCounters(helper.getLevel()).isEmpty(), "Counters leaked after match");
+            var summary = BrokenAccord.lastRound(helper.getLevel()).orElseThrow();
+            helper.assertTrue(summary.matchId() == opening.get("matchId") && summary.winner().name().equals(battle.round.winner().name())
+                    && summary.natoDeployed() == bots && summary.edcDeployed() == bots
+                    && summary.playerDeaths() == 0 && summary.playerCombatDeaths() == 0
+                    && summary.remainingSoldiers() == 0 && summary.remainingArrows() == 0
+                    && summary.soldierFallbacks() == 0 && summary.targetingFailures() == 0
+                    && summary.rifleShots() == battle.weapons.shots && summary.arrowsFired() == battle.weapons.arrows,
+                    "Invalid post-battle summary " + summary);
             helper.assertTrue(battle.natoDeployed == bots && battle.edcDeployed == bots, "Both squads must deploy every slot");
             helper.assertTrue(battle.hits > 0 && battle.deaths > 0, "No combat hits or casualties");
             if (compat) {
@@ -153,6 +162,7 @@ public final class BattleGameTest {
             helper.runAfterDelay(start, () -> {
                 helper.assertTrue(BrokenAccord.battle == null, "Restart overlapped prior round");
                 BrokenAccord.battle = new Battle(level, sectors, 1, 10, 30);
+                helper.assertTrue(BrokenAccord.lastRound(level).isEmpty(), "Old result visible during replay");
                 helper.assertTrue(ids.add(BrokenAccord.profileCounters(level).get("matchId")), "Reused a round ID");
             });
             helper.runAfterDelay(start + 12, () -> {
@@ -163,6 +173,11 @@ public final class BattleGameTest {
             helper.runAfterDelay(start + 22, () -> {
                 helper.assertTrue(BrokenAccord.battle == null && BrokenAccord.profileCounters(level).isEmpty(),
                         "Stopped round still exposed");
+                var stopped = BrokenAccord.lastRound(level).orElseThrow();
+                helper.assertTrue(stopped.winner() == BattleMenu.Role.NONE && ids.contains(stopped.matchId())
+                        && stopped.natoDeployed() == 1 && stopped.edcDeployed() == 1
+                        && stopped.remainingSoldiers() == 0 && stopped.remainingArrows() == 0,
+                        "Invalid stop summary " + stopped);
                 assertClear(helper, first);
             });
         }

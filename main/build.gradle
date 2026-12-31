@@ -34,6 +34,7 @@ if (smoke || profile) {
 if (smoke) {
     sourceSets.main.java.srcDir 'src/clientSmoke/java'
     sourceSets.main.java.srcDir '../accessibility/src/clientSmoke/java'
+    sourceSets.main.java.srcDir '../player-checks/src/clientSmoke/java'
 }
 
 def compatDir = providers.gradleProperty('compatDir')
@@ -98,6 +99,7 @@ if (!smoke) {
         dependsOn classes
         source fileTree('src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../accessibility/src/clientSmoke/java') { include '**/*.java' }
+        source fileTree('../player-checks/src/clientSmoke/java') { include '**/*.java' }
         classpath = sourceSets.main.output + sourceSets.main.compileClasspath
         destinationDirectory = layout.buildDirectory.dir('clientSmoke/classes')
         javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }

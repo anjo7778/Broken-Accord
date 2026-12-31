@@ -72,6 +72,7 @@ def inspect_jar(project):
     path = Path(project, "build/libs", filename)
     prefix = "org/brokenaccord/" if main else "dev/brokenaccord/performance/"
     classes = (("BrokenAccord", "Soldier", "Battle", "Weapons", "ShotPolicy", "Rifleman",
+                "BrokenAccord$RoundSummary",
                 "BattleMenu", "MenuController", "client/BattleClient", "client/ui/BattleUi",
                 "client/editor/BattlefieldEditorScreen", "client/editor/BattlefieldMap",
                 "client/editor/BattlefieldDraft", "client/editor/EditorGateway",
@@ -227,7 +228,8 @@ def smoke_outputs(build):
         require(not (build / "classes/java" / source_set / package).exists(),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
-    for name in ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks"):
+    for name in ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks",
+                 "player/HostedPlayerChecks"):
         path = build / "clientSmoke/classes" / package / f"{name}.class"
         require(path.is_file() and path.stat().st_size > 0,
                 f"Missing compileClientSmoke output for {name}")

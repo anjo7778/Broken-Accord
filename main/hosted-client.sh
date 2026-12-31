@@ -70,6 +70,8 @@ done
 echo "::group::Menu accessibility frames for remote review"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --layouts "${layouts[@]}"
 echo "::endgroup::"
+grep -Fq 'BA_CLIENT PLAYER PASS scripted=true roles=NATO,EDC allyBlocked=2 enemyHurt=2 deaths=2 respawns=2 ticketCosts=1,0 duplicateKits=0' "$output/steps.log" || exit 1
+[[ $(grep -Fc 'BA_CLIENT SUMMARY ' "$output/steps.log") == 5 ]] || exit 1
 grep -Fq 'BA_CLIENT OBSERVER PASS ascent=true results=2 replay=1 issuedSlots=0' "$output/steps.log" || exit 1
 observer=()
 for image in SHORT_CLOCK OBSERVE CONFIRM_CAMERA CAMERA FLIGHT RESULT REPLAY REPLAY_ACTIVE REPLAY_RESULT; do
