@@ -141,6 +141,17 @@ public final class HostedLanePair {
             }
         }
 
+        private record Movement(UUID actor, int tick, net.minecraft.world.phys.Vec3 destination,
+                                boolean cover, boolean repath, boolean requested, boolean accepted) {}
+        private Movement movement;
+
+        @Override public void orderedAttempt(Soldier shooter, net.minecraft.world.phys.Vec3 destination,
+                                             boolean cover, boolean repath, boolean requested, boolean accepted) {
+            if (movement != null) throw new IllegalStateException("Overlapping lane attempts");
+            movement = new Movement(shooter.getUUID(), audit.now(), destination, cover, repath, requested, accepted);
+            before(shooter);
+        }
+
         @Override public void before(Soldier shooter) {
             // Independent live query on both arms. Exclude it and ammo reads from shot timing.
             expected = new HashSet<>();
@@ -172,6 +183,8 @@ public final class HostedLanePair {
 
         @Override public void after(Soldier shooter) {
             attempts.add(System.nanoTime() - start);
+            Movement order = movement;
+            movement = null;
             var w = battle.weapons;
             int fired = w.shots + w.arrows - shots;
             audit.end(fired == 1);
@@ -221,6 +234,7 @@ public final class HostedLanePair {
                     failures++;
                     return;
                 }
+                reciprocal(shooter, order);
                 boolean predicted = decision.reason() == LaneDecision.Reason.FRIENDLY_CROSSING;
                 if (predicted) crossing++; else inLane++;
                 if ((predicted ? crossing : inLane) == 1) {
@@ -232,6 +246,65 @@ public final class HostedLanePair {
             } else if (fired == 1 && waiting.remove(shooter.getUUID())) resumed++;
         }
 
+        // Logged after the measured attempt. Keep only this order tick and no entity references.
+        private final HashMap<UUID, Waiting> peers = new HashMap<>();
+        private int peerTick = -1;
+        private record Waiting(UUID blocker, String row) {}
+
+        private static String mm(net.minecraft.world.phys.Vec3 v) {
+            return Math.round(v.x * 1000) + "," + Math.round(v.y * 1000) + "," + Math.round(v.z * 1000);
+        }
+
+        private static String mm(org.brokenaccord.firelane.Point3 v) {
+            return Math.round(v.x() * 1000) + "," + Math.round(v.y() * 1000) + "," + Math.round(v.z() * 1000);
+        }
+
+        private void reciprocal(Soldier shooter, Movement order) {
+            int tick = audit.now();
+            if (tick != peerTick) {
+                peers.clear();
+                peerTick = tick;
+            }
+            var id = shooter.getUUID();
+            var blocker = decision.friendly();
+            var target = shooter.getTarget();
+            var lane = sample.sample();
+            var lanes = battle.lanes;
+            var direct = lanes.guardExpandedBow ? lanes.unextended : decision;
+            boolean extended = lanes.guardExpandedBow && lanes.checkedFirstStep;
+            if (battle.squads != null || target == null || peers.size() >= 16 || peers.containsKey(id)
+                    || order == null || order.tick() != tick || !order.actor().equals(id)
+                    || direct == null || lane.tick() != battle.level.getGameTime() || !decision.equals(lanes.last))
+                throw new IllegalStateException("Missing same-tick lane or movement observation");
+            var self = lane.bodies().stream().filter(b -> id.equals(b.id())).findFirst().orElseThrow();
+            var body = lane.bodies().stream().filter(b -> blocker.equals(b.id())).findFirst().orElseThrow();
+            int slot = slots.entrySet().stream().filter(e -> id.equals(e.getValue()) && e.getKey().team() == shooter.side)
+                    .findFirst().orElseThrow().getKey().number();
+            var nav = shooter.getNavigation();
+            var path = nav.getPath();
+            String goal = path == null ? "none" : mm(net.minecraft.world.phys.Vec3.atBottomCenterOf(path.getTarget()));
+            String row = "BA_LANE_PAIR RECIPROCAL match=" + match + " sector=" + (battle.round.index() + 1)
+                    + " tick=" + tick + " world=" + lane.tick() + " seq=" + attempts.size()
+                    + " side=" + shooter.side + " slot=" + slot
+                    + " shooter=" + id + " blocker=" + blocker + " target=" + target.getUUID()
+                    + " direct=" + direct.action() + " directReason=" + direct.reason()
+                    + " firstStep=" + extended + " verdict=" + decision.action() + " reason=" + decision.reason()
+                    + " muzzle=" + mm(lane.shot().start()) + " end=" + mm(lane.shot().end())
+                    + " aim=" + mm(target.getBoundingBox().getCenter())
+                    + " lower=" + mm(body.min()) + " upper=" + mm(body.max()) + " blockerMotion=" + mm(body.velocity())
+                    + " feet=" + mm(shooter.position()) + " velocity=" + mm(self.velocity())
+                    + " destination=" + mm(order.destination()) + " cover=" + order.cover() + " repath=" + order.repath()
+                    + " requested=" + order.requested() + " accepted=" + order.accepted()
+                    + " navDone=" + nav.isDone() + " navGoal=" + goal
+                    + " node=" + (path == null ? -1 : path.getNextNodeIndex());
+            var other = peers.get(blocker);
+            peers.put(id, new Waiting(blocker, row));
+            if (other != null && id.equals(other.blocker())) {
+                BrokenAccord.LOG.info(other.row());
+                BrokenAccord.LOG.info(row);
+            }
+        }
+
         long p95(List<Long> values) {
             if (values.isEmpty()) return 0;
             values.sort(Long::compare);
@@ -239,6 +312,8 @@ public final class HostedLanePair {
         }
 
         void finish() {
+            peers.clear();
+            if (movement != null) failures++;
             var w = battle.weapons;
             var lanes = battle.lanes;
             int rechecks = guarded ? lanes.rechecks : 0;

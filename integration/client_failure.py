@@ -8,6 +8,7 @@ import sys
 
 def summarize(lines):
     traces = deque(maxlen=6)
+    diagnostics = {}
     markers = 0
     last = "none"
     errors = 0
@@ -16,9 +17,17 @@ def summarize(lines):
             markers += 1
         if "/ERROR]" in line or "/FATAL]" in line:
             errors += 1
-        for step in ("compileJava", "downloadAssets", "prepareClientRun", "runClient"):
-            if line.startswith("> Task :" + step):
-                last = step
+        task = re.match(r"^> Task :(compileJava|compileClientSmoke|downloadAssets|prepareClientRun|runClient)(?=\s|$)", line)
+        if task:
+            last = task[1]
+        # Gradle repeats javac errors in the failure summary. Keep unique project
+        # source locations and a fixed category, never the path or diagnostic text.
+        if len(diagnostics) < 6 and ".java:" in line and ": error:" in line:
+            source = re.match(r"^\s*/[^:\r\n]+/src/(?:main|clientSmoke)/java/org/brokenaccord/"
+                              r"(?:[\w$]+/)*([A-Za-z_$][A-Za-z0-9_$]{0,119}\.java):([1-9]\d{0,7}): error: (.*)", line)
+            if source:
+                kind = "missing_symbol" if source[3].startswith("cannot find symbol") else "other"
+                diagnostics.setdefault((source[1], source[2], kind), None)
         # Only Java identifiers and line numbers. Drop messages, arguments and file paths.
         cause = re.match(r"^(?:Caused by: )?([\w.$]+(?:Exception|Error))(?::|\s*$)", line)
         if cause:
@@ -27,7 +36,8 @@ def summarize(lines):
             frame = re.match(r"^\s+at (?:[^\s(]+/)?([\w.$<>]+)\([\w$]+\.java:(\d+)\)", line)
             if frame:
                 traces[-1].append(f"{frame[1][:150]}:{frame[2][:8]}")
-    return [f"BA_LAUNCH_SUMMARY task={last} markers={markers} errors={errors}",
+    return [f"BA_LAUNCH_SUMMARY task={last} markers={markers} errors={errors + len(diagnostics)}",
+            *(f"BA_LAUNCH_COMPILE source={name}:{number} kind={kind}" for name, number, kind in diagnostics),
             *("BA_LAUNCH_TRACE " + " ".join(trace) for trace in traces)]
 
 

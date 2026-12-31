@@ -217,7 +217,7 @@ public final class HostedLanePairAudit {
         NeoForge.EVENT_BUS.register(this);
     }
 
-    private int now() { return Math.toIntExact(battle.level.getGameTime() - start); }
+    int now() { return Math.toIntExact(battle.level.getGameTime() - start); }
 
     void begin(Soldier actor) {
         if (current != null || stopped || sequence >= LIMIT) throw new IllegalStateException("Lane audit overflow");

@@ -29,7 +29,7 @@ rc=0
   timeout -k 30s 14m bash gradlew --no-daemon --console=plain --max-workers=2 "${args[@]}" runGameTestServer
 ) 2>&1 | tee "$BA_LANE_HOME/launch.log" | awk '
   match($0, /BA_LANE (START|HOLD|PASS|INCOMPLETE) [A-Za-z0-9_=. ]+$/) {print substr($0,RSTART); fflush()}
-  match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|CONTACT|UNKNOWN|AUDIT|NEAR|NEAR_DAMAGE|NEAR_END|NEAR_IMPACT|OVERLAP|HISTORY|HISTORY_END|HISTORIES|LIFETIME|LATER) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
+  match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|RECIPROCAL|CONTACT|UNKNOWN|AUDIT|NEAR|NEAR_DAMAGE|NEAR_END|NEAR_IMPACT|OVERLAP|HISTORY|HISTORY_END|HISTORIES|LIFETIME|LATER) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   match($0, /BA_BOW (START|HOLD|DECISION|RAY|IMPACT|FRAME|CONTACT|SHOT|PASS) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   /All 6 required tests passed/ {print "BA_LANE TESTS count=6"}
   /All 7 required tests passed/ {print "BA_LANE TESTS count=7"}
@@ -573,6 +573,53 @@ if pair:
                 and len(to_shot) == int(audit["discharged"]) and len(shots) == int(row["resumed"])
                 and max(to_shot, default=0) == int(audit["maxShotTicks"])):
             raise SystemExit("Incomplete hold history")
+        # Reconstruct both directed waits from the original hold groups independently.
+        held = {}
+        for group in delays:
+            for tick in range(int(group["first"]), int(group["last"]) + 1, 5):
+                key = (group["sector"], tick, group["shooter"], group["blocker"])
+                if key in held:
+                    raise SystemExit("Duplicate directed delay")
+                held[key] = group["target"]
+        mutual = {k: v for k, v in held.items() if (k[0], k[1], k[3], k[2]) in held}
+        seen_pairs = {}
+        ids_seen = set()
+        for rec in take("RECIPROCAL"):
+            key = (rec["sector"], int(rec["tick"]), rec["shooter"], rec["blocker"])
+            seq = int(rec["seq"])
+            if (key in seen_pairs or mutual.get(key) != rec["target"] or rec["side"] not in ("NATO", "EDC")
+                    or not 0 <= int(rec["slot"]) < 8 or not 0 < seq <= int(row["attempts"]) or seq in ids_seen
+                    or rec["verdict"] != "WAIT" or rec["reason"] not in ("FRIENDLY_IN_LANE", "FRIENDLY_CROSSING")
+                    or rec["cover"] != "false" or rec["repath"] != "false"
+                    or any(rec[k] not in ("true", "false") for k in ("requested", "accepted", "navDone", "firstStep"))
+                    or rec["requested"] == "false" and rec["accepted"] != "false"
+                    or int(rec["node"]) < -1 or (rec["navGoal"] == "none") != (int(rec["node"]) == -1)):
+                raise SystemExit("Invalid reciprocal wait evidence")
+            if rec["firstStep"] == "true":
+                if rifle or row["match"] != results[-1]["match"] or (rec["direct"], rec["directReason"]) != ("CLEAR", "LANE_CLEAR"):
+                    raise SystemExit("Unobserved first-step verdict")
+            elif rec["direct"] != "WAIT" or rec["directReason"] != rec["reason"]:
+                raise SystemExit("Missing direct verdict")
+            for field in ("feet", "velocity", "muzzle", "end", "aim", "lower", "upper", "blockerMotion", "destination", "navGoal"):
+                if field == "navGoal" and rec[field] == "none":
+                    continue
+                rec[field] = tuple(int(n) for n in rec[field].split(","))
+                if len(rec[field]) != 3:
+                    raise SystemExit("Missing reciprocal movement vector")
+            if any(lo >= hi for lo, hi in zip(rec["lower"], rec["upper"])):
+                raise SystemExit("Missing blocker bounds")
+            seen_pairs[key] = rec
+            ids_seen.add(seq)
+        if seen_pairs.keys() != mutual.keys():
+            raise SystemExit("Lost reciprocal wait observations")
+        for (sector, tick, shooter, blocker), rec in seen_pairs.items():
+            peer = seen_pairs[sector, tick, blocker, shooter]
+            if rec["world"] != peer["world"] or rec["side"] != peer["side"] or rec["slot"] == peer["slot"]:
+                raise SystemExit("Opposite waits crossed orders or sides")
+        same = sum(v == mutual[(k[0], k[1], k[3], k[2])] for k, v in mutual.items())
+        print("BA_LANE_PAIR RECIPROCAL_REVIEW match=" + row["match"], "directed=" + str(len(mutual)),
+              "sameTarget=" + str(same), "requested=" + str(sum(r["requested"] == "true" for r in seen_pairs.values())),
+              "accepted=" + str(sum(r["accepted"] == "true" for r in seen_pairs.values())))
         overlap, = take("OVERLAP")
         near, damage = take("NEAR"), take("NEAR_DAMAGE")
         expanded = row is results[-1] and not rifle
@@ -671,6 +718,8 @@ if pair:
               "noShotP95Ticks=" + str(p95(terminal)), "linkedContacts=" + str(len(contacts)),
               "uniqueProjectiles=" + str(len(unique)), "unknown=" + str(len(unknown)))
     active = {r["match"] for r in results[1:]} if not rifle else set()
+    if any(r["match"] not in {arm["match"] for arm in results[1:]} for r in records("RECIPROCAL")):
+        raise SystemExit("Foreign reciprocal observation")
     for kind in ("HISTORY", "HISTORY_END", "HISTORIES", "LIFETIME", "LATER"):
         if any(e["match"] not in active for e in records(kind)):
             raise SystemExit("Foreign arrow history")

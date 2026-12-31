@@ -51,7 +51,8 @@ final class Soldier extends Pillager {
 
     boolean order(Vec3 destination, LivingEntity enemy, Weapons weapons, boolean cover, boolean repath) {
         boolean moving = false;
-        if (distanceToSqr(destination) > (cover ? 0.25 : 3.0)) {
+        boolean requested = distanceToSqr(destination) > (cover ? 0.25 : 3.0);
+        if (requested) {
             if (repath) getNavigation().stop();
             if (battle.activity != null) battle.activity.navigationRequests++;
             moving = getNavigation().moveTo(destination.x, destination.y, destination.z, 1.05);
@@ -65,7 +66,7 @@ final class Soldier extends Pillager {
         setXRot((float)-Math.toDegrees(Math.atan2(aim.y, aim.horizontalDistance())));
         cooldown = rifle ? 10 : 25;
         Battle.ShotProbe probe = battle.shotProbe;
-        if (probe != null) probe.before(this);
+        if (probe != null) probe.orderedAttempt(this, destination, cover, repath, requested, moving);
         weapons.fire(this, enemy);
         if (probe != null) probe.after(this);
         return moving;

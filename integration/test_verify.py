@@ -191,6 +191,19 @@ class EvidenceTests(unittest.TestCase):
             "BA_LAUNCH_TRACE example.LoadError"])
         self.assertEqual(len(summarize(lines * 10)), 7)
 
+    def test_smoke_compiler_diagnostics(self):
+        base = "/private/project/main/src/clientSmoke/java/org/brokenaccord/smoke/"
+        error = base + "HostedPacingCamp.java:115: error: cannot find symbol"
+        lines = ["> Task :compileJava", "> Task :compileClientSmoke FAILED", error, "  " + error,
+                 "  symbol: method privateArgument()", "/private/Other.java:1: error: private",
+                 base + "Boot.java:15: warning: private", "> Task :runClientOther"]
+        self.assertEqual(summarize(lines), [
+            "BA_LAUNCH_SUMMARY task=compileClientSmoke markers=0 errors=1",
+            "BA_LAUNCH_COMPILE source=HostedPacingCamp.java:115 kind=missing_symbol"])
+        rows = summarize(lines + [base + f"Sample.java:{i}: error: private" for i in range(1, 20)])
+        self.assertEqual(len(rows), 7)
+        self.assertNotIn("private", " ".join(rows))
+
     def test_soak_error_scope(self):
         lines = ["[Render thread/WARN] Narrator$InitializeException", "java.lang.UnsatisfiedLinkError",
                  "[Render thread/ERROR] private message", "[Render thread/INFO] BA_SOAK_START match=1",

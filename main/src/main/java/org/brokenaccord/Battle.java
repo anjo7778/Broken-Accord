@@ -48,6 +48,11 @@ final class Battle {
     interface ShotProbe {
         void spawned(Soldier soldier, int slot, boolean replacement);
         void before(Soldier shooter);
+        // A hosted observer can correlate this attack with the order already given to navigation.
+        default void orderedAttempt(Soldier shooter, Vec3 destination, boolean cover, boolean repath,
+                                    boolean requested, boolean accepted) {
+            before(shooter);
+        }
         void sampled(Soldier shooter, Sampling sample, LaneDecision decision, long nanos);
         void after(Soldier shooter);
         void friendlyContact();
