@@ -81,6 +81,30 @@ The first four counters sum to `invalidated`. With one candidate per seeker,
 `alternateApplied` must be zero. A failed validation occurs before an application.
 The metrics alone cannot establish the number of avoided scans or the cause of a predicate veto.
 
+### Optional completed-batch timing
+
+With the game JVM property `-Dbrokenaccord.timing=true`, the server thread may
+read `TargetingApi.timings(ServerLevel)`. This returns an immutable per-server
+`Map<String, Long>` or an empty map when inactive or disabled. Read once at each
+boundary and subtract. The ordinary v1 caller does not need this method.
+
+| Cumulative key | Measurement |
+| --- | --- |
+| `batches`, `parts` | Delivered batches and the number of worker tasks in those batches |
+| `snapshotNanos` | Owner builds the immutable soldier values from live entities |
+| `submitNanos` | Engine admission, roster copy, ID checks, partitioning and task submission |
+| `dispatchNanos` | Task construction through worker entry, including executor handoff, queueing and wakeup |
+| `searchNanos` | Worker search and result construction |
+| `applyNanos` | Owner collects ready results and validates proposals, including Main's callbacks |
+
+The owner adds timings when it increments `completed`. A batch admitted before
+the window can finish inside it. Uncollected work at the end contributes later.
+Each worker writes a separate timing slot. The server reads it after the future
+has completed successfully. Worker durations can overlap submission and one another.
+Do not add them to estimate wall time. Dispatch includes more than queue wait.
+These counters exclude Main's roster preparation, reflection, local fallback scans
+and the delay until the next order pass. Timing is off by default.
+
 ## Optional V1 extensions
 
 The original submit, drain and cancel signatures remain unchanged. With `brokenaccord.candidates`

@@ -240,7 +240,7 @@ public final class IntegratedProfile {
         private static final List<String> ORDER_KEYS = List.of("orders", "fallbackScans", "providerTargets",
                 "localTargets", "natoPlayerSeconds", "edcPlayerSeconds", "spectatorSeconds", "watcherSeconds");
         final Method battleQuery;
-        Map<String, Long> before = Map.of(), initialBattle = Map.of();
+        Map<String, Long> before = Map.of(), initialBattle = Map.of(), initialTiming = Map.of();
         volatile long started;
         long tickStart, previousFrame, nextPoll, heap, peakPending, peakQueued;
         int peakSoldiers, emptyPolls, queuedTicks, longestQueued, consecutiveQueued;
@@ -287,6 +287,7 @@ public final class IntegratedProfile {
             if (pilotActivity != null) pilotActivity.previous = initialBattle;
             roster.begin(initialBattle, this::soldiers);
             before = stats();
+            initialTiming = timings();
             observeBacklog(before);
             initialCpu = ProcessHandle.current().info().totalCpuDuration();
             started = System.nanoTime();
@@ -343,6 +344,17 @@ public final class IntegratedProfile {
                 return (Map<String,Long>) query.invoke(null, level);
             } catch (ReflectiveOperationException error) {
                 throw new IllegalStateException("Could not read targeting diagnostics", error);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private Map<String, Long> timings() {
+            if (query == null || !Boolean.getBoolean("brokenaccord.timing")) return Map.of();
+            try {
+                return (Map<String, Long>) query.getDeclaringClass().getMethod("timings", ServerLevel.class)
+                        .invoke(null, level);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Missing provider timing counters", error);
             }
         }
 
@@ -425,6 +437,11 @@ public final class IntegratedProfile {
                 out.put("processCpuSeconds", cpuSeconds);
             }
             out.put("sampledHeapBytes", heap);
+            if (!initialTiming.isEmpty()) {
+                var elapsed = new LinkedHashMap<String, Long>();
+                timings().forEach((key, total) -> elapsed.put(key, total - initialTiming.get(key)));
+                out.put("providerTiming", elapsed);
+            }
             out.put("peakSoldiers", peakSoldiers);
             out.put("emptyPolls", emptyPolls);
             roster.closeWindow();

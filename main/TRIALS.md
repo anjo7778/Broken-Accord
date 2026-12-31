@@ -1,6 +1,16 @@
 # Hosted gameplay trials
 
-Both opt-ins use the existing GitHub Actions candidate workflow. Integration runs them in separate fresh Linux jobs. They do not enable features in ordinary worlds. Keep normal gameplay checks and both single-player client checks on the same commit.
+The opt-ins use the existing GitHub Actions candidate workflow. Integration runs them in separate fresh Linux jobs. They do not enable features in ordinary worlds. Keep normal gameplay checks and both single-player client checks on the same commit.
+
+## Friendly fire
+
+The [lane launcher](hosted-lane.sh) runs `standalone` with bows and `mods` with the pinned TaCZ and Gore Ragdoll files. The two [lane GameTests](src/laneTrial/java/org/brokenaccord/HostedLaneTrial.java) use separate battles and batches, one for each shooting side. The ordinary four controls still run with the guard off. Only the two opt-in battles create `Battle.Lanes`. The production path from Battle.orders through Soldier.order to Weapons.fire reads the same-side roster immediately before each rifle or bow attempt. A refusal or predicted obstruction delays firing until the next order. Each check uses a fresh sample, including a bow attempt after a rifle error. The existing friendly damage cancellation stays in force.
+
+On each side one live soldier has an eight-block sight line to the nearer of two enemies. An allied soldier starts at the midpoint, then moves four blocks sideways. The test controls poses and other soldiers' cooldowns. It leaves target selection, aiming, the shooter's retries, projectiles and damage to the game. The intended target has extra health and knockback resistance. TaCZ runs at paced ticks so the real operator clock can advance.
+
+Review the `BA_LANE START`, `HOLD` and `PASS` rows in each steps.log. Require at least six WAIT decisions naming the same ally, unobstructed sight to the same enemy, no recheck or fallback, and no weapon, ammunition, policy fault or combat counter change while blocked. After clearance require damage to that enemy. Rifle ammunition includes the chamber and must drop by the number of successful shots. Bow ammunition is created per shot, with no magazine to decrement. Require a live arrow owned by the shooter and zero attempts through the rifle path. Check both matches close with no retained soldiers or arrows.
+
+These tests concern a stationary bot blocker. A player crossing, respawn and sector transitions, long-range ballistic allowances, and costs in a full battle still need hosted review before ordinary activation.
 
 ## Squad orders
 

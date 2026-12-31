@@ -1,6 +1,6 @@
 # Single-player performance comparison
 
-**Two four-way comparisons and one ranked pair completed at 60 seconds per sample. Full M3 measurements pending.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
+**Three four-way comparisons and one ranked pair completed at 60 seconds per sample. Full M3 measurements pending.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
 
 ## Why measure Lithium first
 
@@ -153,6 +153,38 @@ Keep the ordinary four-way comparison separate. For a future four-way ranked gro
 Neither run had an expired, rejected or failed batch, a tick over 50 ms, a range failure or a predicate veto. Both peaked at one pending batch and one queued task. This revision could retry an invalid seeker for each remaining candidate. Its invalid seeker counts measure attempts and can count an actor repeatedly. Later revisions that stop the group after an invalid seeker need a fresh paired baseline.
 
 The ranked sample used local scans on 18.154 percentage points fewer orders. It also performed more live checks per order and had longer tail frame intervals. The battles reached different sectors and spent different times redeploying. Keep one candidate by default. This single hosted pair cannot establish a causal frame-time change, a desktop FPS prediction or a large-battle result.
+
+## Third short comparison and worker timing follow-up
+
+[Battle CI 52974640917, e9d704c, attempt 1](https://github.com/anjo7778/Broken-Accord/actions/runs/52974640917/job/164020176738) verified four integrated 8v8 windows including the manual stop. Both provider trials used three available workers, one candidate and one task per batch.
+
+| Job | Local scans / orders | Tick p95 / p99 ms | Frame p95 / p99 ms | 1% low FPS | CPU s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Baseline](https://github.com/anjo7778/Broken-Accord/actions/runs/52974640917/job/164018762747) | 1785 / 1785 | 4.0 / 8.2 | 35.2 / 39.5 | 19.64 | 132.65 |
+| [Targeting](https://github.com/anjo7778/Broken-Accord/actions/runs/52974640917/job/164018762916) | 537 / 1900 | 5.2 / 10.4 | 35.6 / 46.4 | 17.66 | 139.41 |
+| [Lithium](https://github.com/anjo7778/Broken-Accord/actions/runs/52974640917/job/164018762883) | 1776 / 1776 | 6.8 / 11.9 | 38.8 / 54.6 | 15.17 | 166.59 |
+| [Both](https://github.com/anjo7778/Broken-Accord/actions/runs/52974640917/job/164018762820) | 574 / 1897 | 7.8 / 15.1 | 42.7 / 57.5 | 14.68 | 169.31 |
+
+The provider supplied 1,363 and 1,323 targets. Both stopped with no outstanding work, failed batches, expirations or bridge errors. Each provider trial had more orders, longer tick and frame tails, lower 1% lows and higher process CPU time than its control. This single group does not establish a speedup. Keep the provider optional.
+
+For the next timing diagnostic retain the ordinary baseline from the same workflow
+run, attempt and SHA. In two fresh hosted jobs set `BA_PROFILE_WORKERS` to 2 and 4
+respectively and run `bash performance/ci/spectator.sh targeting`. Leave candidates
+at one, grid and adaptive splitting off, and Lithium absent. Archive each job's
+`evidence/spectator-targeting/` separately. Pass the directories in this order.
+
+```sh
+python3 -B performance/ci/compare-spectators.py --worker-pair "$baseline" "$two" "$four"
+```
+
+Only the two provider jobs enable [stage timing](API.md#optional-completed-batch-timing).
+The comparison reports mean microseconds per completed batch, timing and workload
+differences against baseline and four minus two. The baseline includes no provider
+instrumentation. Time spent on the measured stages can include pauses or preemption.
+Review the whole client results and cleanup alongside the breakdown. A 16-actor
+roster still uses a single task per batch. This trial measures dispatch and frame
+pacing under different pool limits. It cannot demonstrate multi-part scaling or
+quantify FPS on a desktop.
 
 ## Separate optimizer trials
 

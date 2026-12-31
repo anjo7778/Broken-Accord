@@ -61,13 +61,13 @@ class ProfileEvidence(unittest.TestCase):
         self.root = Path(temp.name)
 
     def invoke(self, script, *args, repeat=1, failure=None, automatic=False, candidates=1, pilot=False,
-               role="spectator", optimizer="none"):
+               role="spectator", optimizer="none", worker_limit=""):
         env = dict(os.environ, BA_PROFILE_MODE="spectator" if role == "spectator" else "survival",
                    BA_PROFILE_FIXTURE="fixture", BA_PROFILE_CAMERA="fixed", BA_PROFILE_RENDERER="fixture",
                    BA_PROFILE_ROLE=role,
                    BA_PROFILE_BOTS="8", BA_PROFILE_REPEAT=str(repeat), BA_PROFILE_SECONDS="60" if automatic else "300",
                    BA_PROFILE_DRIVE="spectator-8" if automatic else "", BA_PROFILE_CANDIDATES=str(candidates),
-                   BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER=optimizer)
+                   BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER=optimizer, BA_PROFILE_WORKERS=worker_limit)
         if pilot:
             env.update(BA_PROFILE_DRIVE="approach-8", BA_PROFILE_SECONDS="300")
         run = subprocess.run([sys.executable, HERE / script, *args], cwd=self.root, env=env,
@@ -289,7 +289,7 @@ class ProfileEvidence(unittest.TestCase):
         check(row | dict(battle=row["battle"] | dict(orders=1501)), "Approach totals")
         check(row | dict(battle=row["battle"] | dict(soldierDeaths=16)), "Approach totals")
 
-    def write_short(self, folder, variant=None, *, optimizer="none", **changes):
+    def write_short(self, folder, variant=None, *, optimizer="none", worker_limit="", **changes):
         variant = variant or folder.name
         row = example(variant, 1) | dict(
             seed="21010074", dimension="minecraft:overworld", requestedSeconds=60, seconds=60.01,
@@ -306,7 +306,7 @@ class ProfileEvidence(unittest.TestCase):
                          "BA_SPECTATOR_DONE bots=8 sectors=12 warmup=200 lastSector=1 end=elapsed\n",
                          encoding="utf-8")
         validation = self.invoke("check-profile.py", variant, trace, automatic=True,
-                                 candidates=row["candidates"] or 1, optimizer=optimizer)
+                                 candidates=row["candidates"] or 1, optimizer=optimizer, worker_limit=worker_limit)
         tag, label = (("BA_SPECTATOR_VERIFIED", variant) if optimizer == "none"
                       else ("BA_OPTIMIZER_VERIFIED", optimizer))
         receipt = (f"{tag} {os.environ['GITHUB_SHA']} {os.environ['GITHUB_RUN_ID']} "
@@ -367,6 +367,38 @@ class ProfileEvidence(unittest.TestCase):
         self.invoke("check-profile.py", "baseline", trace, optimizer="sodium", failure="isolated optimizer")
         self.invoke("check-profile.py", "baseline", trace, dest, optimizer="sodium", failure="Extra optimizer")
         self.assertFalse(dest.exists())
+
+    def test_worker_pair(self):
+        baseline, two, four = [self.root / k for k in ("baseline", "two", "four")]
+        for folder in (baseline, two, four):
+            folder.mkdir()
+        self.write_short(baseline)
+        timing = dict(batches=99, parts=99, snapshotNanos=99000, submitNanos=198000,
+                      dispatchNanos=297000, searchNanos=396000, applyNanos=495000)
+        for size, folder in ((2, two), (4, four)):
+            self.write_short(folder, "targeting", workers=size, worker_limit=str(size),
+                             providerTiming=timing, sampleId=folder.name, tickP95Ms=12 + size)
+        script = "compare-spectators.py"
+        result = json.loads(self.invoke(script, "--worker-pair", baseline, two, four))
+        self.assertEqual(result["meanMicrosPerBatch"]["four"],
+                         dict(snapshot=1, submit=2, dispatch=3, search=4, apply=5))
+        self.assertEqual(result["fourMinusTwo"]["tickP95Ms"], 2)
+        self.assertEqual(result["twoMinusBaseline"]["fallbackPercentagePoints"], -60)
+        self.invoke(script, "--worker-pair", baseline, four, two, failure="worker trial settings")
+        self.invoke(script, "--worker-pair", two, baseline, four, failure="requires baseline")
+        trace = two / "trace.log"
+        self.invoke("check-profile.py", "targeting", trace, automatic=True, failure="Unexpected worker timing")
+        row = result["two"]
+        for counters in (None, {}, timing | dict(batches=98), timing | dict(parts=100),
+                         timing | dict(dispatchNanos=False), timing | dict(applyNanos=-1)):
+            trace.write_text("BA_PROFILE_RESULT " + json.dumps(row | dict(providerTiming=counters)) + "\n",
+                             encoding="utf-8")
+            self.invoke(script, "--worker-pair", baseline, two, four, failure="worker trial settings")
+        self.write_short(two, "targeting", workers=2, worker_limit="2", providerTiming=timing,
+                         sampleId="four")
+        self.invoke(script, "--worker-pair", baseline, two, four, failure="Reused worker sample")
+        self.write_short(baseline, renderDistance=8)
+        self.invoke(script, "--worker-pair", baseline, two, four, failure="different renderDistance")
 
     def test_ranked_pair(self):
         single, ranked = self.root / "single", self.root / "ranked"

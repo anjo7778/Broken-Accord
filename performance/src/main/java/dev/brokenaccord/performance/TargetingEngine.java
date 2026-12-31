@@ -32,7 +32,49 @@ final class TargetingEngine implements AutoCloseable {
     record Stats(int workers, int queued, int pending, long accepted, long rejected,
                  long expired, long failed, long completed, long submittedTasks, long splitBatches) {}
 
-    private record Batch(int tick, List<FutureTask<List<Decision>>> parts) {}
+    // Each worker writes only its own slot. The owner reads after resultNow and
+    // accounts only fully delivered batches. No atomics or clock calls by default.
+    private static final class BatchTiming {
+        final long snapshot;
+        final long[] delay, search;
+        long submit;
+
+        BatchTiming(long snapshot, int parts) {
+            this.snapshot = snapshot;
+            delay = new long[parts];
+            search = new long[parts];
+        }
+
+        FutureTask<List<Decision>> task(TargetSearch index, int start, int end, int part) {
+            long dispatched = System.nanoTime();
+            return new FutureTask<>(() -> {
+                long began = System.nanoTime();
+                var decisions = index.slice(start, end);
+                search[part] = System.nanoTime() - began;
+                delay[part] = began - dispatched;
+                return decisions;
+            });
+        }
+    }
+
+    private static final class Timing {
+        long batches, parts, snapshot, submit, delay, search, apply;
+
+        void add(BatchTiming batch, long applied) {
+            batches++;
+            parts += batch.delay.length;
+            snapshot += batch.snapshot;
+            submit += batch.submit;
+            apply += applied;
+            for (int i = 0; i < batch.delay.length; i++) {
+                delay += batch.delay[i];
+                search += batch.search[i];
+            }
+        }
+    }
+
+    private final Timing timing;
+    private record Batch(int tick, List<FutureTask<List<Decision>>> parts, BatchTiming timing) {}
     private final Thread owner = Thread.currentThread();
     private final Map<Key, Batch> pending = new HashMap<>();
     private final ThreadPoolExecutor pool;
@@ -134,7 +176,12 @@ final class TargetingEngine implements AutoCloseable {
     }
 
     TargetingEngine(PerformancePolicy policy) {
+        this(policy, false);
+    }
+
+    TargetingEngine(PerformancePolicy policy, boolean measure) {
         this.policy = policy;
+        timing = measure ? new Timing() : null;
         int threads = policy.workers();
         if (threads < 1 || threads > MAX_THREADS) throw new IllegalArgumentException("Worker count");
         pool = new ThreadPoolExecutor(threads, threads, 30, TimeUnit.SECONDS,
@@ -164,6 +211,21 @@ final class TargetingEngine implements AutoCloseable {
     }
 
     boolean submit(Key key, int tick, List<Soldier> input, double range) {
+        return submit(key, tick, input, range, 0);
+    }
+
+    boolean measuring() { return timing != null; }
+
+    Map<String, Long> timings() {
+        checkOwner();
+        return timing == null ? Map.of() : Map.of(
+                "batches", timing.batches, "parts", timing.parts,
+                "snapshotNanos", timing.snapshot, "submitNanos", timing.submit,
+                "dispatchNanos", timing.delay, "searchNanos", timing.search, "applyNanos", timing.apply);
+    }
+
+    boolean submit(Key key, int tick, List<Soldier> input, double range, long snapshotNanos) {
+        long began = measuring() ? System.nanoTime() : 0;
         if (!available(key, tick)) return false;
         if (!validSizeAndRange(input.size(), range)) return false;
         var soldiers = List.copyOf(input);
@@ -176,12 +238,14 @@ final class TargetingEngine implements AutoCloseable {
         // Targeting takes priority. Interrupt a running advisory job if all lanes are needed.
         if (planning != null && !planning.task.isDone()
                 && (parts >= policy.workers() || !pool.getQueue().isEmpty())) abandonPlan();
-        var batch = new Batch(tick, new ArrayList<>(parts));
+        var measurement = measuring() ? new BatchTiming(snapshotNanos, parts) : null;
+        var batch = new Batch(tick, new ArrayList<>(parts), measurement);
         try {
             for (int i = 0; i < parts; i++) {
                 int start = i * soldiers.size() / parts;
                 int end = (i + 1) * soldiers.size() / parts;
-                var task = new FutureTask<>(() -> search.slice(start, end));
+                var task = measurement == null ? new FutureTask<>(() -> search.slice(start, end))
+                        : measurement.task(search, start, end, i);
                 batch.parts.add(task);
                 pool.execute(task);
             }
@@ -194,6 +258,7 @@ final class TargetingEngine implements AutoCloseable {
         accepted++;
         submittedTasks += batch.parts.size();
         if (batch.parts.size() > 1) splitBatches++;
+        if (measurement != null) measurement.submit = System.nanoTime() - began;
         return true;
     }
 
@@ -232,6 +297,7 @@ final class TargetingEngine implements AutoCloseable {
                     return;
                 }
             }
+            long began = measuring() ? System.nanoTime() : 0;
             try {
                 for (var part : batch.parts) {
                     for (var decision : part.resultNow()) {
@@ -239,6 +305,7 @@ final class TargetingEngine implements AutoCloseable {
                         consume.accept(decision);
                     }
                 }
+                if (timing != null) timing.add(batch.timing, System.nanoTime() - began);
                 completed++;
             } finally {
                 pending.remove(key, batch);

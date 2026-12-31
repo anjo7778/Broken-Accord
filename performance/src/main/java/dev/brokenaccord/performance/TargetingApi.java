@@ -35,7 +35,8 @@ public final class TargetingApi {
         var policy = PerformancePolicy.configured();
         if (policy.workers() > 0) {
             synchronized (engines) {
-                engines.computeIfAbsent(server, ignored -> new TargetingEngine(policy));
+                engines.computeIfAbsent(server, ignored -> new TargetingEngine(policy,
+                        Boolean.getBoolean("brokenaccord.timing")));
             }
         }
     }
@@ -94,6 +95,7 @@ public final class TargetingApi {
         int tick = server.getTickCount();
         if (!engine.available(key, tick)) return false;
 
+        long began = engine.measuring() ? System.nanoTime() : 0;
         var roster = new ArrayList<Soldier>(teams.length);
         int index = 0;
         for (var entity : soldiers) {
@@ -103,7 +105,7 @@ public final class TargetingApi {
             if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) return false;
             roster.add(new Soldier(entity.getUUID(), entity.getId(), teams[index++], x, y, z));
         }
-        return engine.submit(key, tick, roster, range);
+        return engine.submit(key, tick, roster, range, engine.measuring() ? System.nanoTime() - began : 0);
     }
 
     private static boolean valid(ServerLevel level, LivingEntity entity) {
@@ -186,6 +188,12 @@ public final class TargetingApi {
     public static void cancel(ServerLevel level, UUID match) {
         var engine = engine(level.getServer());
         if (engine != null) engine.cancel(new Key(dimension(level), match));
+    }
+
+    /** Optional cumulative timings for completed batches. Disabled by default. */
+    public static Map<String, Long> timings(ServerLevel level) {
+        var engine = engine(level.getServer());
+        return engine == null ? Map.of() : engine.timings();
     }
 
     /** Immutable diagnostic counters. Empty when workers are disabled or the server is stopped. */

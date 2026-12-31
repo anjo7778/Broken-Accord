@@ -152,6 +152,7 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedIsolatedScene",
                                          "org/brokenaccord/HostedControlScene",
                                          "org/brokenaccord/HostedSquadTrial",
+                                         "org/brokenaccord/HostedLaneTrial",
                                          "org/brokenaccord/HostedBotReload",
                                          "org/brokenaccord/smoke/",
                                          "org/brokenaccord/locomotion/Drive",
@@ -376,6 +377,7 @@ def controlled_combat(log, suite):
 
 def targeting(log, marker):
     require("PASS targeting geometry," in log and "PASS indexed ranking," in log
+            and "PASS optional timing for delivered batches and worker tasks" in log
             and "PASS targeting tick wrap, recursive drain, callback failure and batch replacement" in log
             and "PASS grid pruning against sorted oracle, 12 layouts and 1/2/3 candidates" in log
             and "PASS redeployment timing, identity, continuity and world recovery" in log
@@ -442,7 +444,8 @@ def smoke_outputs(build):
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
         ordinary = build / "classes/java" / source_set / package
-        require(not ordinary.exists() and not any(path for scene in (*scenes, "HostedBotReload", "HostedSquadTrial")
+        isolated = (*scenes, "HostedBotReload", "HostedSquadTrial", "HostedLaneTrial")
+        require(not ordinary.exists() and not any(path for scene in isolated
                                                   for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
@@ -454,7 +457,8 @@ def smoke_outputs(build):
                  "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
                  "reload/ReloadReader", "isolated/IsolatedReview",
                  "late/HostedLateObservation", "late/LateReview",
-                 "control/HostedRagdollControl", "control/ControlReview", *scenes):
+                 "control/HostedRagdollControl", "control/ControlReview", "control/HostedRagdollStatus",
+                 "control/HostedRagdollStatus$Sink", *scenes):
         folder = package.parent if name in scenes else package
         path = build / "clientSmoke/classes" / folder / f"{name}.class"
         require(path.is_file() and path.stat().st_size > 0,

@@ -40,6 +40,33 @@ public final class TargetingChecks {
         return results;
     }
 
+    private static void timings() {
+        try (var engine = new TargetingEngine(2)) {
+            require(engine.timings().isEmpty(), "Timing must be opt-in");
+        }
+        try (var engine = new TargetingEngine(new PerformancePolicy(4, false, false, 1, 60), true)) {
+            var input = roster(256, 10);
+            var zero = engine.timings();
+            require(engine.submit(key(1), 0, input, 32, 42), "Timing admission");
+            require(engine.timings().equals(zero), "Undelivered work counted");
+            engine.cancel(key(1));
+            require(engine.timings().equals(zero), "Canceled work counted");
+            require(engine.submit(key(1), 1, input, 32, 100), "Split sample");
+            require(await(engine, key(1), 1).equals(search(input, 0, 256, 1024)), "Timed decisions");
+            var split = engine.timings();
+            require(split.get("batches") == 1 && split.get("parts") == 4
+                    && split.get("snapshotNanos") == 100, "Split timing counted incorrectly");
+            require(engine.submit(key(1), 2, input.subList(0, 16), 32, 50), "Small sample");
+            await(engine, key(1), 2);
+            var end = engine.timings();
+            require(end.get("batches") == 2 && end.get("parts") == 5
+                    && end.get("snapshotNanos") == 150, "Unsplit timing counted incorrectly");
+            for (String field : List.of("submitNanos", "dispatchNanos", "searchNanos", "applyNanos"))
+                require(end.get(field) >= split.get(field) && split.get(field) > 0, "Missing " + field);
+        }
+        System.out.println("PASS optional timing for delivered batches and worker tasks");
+    }
+
     private static void geometry() {
         var s = soldier(0, 0, 0, 0, 0);
         var left = soldier(1, 1, -3, 4, 0);
@@ -195,6 +222,7 @@ public final class TargetingChecks {
         lifecycle();
         deliveryBoundaries();
         equivalence();
+        timings();
         ScaleChecks.run();
         dev.brokenaccord.profile.RedeploymentChecks.run();
         System.out.println("PASS targeting geometry, lifecycle, bounds, thread ownership and oracle comparisons");

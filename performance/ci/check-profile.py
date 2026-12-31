@@ -76,6 +76,19 @@ elif automatic:
         sys.exit("Unexpected automatic spectator window")
     if workers and str(data["candidates"]) != os.getenv("BA_PROFILE_CANDIDATES", "1"):
         sys.exit("Observed candidate count differs from the requested short trial")
+    requested = os.getenv("BA_PROFILE_WORKERS")
+    if requested:
+        timing = data.get("providerTiming")
+        fields = {"batches", "parts", "snapshotNanos", "submitNanos", "dispatchNanos",
+                  "searchNanos", "applyNanos"}
+        if (variant != "targeting" or requested not in ("2", "4") or str(data["workers"]) != requested
+                or data["candidates"] != 1 or data["grid"] or data["adaptive"] or data["splitBatches"]
+                or not isinstance(timing, dict) or set(timing) != fields
+                or any(type(v) is not int or v <= 0 for v in timing.values())
+                or timing["batches"] != data["completed"] or timing["parts"] != timing["batches"]):
+            sys.exit("Invalid worker trial settings or timing counters")
+    elif "providerTiming" in data:
+        sys.exit("Unexpected worker timing in ordinary trial")
     # Whole-round combat and manual stop are independent of the measured deltas.
     stopped = data.get("cleanup")
     zero = ("targetingFailures", "soldierFallbacks", "arrowsFired",

@@ -26,6 +26,10 @@ esac
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 export BA_PROFILE_CANDIDATES=${BA_PROFILE_CANDIDATES:-1}
 case "$BA_PROFILE_CANDIDATES" in 1|2|3) ;; *) exit 2 ;; esac
+if [[ -n ${BA_PROFILE_WORKERS:-} ]]; then
+    [[ "$variant" == targeting && ${2:-short} == short && "$BA_PROFILE_CANDIDATES" == 1 ]]
+    case "$BA_PROFILE_WORKERS" in 2|4) ;; *) exit 2 ;; esac
+fi
 BA_PROFILE_HOME=$(mktemp -d "${RUNNER_TEMP:?}/ba-profile-home-XXXXXXXX")
 bash performance/ci/stage-profile.sh "$variant"
 mods="$RUNNER_TEMP/ba-profile-$variant"
@@ -50,6 +54,9 @@ rc=0
     export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Xmx3840m"
     if [[ "$variant" == targeting || "$variant" == both ]]; then
         export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dbrokenaccord.candidates=$BA_PROFILE_CANDIDATES"
+    fi
+    if [[ -n ${BA_PROFILE_WORKERS:-} ]]; then
+        export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dbrokenaccord.workers=$BA_PROFILE_WORKERS -Dbrokenaccord.timing=true"
     fi
     timeout -k 30s 16m xvfb-run -a -s '-screen 0 1280x720x24' bash gradlew --no-daemon \
         --max-workers=2 -PbaProfile -PcompatDir="$mods" runClient

@@ -35,6 +35,8 @@ import org.brokenaccord.BrokenAccord;
 import org.brokenaccord.HostedIsolatedScene;
 import org.brokenaccord.HostedControlScene;
 import org.brokenaccord.smoke.control.HostedRagdollControl;
+import org.brokenaccord.smoke.control.HostedRagdollStatus;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.brokenaccord.HostedShotScene;
 import org.brokenaccord.client.BattleClient;
@@ -835,6 +837,32 @@ public final class HostedClientSmoke {
             else trace.deadPost++;
             if (canceled) trace.deadCanceled++;
         }
+    }
+
+    // Server thread only. Probe the first NATO game, well outside the timed spectator replay.
+    // Server-wide counts cannot attribute physics to a particular Soldier.
+    private static int statusReads;
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void ragdollStatus(ServerTickEvent.Post event) {
+        if (!MODS || ISOLATED_MODE || statusReads >= 2 || !Boolean.getBoolean("brokenaccord.clientSmoke")
+                || !"true".equals(System.getenv("GITHUB_ACTIONS"))
+                || !"github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                || !"Linux".equals(System.getenv("RUNNER_OS"))
+                || !"false".equals(System.getenv("BA_ISOLATED_SCENE"))) return;
+        var server = event.getServer();
+        if (!server.isSameThread() || !server.isSingleplayer() || server.isPublished()
+                || server.getPlayerCount() != 1 || !"Broken Accord Demo".equals(server.getWorldData().getLevelName())) return;
+        var counts = BrokenAccord.profileCounters(server.overworld());
+        if (counts.getOrDefault("matchId", -1L) != 1) return;
+        long tick = counts.get("battleTick"), deaths = counts.get("soldierDeaths");
+        if (tick < 1 || (statusReads == 1 && deaths == 0 && tick < 80)) return;
+        String phase = statusReads++ == 0 ? "opening" : "battle";
+        String row = HostedRagdollStatus.read(server);
+        if (row == null || !row.matches("backend=(ready|failed|disabled|unknown) active=(unknown|[0-9]{1,6}) rigged=(unknown|[0-9]{1,6})"))
+            row = "backend=unknown active=unknown rigged=unknown";
+        LOG.info("BA_CLIENT PHYSICS phase={} match=1 tick={} live={} deaths={} {}",
+                phase, tick, counts.get("liveSoldiers"), deaths, row);
     }
 
     // Match this server observation by entity id and death tick to a sampled

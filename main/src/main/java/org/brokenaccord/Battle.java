@@ -9,6 +9,8 @@ import net.minecraft.world.entity.projectile.Arrow;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
 import org.brokenaccord.squadruntime.SquadRuntime;
+import org.brokenaccord.firelane.LaneDecision;
+import org.brokenaccord.lanesampling.*;
 
 final class Battle {
     static final int STEP = 5;
@@ -23,6 +25,14 @@ final class Battle {
     final Targeting targeting;
     // Assigned only by the opt-in hosted squad GameTest before its first tick.
     SquadRuntime squads;
+    // Only the opt-in lane trials install this for now. No cross-match state.
+    Lanes lanes;
+
+    static final class Lanes {
+        int waits, clears, rechecks, rifleChecks, bowChecks;
+        final EnumMap<Sampling.Issue, Integer> refusals = new EnumMap<>(Sampling.Issue.class);
+        LaneDecision last;
+    }
     final Set<Arrow> arrows = new HashSet<>();
     final Map<UUID, Side> players = new HashMap<>();
     final Rifleman rifleman = new Rifleman();
@@ -278,6 +288,43 @@ final class Battle {
         return from instanceof Soldier && from.isAlive() && to.isAlive() && from.level() == level
                 && to.level() == level && team(from) != null && team(to) != null && team(from) != team(to)
                 && from.distanceToSqr(to) <= RANGE * RANGE && from.hasLineOfSight(to);
+    }
+
+    // Read the entire same-side roster on the server thread. Resolve players anew after respawn.
+    boolean holdFire(Soldier shooter, LivingEntity target, boolean rifle) {
+        if (lanes == null) return false;
+        String side = shooter.side.name();
+        List<UUID> members = new ArrayList<>();
+        Map<UUID, AllySnapshot> snapshots = new HashMap<>();
+        for (Slot slot : slots) if (slot.side == shooter.side && slot.soldier != null) {
+            UUID id = slot.soldier.getUUID();
+            members.add(id);
+            snapshots.put(id, EntitySnapshots.bot(slot.soldier, side));
+        }
+        players.forEach((id, team) -> {
+            if (team == shooter.side) {
+                members.add(id);
+                snapshots.put(id, EntitySnapshots.player(level, id, side));
+            }
+        });
+        var roster = new LaneRoster(shooter.getUUID(), side, EntitySnapshots.world(level), level.getGameTime(), members);
+        var aim = EntitySnapshots.point(target.getBoundingBox().getCenter());
+        Sampling sample = rifle ? FriendlyLaneSampler.rifle(roster, snapshots::get, aim)
+                : FriendlyLaneSampler.bow(roster, snapshots::get, aim);
+        if (rifle) lanes.rifleChecks++;
+        else lanes.bowChecks++;
+        lanes.last = sample.check(level.getGameTime());
+        switch (lanes.last.action()) {
+            case CLEAR -> lanes.clears++;
+            case WAIT -> lanes.waits++;
+            case RECHECK -> {
+                lanes.rechecks++;
+                lanes.refusals.merge(sample.issue(), 1, Integer::sum);
+            }
+        }
+        if (lanes.last.mayFire()) return false;
+        shooter.cooldown = STEP; // Retry on the next regular order, using a fresh sample.
+        return true;
     }
 
     private void orders(List<LivingEntity> actors) {

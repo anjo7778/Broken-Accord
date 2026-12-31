@@ -4,6 +4,7 @@ package org.brokenaccord;
 final class ShotPolicy {
     enum Action { FIRED, WAIT, RESUPPLY, DRAW, BOLT, FALLBACK }
     private int faults;
+    int faults() { return faults; }
 
     Action accept(String result) {
         switch (result) {

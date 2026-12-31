@@ -229,6 +229,17 @@ done
 echo "::group::Paused settings, save and title navigation"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --navigation "${navigation[@]}"
 echo "::endgroup::"
+# Presence and shape only. Unknown status is inconclusive, and counts describe the whole server.
+if [[ "$variant" == mods ]]; then
+  [[ $(grep -Fc 'BA_CLIENT PHYSICS ' "$output/steps.log") == 2 ]] || exit 1
+  for phase in opening battle; do
+    [[ $(grep -Ec "BA_CLIENT PHYSICS phase=$phase match=1 tick=[1-9][0-9]* live=[0-9]+ deaths=[0-9]+ backend=(ready|failed|disabled|unknown) active=(unknown|[0-9]{1,6}) rigged=(unknown|[0-9]{1,6})[[:space:]]*$" "$output/steps.log") == 1 ]] ||
+      { echo "::error::Missing bounded ragdoll status observation for $phase"; exit 1; }
+  done
+elif grep -Fq 'BA_CLIENT PHYSICS ' "$output/steps.log"; then
+  echo "::error::Unexpected ragdoll status in standalone"
+  exit 1
+fi
 casualty=("$output"/ragdoll-*.png)
 if [[ "$variant" == mods ]]; then
   [[ ${#casualty[@]} == 8 && $(grep -Fc 'BA_CLIENT RAGDOLL CAPTURE frames=8 review=pending' "$output/steps.log") == 1 ]] ||

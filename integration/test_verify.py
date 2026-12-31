@@ -20,6 +20,7 @@ COMBINED = (
     "edcPlayerSeconds=0 spectatorSeconds=0 watcherSeconds=0"
 )
 LIVE = """PASS targeting geometry, lifecycle
+PASS optional timing for delivered batches and worker tasks
 PASS targeting tick wrap, recursive drain, callback failure and batch replacement
 PASS indexed ranking, pressure
 PASS grid pruning against sorted oracle, 12 layouts and 1/2/3 candidates
@@ -218,6 +219,7 @@ class EvidenceTests(unittest.TestCase):
                         "reload/ReloadReader", "isolated/IsolatedReview",
                         "late/HostedLateObservation", "late/LateReview",
                         "control/HostedRagdollControl", "control/ControlReview",
+                        "control/HostedRagdollStatus", "control/HostedRagdollStatus$Sink",
                         "HostedShotScene", "HostedIsolatedScene", "HostedControlScene")
             for name in expected:
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene") else isolated
@@ -237,7 +239,7 @@ class EvidenceTests(unittest.TestCase):
                     verify.smoke_outputs(build)
                 leaked.rmdir()
                 for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
-                              "HostedBotReload", "HostedSquadTrial"):
+                              "HostedBotReload", "HostedSquadTrial", "HostedLaneTrial"):
                     nested = leaked.parent / f"{scene}$Placement.class"
                     nested.touch()
                     with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):
@@ -333,6 +335,7 @@ class EvidenceTests(unittest.TestCase):
                             (LIVE.replace("invalidated=6", "invalidated=0"), ACTIVE),
                             (LIVE.replace("invalidSeeker=1", "invalidSeeker=2", 1), ACTIVE),
                             (LIVE.replace("PASS redeployment", "SKIP redeployment"), ACTIVE),
+                            (LIVE.replace("PASS optional timing", "SKIP optional timing"), ACTIVE),
                             (LIVE.replace("PASS targeting tick wrap", "SKIP targeting tick wrap"), ACTIVE),
                             (LIVE.replace("BA_VISIBILITY", "SKIP_VISIBILITY"), ACTIVE),
                             (LIVE.replace("expired=true", "expired=false"), ACTIVE),

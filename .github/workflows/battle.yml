@@ -38,6 +38,9 @@ jobs:
         run: |
           bash -n main/hosted-client.sh
           bash -n main/hosted-isolated.sh
+          bash -n main/hosted-lane.sh
+          bash -n main/hosted-squad.sh
+          bash -n main/hosted-control.sh
           bash -n main/hosted-soak.sh
           bash -n performance/ci/stage-profile.sh
           bash -n performance/ci/spectator.sh
@@ -227,11 +230,44 @@ jobs:
             evidence/client-control/control-*.png
           retention-days: 14
           if-no-files-found: error
-  squad-2:
-    # Keep the first real squad orders trial separate from the four ordinary GameTests.
+  lane-guard:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
-      contains(github.event.head_commit.message, '[squad-2]')
+      contains(github.event.head_commit.message, '[lane-guard]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [standalone, mods]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check blocked fire and damage after clearance for both factions
+        run: bash main/hosted-lane.sh "${{ matrix.variant }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: evidence/lane-${{ matrix.variant }}/steps.log
+          retention-days: 14
+          if-no-files-found: error
+  squad-trial:
+    # Run one opt-in size. Keep the smaller trial if both markers appear.
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      (contains(github.event.head_commit.message, '[squad-2]') ||
+       contains(github.event.head_commit.message, '[squad-8]'))
+    strategy:
+      matrix:
+        size: ${{ fromJSON(contains(github.event.head_commit.message, '[squad-2]') && '[2]' || '[8]') }}
+    name: squad-${{ matrix.size }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -243,15 +279,15 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Exercise squad orders with two soldiers per side
+      - name: Exercise squad orders with ${{ matrix.size }} soldiers per side
         run: |
           bash -n main/hosted-squad.sh
-          bash main/hosted-squad.sh 2
+          bash main/hosted-squad.sh "${{ matrix.size }}"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: squad-2-${{ github.run_attempt }}
-          path: evidence/squad-2/steps.log
+          name: squad-${{ matrix.size }}-${{ github.run_attempt }}
+          path: evidence/squad-${{ matrix.size }}/steps.log
           retention-days: 14
           if-no-files-found: error
   ranked-targeting:
@@ -338,6 +374,74 @@ jobs:
         with:
           name: comparison-${{ github.run_attempt }}
           path: comparison.json
+          retention-days: 14
+          if-no-files-found: error
+  worker-spectator:
+    # Start with the ordinary baseline on independent runners. Each batch has one task.
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[worker-pair]') &&
+      !contains(github.event.head_commit.message, '[ranked-pair]') &&
+      !contains(github.event.head_commit.message, '[spectator-comparison]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        workers: [2, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0
+      - name: Observe targeting alone in a fresh 60-second window
+        env:
+          BA_PROFILE_WORKERS: ${{ matrix.workers }}
+        run: bash performance/ci/spectator.sh targeting
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: workers-${{ matrix.workers }}-${{ github.run_attempt }}
+          path: evidence/spectator-targeting/
+          retention-days: 14
+          if-no-files-found: error
+  compare-workers:
+    needs: [spectator, worker-spectator]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: spectator-baseline-${{ github.run_attempt }}
+          path: samples/spectator-baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: workers-2-${{ github.run_attempt }}
+          path: samples/workers-2
+      - uses: actions/download-artifact@v4
+        with:
+          name: workers-4-${{ github.run_attempt }}
+          path: samples/workers-4
+      - name: Revalidate baseline and both worker limits from the same attempt
+        shell: bash
+        run: |
+          python3 -B performance/ci/compare-spectators.py --worker-pair \
+            samples/spectator-baseline samples/workers-2 samples/workers-4 | tee worker-comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-comparison-${{ github.run_attempt }}
+          path: worker-comparison.json
           retention-days: 14
           if-no-files-found: error
   ranked-spectator:

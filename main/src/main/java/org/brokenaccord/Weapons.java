@@ -88,6 +88,7 @@ final class Weapons {
 
     void fire(Soldier soldier, LivingEntity target) {
         if (soldier.rifle && ready) {
+            if (soldier.battle.holdFire(soldier, target, true)) return;
             try {
                 Object op = operator.invoke(null, soldier);
                 String result = shoot.invoke(op, (Supplier<Float>)soldier::getXRot,
@@ -113,6 +114,8 @@ final class Weapons {
                 }
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
         }
+        // The fallback arrow has its own launch height, spread and trajectory.
+        if (soldier.battle.holdFire(soldier, target, false)) return;
         if (soldier.rifle) {
             fallbacks++;
             soldier.arm(new ItemStack(Items.BOW), false);

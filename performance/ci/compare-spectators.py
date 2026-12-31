@@ -11,6 +11,9 @@ if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "
     sys.exit("Hosted Actions only")
 
 variants = ("baseline", "lithium", "targeting", "both")
+worker_pair = sys.argv[1:2] == ["--worker-pair"]
+if worker_pair and len(sys.argv) != 5:
+    sys.exit("Supply spectator artifacts in order: baseline, two workers, four workers")
 pair = sys.argv[1:2] == ["--ranked-pair"]
 if pair and len(sys.argv) != 4:
     sys.exit("Supply targeting artifacts in candidate order: 1, 3")
@@ -25,7 +28,7 @@ env = dict(os.environ, BA_PROFILE_MODE="spectator", BA_PROFILE_DRIVE="spectator-
            BA_PROFILE_SECONDS="60", BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER="none")
 
 
-def read_sample(directory, candidates=None, *, trial="none"):
+def read_sample(directory, candidates=None, *, trial="none", workers=""):
     trace = directory / "trace.log"
     text = trace.read_text(encoding="utf-8")
     starts = re.findall(r"BA_PROFILE_BEGIN variant=(\w+) mode=spectator seconds=60\b", text)
@@ -35,11 +38,13 @@ def read_sample(directory, candidates=None, *, trial="none"):
                               r"lastSector=(?:[1-9]|1[0-2]) end=elapsed\b", text)) != 1):
         sys.exit("Incomplete spectator launch")
     variant = starts[0]
+    if worker_pair and variant != ("targeting" if workers else "baseline"):
+        sys.exit("Worker comparison requires baseline then two targeting trials")
     if candidates is not None and variant != "targeting":
         sys.exit("Ranked pair requires targeting alone in both jobs")
     if optimizer_pair and variant != "baseline":
         sys.exit("Optimizer pair requires the baseline gameplay stack")
-    expected = dict(env, BA_OPTIONAL_OPTIMIZER=trial)
+    expected = dict(env, BA_OPTIONAL_OPTIMIZER=trial, BA_PROFILE_WORKERS=workers)
     if candidates is not None:
         expected["BA_PROFILE_CANDIDATES"] = str(candidates)
     check = subprocess.run([sys.executable, "-B", validator, variant, trace],
@@ -67,10 +72,9 @@ common = ("gameMode", "seed", "dimension", "botsPerSide", "startSector", "width"
           "graphics", "processors", "heapLimit", "java", "neoforge", "brokenaccord", "tacz", "activeragdoll")
 
 
-def pair_conditions(left, right, name):
+def pair_conditions(left, right, name, settings=(*common, "brokenaccord_performance", "workers", "grid", "adaptive")):
     if left["sampleId"] == right["sampleId"]:
         sys.exit(f"Reused {name} sample")
-    settings = (*common, "brokenaccord_performance", "workers", "grid", "adaptive")
     for key in settings:
         if left[key] != right[key]:
             sys.exit(f"Cannot match {name} pair: different {key}")
@@ -127,6 +131,31 @@ def compare_ranked(single, ranked):
                 liveChecks={key: checks(row) for key, row in rows.items()},
                 timedEmptyTicks={key: timed_empty_ticks(row) for key, row in rows.items()},
                 rankedMinusSingle=differences, single=single, ranked=ranked)
+
+
+if worker_pair:
+    baseline = read_sample(Path(sys.argv[2]))
+    two = read_sample(Path(sys.argv[3]), 1, workers="2")
+    four = read_sample(Path(sys.argv[4]), 1, workers="4")
+    for row in (two, four):
+        pair_conditions(baseline, row, "worker", common)
+    settings = pair_conditions(two, four, "worker", (*common, "brokenaccord_performance", "candidates"))
+
+    def means(row):
+        totals = row["providerTiming"]
+        # Each completed batch has one part in these short 8v8 trials.
+        return {k.removesuffix("Nanos"): round(v / totals["batches"] / 1000, 3)
+                for k, v in totals.items() if k.endswith("Nanos")}
+
+    def delta(left, right):
+        return pacing_delta(right, left) | paired_trial(left, right)["delta"]
+
+    result = dict(scope="hosted unsplit 8v8 targeting diagnostic only", origin=origin,
+                  conditions=settings, meanMicrosPerBatch=dict(two=means(two), four=means(four)),
+                  twoMinusBaseline=delta(two, baseline), fourMinusBaseline=delta(four, baseline),
+                  fourMinusTwo=delta(four, two), baseline=baseline, two=two, four=four)
+    print(json.dumps(result, indent=2, allow_nan=False))
+    sys.exit(0)
 
 
 if pair or optimizer_pair:
