@@ -86,6 +86,28 @@ public final class HostedCityDiscovery {
         }
     }
 
+    // Identify a prompt without serializing arguments, labels, save names or other screen contents.
+    private static String safeKey(net.minecraft.network.chat.Component text) {
+        if (text != null && text.getContents() instanceof
+                net.minecraft.network.chat.contents.TranslatableContents contents) {
+            String key = contents.getKey();
+            if (key.matches("(selectWorld|gui|worldCreation|neoforge)[.][A-Za-z0-9_.-]{1,80}")) return key;
+        }
+        return "unknown";
+    }
+
+    private void describeWarning(net.minecraft.client.gui.screens.Screen prompt) {
+        int buttons = 0;
+        for (var child : prompt.children()) {
+            if (!(child instanceof net.minecraft.client.gui.components.Button button)) continue;
+            if (++buttons > 8) break;
+            BrokenAccord.LOG.info("BA_CLIENT CITYWORLD ui=warningButton phase={} index={} key={} active={} visible={}",
+                    pass, buttons, safeKey(button.getMessage()), button.active, button.visible);
+        }
+        BrokenAccord.LOG.info("BA_CLIENT CITYWORLD ui=warningTitle phase={} key={} buttons={} continued=false",
+                pass, safeKey(prompt.getTitle()), buttons);
+    }
+
     public boolean tick(Minecraft mc) {
         try {
             return advance(mc);
@@ -112,6 +134,7 @@ public final class HostedCityDiscovery {
                 && (screen.contains("Confirm") || screen.contains("Warning") || screen.contains("Alert")
                 || screen.contains("Backup") || screen.contains("Error")) && ++warningTicks >= 20) {
             // Keep private paths out of evidence even when the game shows a save warning.
+            describeWarning(mc.screen);
             BrokenAccord.LOG.error("BA_CLIENT CITYWORLD warning={} phase={} continued=false", screen, pass);
             throw new IllegalStateException("world opening requires review");
         }

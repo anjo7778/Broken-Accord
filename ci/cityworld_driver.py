@@ -1,4 +1,4 @@
-"""Insert Main's two approved CityWorld hooks only in this job's disposable checkout."""
+"""Apply Main's approved CityWorld hooks only in this job's disposable checkout."""
 
 import os
 from pathlib import Path
@@ -19,6 +19,13 @@ BRANCH = '''            if (CITY != null) {
 '''
 
 
+FAIL_LOG = '            LOG.error("BA_CLIENT FAIL step={} run={} screen={} reason={}", step, run, mc.screen, e.toString(), e);\n'
+FAIL_CAPTURE = '''            try {
+                capture(mc);
+            } catch (Exception frameError) {'''
+GUARDED_CAPTURE = 'if (CITY == null || (mc.screen == null && mc.getOverlay() == null)) capture(mc);'
+
+
 def insert(source):
     anchor = '    private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));'
     timeout = '            if (Util.getMillis() - started > 180_000L) {'
@@ -31,7 +38,10 @@ def insert(source):
         branch = branch.replace("require(!ISOLATED_MODE", "require(!MOVEMENT_MODE && !ISOLATED_MODE")
     if source.count("        try {\n" + timeout) != 1:
         raise ValueError("Expected the client tick timeout")
-    return source.replace(anchor, DECLARATION + anchor).replace(timeout, branch + timeout)
+    if source.count(FAIL_CAPTURE) != 1 or source.count(FAIL_LOG) != 1 or FAIL_LOG + FAIL_CAPTURE not in source:
+        raise ValueError("Expected the hosted failure capture immediately after BA_CLIENT FAIL")
+    updated = source.replace(anchor, DECLARATION + anchor).replace(timeout, branch + timeout)
+    return updated.replace(FAIL_CAPTURE, FAIL_CAPTURE.replace("capture(mc);", GUARDED_CAPTURE))
 
 
 if __name__ == "__main__":
@@ -55,4 +65,4 @@ if __name__ == "__main__":
         with (ROOT / source.name).open("xb") as target:
             target.write(source.read_bytes())
     driver.write_text(updated, encoding="utf-8")
-    print("BA_CITYWORLD_DRIVER classes=4 insertions=2")
+    print("BA_CITYWORLD_DRIVER classes=4 insertions=2 guardedCaptures=1")

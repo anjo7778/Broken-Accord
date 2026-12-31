@@ -13,18 +13,27 @@ from cityworld_driver import BRANCH, DECLARATION, insert
 
 
 class CityHook(unittest.TestCase):
-    def test_only_two_additions_and_original_timeout_intact(self):
+    def test_only_two_additions_and_one_guarded_failure_capture(self):
+        failure = ('            LOG.error("BA_CLIENT FAIL step={} run={} screen={} reason={}", step, run, mc.screen, e.toString(), e);\n'
+                   "            try {\n                capture(mc);\n            } catch (Exception frameError) {\n")
+        guarded = "if (CITY == null || (mc.screen == null && mc.getOverlay() == null)) capture(mc);"
         for quick in (False, True):
             guard = "step != Step.QUICK && " if quick else ""
             original = ('    private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));\n'
-                        "        try {\n            if (" + guard + "Util.getMillis() - started > 180_000L) {\n")
+                        "        try {\n            if (" + guard + "Util.getMillis() - started > 180_000L) {\n"
+                        "                capture(mc);\n            }\n        } catch (Exception e) {\n" + failure)
             branch = BRANCH.replace("require(!ISOLATED_MODE", "require(!MOVEMENT_MODE && !ISOLATED_MODE") if quick else BRANCH
             updated = insert(original)
             self.assertEqual(updated.count(DECLARATION), 1)
             self.assertEqual(updated.count(branch), 1)
-            self.assertEqual(updated.replace(DECLARATION, "").replace(branch, ""), original)
+            self.assertEqual(updated.count(guarded), 1)
+            self.assertIn(failure.replace("capture(mc);", guarded), updated)
+            self.assertEqual(updated.replace(DECLARATION, "").replace(branch, "").replace(guarded, "capture(mc);"), original)
             self.assertLess(updated.index("CITY.tick(mc)"), updated.index("Util.getMillis()"))
-            for bad in (updated, original + original, original.replace("180_000L", "200_000L")):
+            for bad in (updated, original + original, original.replace("180_000L", "200_000L"),
+                        original.replace(failure, ""), original + failure, original.replace("frameError", "other"),
+                        original.replace("BA_CLIENT FAIL", "BA_CLIENT STOP"), original + failure.split("\n", 1)[1],
+                        original.replace("e.toString(), e);\n", "e.toString(), e);\n\n")):
                 with self.assertRaises(ValueError):
                     insert(bad)
 
