@@ -56,7 +56,11 @@ class AuditTest(unittest.TestCase):
             motion = "held=16 moving=9 cm=155" if match == 1 else "held=0 moving=0 cm=0"
             audit(f"clean {motion} pending=0 keys=0")
             reopen = match == (1 if short else 3)
+            if reopen or match == (2 if short else 4):
+                lines.extend("BA_SOAK_PHASE " + event for event in
+                             ("PAUSE", "RETURN_CLICK", "SERVER_STOPPING", "SERVER_STOPPED", "QUIT", "SAVE_CLOSED"))
             if reopen:
+                lines.extend(["BA_SOAK_PHASE REOPEN", "BA_SOAK_PHASE OPEN_SAVE"])
                 lines.append(f"BA_SOAK_REOPEN match={match}")
             samples = []
             for _ in range(duration // 5):
@@ -96,6 +100,7 @@ class AuditTest(unittest.TestCase):
         result = self.read(text, "full")
         self.assertTrue(result["endurance"])
         self.assertEqual((result["activeMs"], result["restarts"]), (1800000, 3))
+        self.assertEqual((result["verifiedSaveClosures"], result["maxRestartGapMs"]), (2, 3000))
         path = self.out / "validation.log"
         path.write_text(json.dumps({**gate.read_json(path), "activeMs": 1799999}))
         with self.assertRaises(ValueError):
@@ -145,6 +150,25 @@ class AuditTest(unittest.TestCase):
         reused = text.replace("batches=1", "batches=2").replace(batch, batch + batch.replace("tick=15", "tick=16"))
         with self.assertRaises(ValueError):
             self.read(reused)
+
+    def test_both_save_closures_and_callback_order(self):
+        text = self.fixture()
+        stop = "BA_SOAK_PHASE SERVER_STOPPING\n"
+        stopped = "BA_SOAK_PHASE SERVER_STOPPED\n"
+        quit_event = "BA_SOAK_PHASE QUIT\n"
+        closed = "BA_SOAK_PHASE SAVE_CLOSED\n"
+        sequence = stop + stopped + quit_event
+        for order in (quit_event + stop + stopped, stop + quit_event + stopped):
+            self.assertEqual(self.read(text.replace(sequence, order))["verifiedSaveClosures"], 2)
+        for changed in (text.replace(stop, "", 1), text.replace(stopped, stop, 1),
+                        text.replace(sequence, stopped + stop + quit_event, 1),
+                        text.replace(quit_event, "", 1), text.replace(closed, "", 1),
+                        text.replace(closed + "BA_SOAK_PREFLIGHT", "BA_SOAK_PREFLIGHT"),
+                        text.replace("BA_SOAK_PHASE RETURN_CLICK\n", "", 1),
+                        text.replace("BA_SOAK_PHASE OPEN_SAVE\n", "", 1),
+                        text.replace(closed, closed * 2, 1)):
+            with self.assertRaises(ValueError):
+                self.read(changed)
 
     def test_missing_observation_and_late_error(self):
         text = self.fixture()

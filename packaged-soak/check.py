@@ -15,12 +15,29 @@ from soak.validate import require
 class Steps:
     """Follow the observer's actual order, including the restart boundary."""
     def __init__(self, text):
+        # READY can be consumed between client callbacks. Exit markers, in contrast,
+        # are mandatory and must fall between the relevant cleanup and reopen/end.
+        optional = {"BA_SOAK_PHASE " + name for name in
+                    ("TITLE", "LOADING", "READY", "ACTIVE", "RESULT", "DONE")}
         self.lines = iter(line for line in text.splitlines()
-                          if not line.startswith("BA_SOAK_PHASE ")
+                          if line not in optional
                           and not re.fullmatch(r"BA_SOAK_LIVE match=\d+ tick=\d+", line))
 
     def expect(self, marker):
         require(next(self.lines, None) == "BA_SOAK_" + marker, "missing or unexpected " + marker.split()[0])
+
+    def close_save(self, reopen):
+        self.expect("PHASE PAUSE")
+        self.expect("PHASE RETURN_CLICK")
+        # The client can first observe QUIT before, during or after the server callbacks.
+        events = [next(self.lines, None) for _ in range(3)]
+        quit_event = "BA_SOAK_PHASE QUIT"
+        require(events.count(quit_event) == 1 and [e for e in events if e != quit_event] ==
+                ["BA_SOAK_PHASE SERVER_STOPPING", "BA_SOAK_PHASE SERVER_STOPPED"], "server shutdown sequence")
+        self.expect("PHASE SAVE_CLOSED")
+        if reopen:
+            self.expect("PHASE REOPEN")
+            self.expect("PHASE OPEN_SAVE")
 
     def audit(self, event, match, keys):
         prefix = "BA_SOAK_LIVE audit=" + event + " "
@@ -130,6 +147,7 @@ def check(mode, out, records, env):
     files = ", ".join(f"{k}={v}" for k, v in sorted(jars.items()))
     steps.expect("LOADED variant=combined scale=full files={" + files + "}")
     previous = active = combat = spent = advances = shots = provider = observations = 0
+    max_gap = exits = 0
     last = None
     for index, row in enumerate(rounds, 1):
         match = gate.check_round(row, index, 8)
@@ -145,6 +163,7 @@ def check(mode, out, records, env):
             start, end = gate.check_window(sample, f"match {match} sample {i}")
             limit = gate.MAX_RESTART_MS if index > 1 and i == 0 else 0
             require(0 <= start - previous <= limit, "discontinuous play")
+            max_gap = max(max_gap, start - previous)
             active += end - start
             previous = end
             ticks += sample["ticks"]
@@ -176,6 +195,9 @@ def check(mode, out, records, env):
             require(clean["held"] == clean["moving"] == clean["cm"] == 0, "replayed movement")
         reopen = index == (1 if short else 3)
         require(row["reopenedAfter"] is reopen, "wrong reopen boundary")
+        if reopen or index == len(rounds):
+            steps.close_save(reopen)
+            exits += 1
         if reopen:
             steps.expect(f"REOPEN match={match}")
         print(f"BA_PLAY match={match} role={role} ticks={ticks} peakLive={peak} lastSector={sector} "
@@ -186,6 +208,7 @@ def check(mode, out, records, env):
     require(spent > 0 and advances > 0 and provider > 0, "missing ticket spend, advance or provider activity")
     require(short or combat > 0, "no attributed combat death")
     return dict(mode=mode, endurance=not short, rounds=len(rounds), restarts=len(rounds)-1,
+                verifiedSaveClosures=exits, maxRestartGapMs=max_gap,
                 activeMs=active, liveReads=observations, walkCm=walk, observedTicketSpend=spent,
                 advances=advances, shots=shots, observedProviderTargets=provider, combatDeaths=combat,
                 **{k: trace[k] for k in gate.IDENTITY})
