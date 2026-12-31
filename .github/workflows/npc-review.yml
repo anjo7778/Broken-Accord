@@ -24,6 +24,12 @@ jobs:
             sha256sum candidate.jar
             unzip -p candidate.jar META-INF/neoforge.mods.toml | grep -Ei '^ *(modId|versionRange|type|mandatory) *=' || true
             jar tf candidate.jar > entries
+            grep -Ei '/(DwFactionApi|DwNpcActorApi|DwNpcRelationsApi|EntityCloneService|EntityCloneTemplate|EntityCloneStorage|NpcActorControl|NpcActorAccess|NpcActor|NpcTemplateRegistry|NpcTemplates|NpcCloneSnapshot|DochiNpcEntity|RecruitCommanderUtil|RecruitEntity|GimmickTimeline|NpcDeployment.*|.*NpcMovement.*|.*NpcOrder.*|.*NpcControl.*|.*NpcDeploy.*|.*CloneSpawn.*)\.class$' entries |
+              grep -E '^[a-zA-Z0-9_/]+\.class$' | sed -e 's/\.class$//' -e 's|/|.|g' > focus || true
+            if [[ -s focus ]]; then
+              head -60 focus | xargs -n 30 javap -public -classpath candidate.jar |
+                grep -Ei '^public |^  public .*(clone|spawn|template|control|moveto|path|faction|hostil|live|entity|order|stop|cancel|position|navigate|deploy|patrol|target|route|team|register|active|expire|sync|snapshot|capture|retire|assign|spawned|summon|issue|owner|walk)' || true
+            fi
             grep -Ei '(api/|clone|template|externala[iI]|gimmick|deploy|recruitcommand|order(manager|handler|service)|recruitentity|commandmanager|factionmanager|movementcontrol|supportmanager)' entries |
               grep -E '^[a-zA-Z0-9_/]+\.class$' | grep -Evi 'client/|screen|render|network/|packet|mixin|gui/|^org/|^net/minecraft/' |
               sed -e 's/\.class$//' -e 's|/|.|g' > classes || true
