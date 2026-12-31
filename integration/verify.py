@@ -28,6 +28,7 @@ JUNIT_MINIMUMS = {
     "client.editor.BattlefieldDraftTest": 10,
     "village.VillageBlueprintTest": 13,
     "placement.VillagePlacementTest": 15, "presetcatalog.PresetCatalogTest": 8,
+    "botreload.BotReloadControllerTest": 27,
     "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
     "tacmap.TacticalMapTest": 14, "tacmap.SectorCuesTest": 10, "tacmap.RegroupTest": 7,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
@@ -82,6 +83,7 @@ def inspect_jar(project):
                 "village/VillageBlueprint", "village/VillageBlueprint$Material",
                 "placement/VillagePlacement", "presetcatalog/PresetCatalog",
                 "presetcatalog/PresetCatalog$Listing", "presetcatalog/PresetCatalog$Summary",
+                "botreload/BotReloadController", "botreload/ReloadAdapter", "botreload/ReloadAdapter$Observation",
                 "tacmap/TacticalMap", "tacmap/SectorCues", "tacmap/Regroup",
                 "client/mapview/MapLayout", "client/mapview/MapState", "client/mapview/TacticalMapPanel",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
@@ -330,6 +332,18 @@ def smoke_outputs(build):
     return outputs
 
 
+def reload_signatures(output):
+    """Only direct no-argument methods. A declaration cannot establish native bot behavior."""
+    names = {"reload", "getSynReloadState", "getSynDrawCoolDown", "getSynShootCoolDown",
+             "getSynIsBolting", "getSynBoltCoolDown", "needCheckAmmo"}
+    signatures = {}
+    for line in output.splitlines():
+        match = re.fullmatch(r"\s*public (?:abstract |default )?([\w.$]+) (\w+)\(\);\s*", line)
+        if match and match[2] in names:
+            signatures[match[2]] = match[1]
+    return signatures
+
+
 def shot_api(path):
     """Report direct signatures in the pinned jar even if a client stops before the shot."""
     stack = "net.minecraft.world.item.ItemStack"
@@ -352,6 +366,8 @@ def shot_api(path):
             output = subprocess.run(["javap", "-public", "-classpath", str(path), name],
                                     capture_output=True, text=True, timeout=30, check=True).stdout
             result[suffix] = [method.split("(")[0] for method in methods if f" {method}" in output]
+            if suffix == "api.entity.IGunOperator":
+                result["operatorNoArgReturns"] = reload_signatures(output)
     print("BA_SHOT_API direct", json.dumps(result, sort_keys=True))
     return result
 

@@ -359,6 +359,7 @@ public final class BattleGameTest {
                 && original.getUUID().equals(id) && original.getHealth() == health
                 && (BrokenAccord.battle == null || BrokenAccord.battle.team(original) == null);
         if (!valid || checkpoint) {
+            var source = original.getLastDamageSource();
             String detail = "tick=" + helper.getTick() + " age=" + original.tickCount
                     + " lookup=" + (found == null ? "missing" : found == original ? "same" : "different")
                     + " uuidSame=" + original.getUUID().equals(id) + " removed=" + original.getRemovalReason()
@@ -366,6 +367,8 @@ public final class BattleGameTest {
                     + " chunkSame=" + chunk.equals(original.chunkPosition())
                     + " loaded=" + level.hasChunkAt(original.blockPosition())
                     + " animals=" + level.getServer().isSpawningAnimals()
+                    + " inWall=" + original.isInWall()
+                    + " damage=" + (source == null ? "none" : source.getMsgId())
                     + " side=" + (BrokenAccord.battle == null ? null : BrokenAccord.battle.team(original));
             BrokenAccord.LOG.info("BA_NEUTRAL {}", detail);
             if (!valid) {
@@ -385,12 +388,12 @@ public final class BattleGameTest {
         helper.assertTrue(BrokenAccord.battle == null, "Overlapping battle");
         // Join only after the arena and initial roster are live. Keep the original
         // identity and health through transfer, all three stops and both defenses.
-        var controlChunk = new ChunkPos(first.offset(7, 0, 3));
+        var column = first.offset(7, 0, 3);
+        var controlChunk = new ChunkPos(column);
         level.getChunkSource().addRegionTicket(CONTROL, controlChunk, 2, controlChunk, true);
         var neutral = new Pig(EntityType.PIG, level);
         neutral.setNoAi(true);
         neutral.setPersistenceRequired();
-        neutral.moveTo(first.getX() + 7.5, first.getY(), first.getZ() + 3.5, 0, 0);
         var originalId = neutral.getUUID();
         float initialHealth = neutral.getHealth();
         Battle match = new Battle(level, sectors, 3, 20, 30);
@@ -398,6 +401,16 @@ public final class BattleGameTest {
         long id = BrokenAccord.profileCounters(level).get("matchId");
         helper.runAfterDelay(9, () -> {
             place(helper, match, last, false);
+            // Diagnose the old placement before adding anything to the world. A
+            // pig's eyes are in the first block, below a pillager's eye height.
+            neutral.moveTo(column.getX() + 0.5, column.getY(), column.getZ() + 0.5, 0, 0);
+            boolean oldInWall = neutral.isInWall();
+            var feet = fixtureFeet(helper, column);
+            neutral.moveTo(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5, 0, 0);
+            BrokenAccord.LOG.info("BA_CONTROL_SITE oldBlock={} oldInWall={} rise={} inWall={}",
+                    level.getBlockState(column).getBlock(), oldInWall, feet.getY() - column.getY(), neutral.isInWall());
+            helper.assertTrue(!neutral.isInWall() && level.noCollision(neutral.getBoundingBox()),
+                    "Obstructed neutral control");
             helper.assertTrue(level.addFreshEntity(neutral) && !neutral.isInvulnerable(), "Missing neutral control");
             checkControl(helper, neutral, originalId, initialHealth, controlChunk, true);
         });
@@ -552,6 +565,21 @@ public final class BattleGameTest {
         }
     }
 
+    // Structure-relative sector anchors are scoring coordinates. For controlled
+    // placements resolve the floor in that exact column, as real spawns do.
+    private static BlockPos fixtureFeet(GameTestHelper helper, BlockPos column) {
+        var level = helper.getLevel();
+        for (int rise = 0; rise <= 3; rise++) {
+            var feet = column.above(rise);
+            var floor = feet.below();
+            if (level.getBlockState(floor).isFaceSturdy(level, floor, Direction.UP)
+                    && level.getBlockState(feet).isAir() && level.getBlockState(feet.above()).isAir()) {
+                return feet;
+            }
+        }
+        throw new IllegalStateException("No clear floor for controlled placement at " + column);
+    }
+
     private static void place(GameTestHelper helper, Battle match, BlockPos point, boolean contest) {
         var soldiers = helper.getLevel().getEntitiesOfClass(Soldier.class, new AABB(point).inflate(40),
                 bot -> bot.battle == match && bot.isAlive());
@@ -563,7 +591,8 @@ public final class BattleGameTest {
             bot.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
             int lane = bot.side == Side.NATO ? nato++ : edc++;
             int x = bot.side == Side.NATO ? -2 : contest ? 2 : 11;
-            bot.moveTo(point.getX() + x + 0.5, point.getY(), point.getZ() + lane * 2 - 1.5, 0, 0);
+            var feet = fixtureFeet(helper, point.offset(x, 0, lane * 2 - 2));
+            bot.moveTo(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5, 0, 0);
         }
         helper.assertTrue(nato == 3 && edc == 3, "Wrong controlled roster");
     }

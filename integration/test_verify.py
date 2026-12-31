@@ -77,6 +77,18 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(result, {"directItemStackMethods": ["getCurrentAmmoCount"],
                                       "shootTranslation": True})
 
+    def test_reload_signatures(self):
+        output = """public abstract void reload();
+        public default com.tacz.guns.api.entity.ReloadState getSynReloadState();
+        public boolean getSynIsBolting();
+        public void reload(int);
+        public static void getSynShootCoolDown();
+        public void unrelated();"""
+        self.assertEqual(verify.reload_signatures(output), {
+            "reload": "void", "getSynReloadState": "com.tacz.guns.api.entity.ReloadState",
+            "getSynIsBolting": "boolean"})
+        self.assertEqual(verify.reload_signatures("public void reload(int);"), {})
+
     def test_shot_api(self):
         with tempfile.TemporaryDirectory() as tmp, patch("verify.subprocess.run") as javap:
             path = Path(tmp) / "tacz.jar"
@@ -250,7 +262,7 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 147)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 174)
             cues = directory / "TEST-tacmap.SectorCuesTest.xml"
             original = cues.read_text()
             cues.write_text(original.replace('name="9"', 'name="8"'))
