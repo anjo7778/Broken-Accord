@@ -1,5 +1,7 @@
 # V1 • Breakthrough release plan
 
+**[Pinned V1 feature checklist](V1-CHECKLIST.md)** · Keep the original scope available here as this plan evolves.
+
 [All modes](ROADMAP.md) · [Milestones](https://github.com/anjo7778/Broken-Accord/milestones) · [Battle CI](https://github.com/anjo7778/Broken-Accord/actions/workflows/battle.yml)
 
 **Target experience.** Open Broken Accord in single-player, choose NATO rifleman, fight alongside autonomous allies through a checkpoint and a village, then replay as EDC or spectate. The armies must be able to finish without the player directing them.

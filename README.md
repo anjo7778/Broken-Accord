@@ -1,5 +1,8 @@
 # Broken Accord
 
+> **📌 [V1 Breakthrough • Original feature checklist, V0.1–V1.3](V1-CHECKLIST.md)**  
+> [Live progress and test evidence](BREAKTHROUGH.md) · [All 12 modes](ROADMAP.md)
+
 A Minecraft 1.21.1 project for NeoForge 21.1.x and Java 21. NATO and the Eurasian Defense Coalition face off in Breakthrough. Attackers capture sectors in sequence before they exhaust their reinforcement tickets.
 
 Gore Ragdoll and TaCZ are planned integrations. Combined gameplay testing is pending.
