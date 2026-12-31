@@ -16,8 +16,12 @@
 | V4 | Last Stand | Timed waves, limited supplies and reinforcement pacing. |
 | V5 | Demolition | Interactive targets, timed charges, defusal and authored destruction. |
 | V6 | Extraction | Carried objectives, recovery after a casualty, evacuation zones and time windows. |
-| V7 | Persistent War | A saved campaign map, supply routes, reserves and linked battles. |
-| V8 | Sandbox | Army editor, scenario presets, live controls and optional victory rules. |
+| V7 | Convoy Escort | Moving objectives, cargo, alternate routes and supply deliveries. |
+| V8 | Recon Patrol | Uncertain enemy positions, observation, intelligence reports and detection. |
+| V9 | Encirclement | Supply corridors, isolated forces, relief columns and coordinated breakouts. |
+| V10 | Sandbox | Army editor, scenario presets, live controls and optional victory rules. |
+| V11 | Operations | A short branching series of battles with persistent losses and reinforcements. |
+| V12 | Persistent War | A continuous theater of war with multiple fronts, autonomous armies, logistics and lasting consequences across play sessions. |
 
 **Scope rule.** Give each mode the smallest feature set needed to finish a satisfying match. Expand shared systems where they improve play. A medic rescue matters in Breakthrough, while a full evacuation system can wait for Extraction. Keep a feature optional if the match works without it. See [field systems](FIELD-SYSTEMS.md) for the alternatives and test plan.
 
@@ -110,8 +114,29 @@ Each version retains earlier modes. Reuse existing combat, equipment, UI, AI and
 | V4 Last Stand | Survive a final wave with limited resupply. Confirm the battle ends on a breach or after the last attacker falls. |
 | V5 Demolition | Plant, interrupt and defuse a charge. Verify a detonation changes only the intended objective and the next round resets it. |
 | V6 Extraction | Recover an item dropped by a downed carrier, reach evacuation in time and verify a missed window ends the mission. |
-| V7 Persistent War | Capture a district, interrupt its supply route, save and reload, then launch a battle affected by the earlier result. |
-| V8 Sandbox | Save, reload and replay a custom AI battle. Change army sizes and stop cleanly even with scoring disabled. |
+| V7 Convoy Escort | Escort three supply vehicles past a blocked crossing. Deliver at least two to win. Switch sides and try to stop the delivery. |
+| V8 Recon Patrol | Identify two hidden enemy positions and return with a report. A false contact should stay unconfirmed. Winning requires no kills. |
+| V9 Encirclement | Hold a pocket until friendly forces open a corridor, then evacuate the trapped squad before supplies run out. Play the opposing side to close the gap. |
+| V10 Sandbox | Save, reload and replay a custom AI battle. Change army sizes and stop cleanly even with scoring disabled. Export a scenario for Operations. |
+| V11 Operations | Play a three-battle operation. A successful convoy supplies an assault, while a failed convoy forces a defense. Verify both branches and resume between battles. |
+| V12 Persistent War | Fight on one front while another changes under AI control. Redeploy, save, reload and verify that losses, territory, supply routes and damage still affect the war. |
+
+## V12 • Persistent War
+
+**The largest mode comes last.** Operations follows an authored sequence. In Persistent War, the state of the map determines which missions appear and where the next battle happens. Both armies can win without the player issuing orders. The player can serve as a NATO rifleman for the entire campaign, join EDC or spectate.
+
+### What a campaign could feel like
+
+NATO needs a river crossing. Your Recon Patrol locates a usable bridge. A successful Convoy Escort brings reinforcements to the next Breakthrough assault. Meanwhile, EDC captures a road on another front. Your newly captured town is cut off. You can stay for Last Stand or join the force trying to break the encirclement. If the town falls, the campaign continues from the new front.
+
+### What has to work
+
+- **Living map.** Track towns, depots, airfields, headquarters and the roads between them. Generate missions from territory, intelligence, reserves and supply access. Let the player choose an available deployment.
+- **Scale.** Aim for the largest supported local battles in the mod. Simulate nearby soldiers in detail and distant fronts as formations with strength, supplies and travel time. Transfer a formation between those representations without duplicating units or undoing losses. Set limits from hosted measurements.
+- **Consequences.** Casualties cost reserves, deliveries replenish them and destroyed crossings stay unavailable until repaired. Keep persistent terrain changes inside a dedicated campaign world. Pause the war when the world is closed.
+- **Victory.** A proposed win requires isolating and capturing the enemy headquarters. Losing a battle or dying as a rifleman allows redeployment while reserves remain. Test that either faction can recover from a setback or win the campaign.
+
+First proof: two active fronts, one contested supply route and a headquarters per faction. Verify that a distant battle changes the player's next mission, that saving and reloading preserves that result, and that an AI-only campaign reaches a conclusion. Expand the map only after this works.
 
 ## Test policy
 GitHub-hosted Actions only, including builds, heavy benchmarks, client and server tests. No local fallback. Use isolated jobs. Retry memory failures with fewer Gradle workers or smaller scenarios. A reduced pass does not clear the original failure. If a runner dies before retry, schedule a separate smaller hosted run. Investigate ordinary failures at the original scale. Never publish saves, access credentials or third-party binaries.
