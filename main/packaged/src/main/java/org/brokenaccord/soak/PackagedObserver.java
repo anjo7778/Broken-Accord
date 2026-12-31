@@ -4,7 +4,8 @@ import java.nio.file.Files;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.network.chat.Component;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -21,6 +22,8 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.brokenaccord.BattleMenu;
 import org.brokenaccord.BattleMenu.*;
@@ -31,7 +34,7 @@ import org.brokenaccord.BrokenAccord;
 public final class PackagedObserver {
     private static final String SAVE = "BA-packaged-soak";
     private static final String MARK = "ba_packaged_observer_reopen";
-    private enum Phase { TITLE, LOADING, READY, ACTIVE, RESULT, QUIT, REOPEN, DONE }
+    private enum Phase { TITLE, LOADING, READY, ACTIVE, RESULT, PAUSE, QUIT, REOPEN, DONE }
     private final String marker = UUID.randomUUID().toString();
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
     private final SoakWindows windows = new SoakWindows();
@@ -40,10 +43,12 @@ public final class PackagedObserver {
     private final int reopenAfter = preflight ? 1 : 3;
     private volatile Phase phase = Phase.TITLE;
     private Phase seen;
-    private long since;
+    private long since, visibleSince;
     private PackagedEvidence evidence;
     private SoakSession session;
     private MinecraftServer server, previous;
+    private volatile Thread stoppingThread;
+    private volatile MinecraftServer stoppedServer;
     private UUID owner;
     private long match, nextReport;
     private int completed, combatDeaths;
@@ -55,6 +60,28 @@ public final class PackagedObserver {
         bus.addListener(this::frame);
         bus.addListener(EventPriority.HIGHEST, this::pre);
         bus.addListener(EventPriority.LOWEST, this::post);
+        bus.addListener(EventPriority.HIGHEST, this::stopping);
+        bus.addListener(EventPriority.LOWEST, this::stopped);
+    }
+
+    private void stopping(ServerStoppingEvent event) {
+        if (phase != Phase.QUIT || event.getServer() != previous) return;
+        if (!previous.isSameThread()) {
+            failed(new ObservationFailure("shutdown off server thread"));
+            return;
+        }
+        stoppingThread = Thread.currentThread();
+        System.out.println("BA_SOAK_PHASE SERVER_STOPPING");
+    }
+
+    private void stopped(ServerStoppedEvent event) {
+        if (phase != Phase.QUIT || event.getServer() != previous) return;
+        if (Thread.currentThread() != stoppingThread) {
+            failed(new ObservationFailure("missing or mismatched shutdown"));
+            return;
+        }
+        System.out.println("BA_SOAK_PHASE SERVER_STOPPED");
+        stoppedServer = previous;
     }
 
     private void failed(Throwable reason) {
@@ -94,6 +121,7 @@ public final class PackagedObserver {
         if (seen != current) {
             seen = current;
             since = now;
+            visibleSince = 0;
             System.out.println("BA_SOAK_PHASE " + current);
         }
         check(current == Phase.ACTIVE || now - since < 180_000_000_000L, "transition timeout");
@@ -139,18 +167,42 @@ public final class PackagedObserver {
                 audit.clean(mc);
                 quitting = preflight ? reopened && completed == 2 : session.coverageMet();
                 if ((!reopened && completed == reopenAfter) || quitting) {
-                    phase = Phase.QUIT;
+                    check(mc.level != null && mc.getSingleplayerServer() == server && !server.isStopped(),
+                            "lost result server");
                     previous = server;
-                    mc.level.disconnect();
-                    mc.disconnect(new TitleScreen());
-                    mc.setScreen(new TitleScreen());
+                    stoppingThread = null;
+                    stoppedServer = null;
+                    phase = Phase.PAUSE;
+                    mc.pauseGame(false);
                 } else phase = Phase.READY;
             }
+            case PAUSE -> {
+                check(mc.getSingleplayerServer() == previous && mc.level != null && mc.player != null
+                        && owner.equals(mc.player.getUUID()) && !previous.isStopped(), "lost paused world");
+                if (!visible(mc, "PauseScreen", now, 200) || !mc.isPaused() || !mc.getSingleplayerServer().isPaused()) return;
+                var screen = mc.screen;
+                String label = Component.translatable("menu.returnToMenu").getString();
+                for (var child : screen.children()) {
+                    if (!(child instanceof AbstractButton button) || !button.visible || !button.active
+                            || !label.equals(button.getMessage().getString())) continue;
+                    // Publish the expected server before the vanilla action starts shutdown.
+                    phase = Phase.QUIT;
+                    System.out.println("BA_SOAK_PHASE RETURN_CLICK");
+                    check(screen.mouseClicked(button.getX() + button.getWidth() / 2.0,
+                            button.getY() + button.getHeight() / 2.0, 0), "return click rejected");
+                    return;
+                }
+                throw new ObservationFailure("missing return button");
+            }
             case QUIT -> {
-                if (mc.level != null || mc.player != null || mc.getSingleplayerServer() != null
-                        || !previous.isStopped() || mc.getOverlay() != null) return;
-                check(Files.isRegularFile(evidence.home.resolve("saves").resolve(SAVE).resolve("level.dat")),
-                        "missing saved level");
+                if (!visible(mc, "BattleTitleScreen", now, 1000) || mc.level != null || mc.player != null
+                        || mc.getSingleplayerServer() != null || !previous.isStopped()) return;
+                // Never block the render thread while the previous server finishes its final callbacks.
+                // isStopped alone does not establish that the thread has returned from shutdown.
+                if (stoppedServer != previous || stoppingThread == null || stoppingThread.isAlive()) return;
+                var savedLevel = evidence.home.resolve("saves").resolve(SAVE).resolve("level.dat");
+                check(Files.isRegularFile(savedLevel) && Files.size(savedLevel) > 0, "missing saved level");
+                System.out.println("BA_SOAK_PHASE SAVE_CLOSED");
                 if (quitting) {
                     evidence.save(session, !preflight);
                     String marker = preflight ? "BA_SOAK_PREFLIGHT" : "BA_SOAK_COMPLETE";
@@ -161,6 +213,7 @@ public final class PackagedObserver {
             }
             case REOPEN -> {
                 phase = Phase.LOADING;
+                System.out.println("BA_SOAK_PHASE OPEN_SAVE");
                 mc.createWorldOpenFlows().openWorld(SAVE, () -> failed(new ObservationFailure("reopen cancelled")));
             }
             case ACTIVE -> {
@@ -170,6 +223,15 @@ public final class PackagedObserver {
             }
             default -> {}
         }
+    }
+
+    private boolean visible(Minecraft mc, String name, long now, int millis) {
+        if (mc.getOverlay() != null || !screen(mc, name)) {
+            visibleSince = 0;
+            return false;
+        }
+        if (visibleSince == 0) visibleSince = now;
+        return now - visibleSince >= millis * 1_000_000L;
     }
 
     private static boolean screen(Minecraft mc, String name) {
