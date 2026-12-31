@@ -123,24 +123,41 @@ public final class TargetingApi {
         if (engine == null || server.getLevel(level.dimension()) != level) return 0;
         Objects.requireNonNull(stillEnemies);
         Objects.requireNonNull(apply);
-        int[] applied = {0};
         // Search groups ranked candidates by seeker. Accept only its first live, valid pair.
-        UUID[] selected = {null};
-        engine.drain(new Key(dimension(level), match), server.getTickCount(), decision -> {
-            if (decision.seeker().id().equals(selected[0])) return;
-            var source = resolve(level, decision.seeker());
-            var target = resolve(level, decision.target());
-            if (source != null && target != null && source.distanceToSqr(target) <= decision.rangeSquared()
-                    && stillEnemies.test(source, target)) {
-                apply.accept(source, target);
-                selected[0] = source.getUUID();
-                applied[0]++;
-                engine.recordValidation(true);
-            } else {
-                engine.recordValidation(false);
+        class Attempts implements java.util.function.Consumer<Decision> {
+            private int applied;
+            private UUID previous;
+            private boolean selected;
+
+            @Override public void accept(Decision decision) {
+                UUID id = decision.seeker().id();
+                boolean alternate = id.equals(previous);
+                if (alternate && selected) return;
+                previous = id;
+                selected = false;
+                var source = resolve(level, decision.seeker());
+                if (source == null) {
+                    engine.recordValidation(Validation.INVALID_SEEKER);
+                    return;
+                }
+                var target = resolve(level, decision.target());
+                if (target == null) {
+                    engine.recordValidation(Validation.INVALID_TARGET);
+                } else if (!(source.distanceToSqr(target) <= decision.rangeSquared())) {
+                    engine.recordValidation(Validation.OUTSIDE_RANGE);
+                } else if (!stillEnemies.test(source, target)) {
+                    engine.recordValidation(Validation.VETO);
+                } else {
+                    apply.accept(source, target);
+                    selected = true;
+                    applied++;
+                    engine.recordValidation(alternate ? Validation.ALTERNATE : Validation.FIRST);
+                }
             }
-        });
-        return applied[0];
+        }
+        var attempts = new Attempts();
+        engine.drain(new Key(dimension(level), match), server.getTickCount(), attempts);
+        return attempts.applied;
     }
 
     /** Optional per-order visibility memo. Recreate for every pass, never use for final fire checks. */
@@ -179,6 +196,11 @@ public final class TargetingApi {
                 Map.entry("rejected", s.rejected()), Map.entry("expired", s.expired()),
                 Map.entry("failed", s.failed()), Map.entry("completed", s.completed()),
                 Map.entry("applied", engine.applied()), Map.entry("invalidated", engine.invalidated()),
+                Map.entry("invalidSeeker", engine.count(Validation.INVALID_SEEKER)),
+                Map.entry("invalidTarget", engine.count(Validation.INVALID_TARGET)),
+                Map.entry("outsideRange", engine.count(Validation.OUTSIDE_RANGE)),
+                Map.entry("predicateVeto", engine.count(Validation.VETO)),
+                Map.entry("alternateApplied", engine.count(Validation.ALTERNATE)),
                 Map.entry("submittedTasks", s.submittedTasks()), Map.entry("splitBatches", s.splitBatches()),
                 Map.entry("grid", engine.policy().grid() ? 1L : 0L),
                 Map.entry("adaptive", engine.policy().adaptive() ? 1L : 0L),

@@ -2,8 +2,11 @@ package org.brokenaccord.smoke;
 
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.Properties;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.Util;
 import net.minecraft.client.KeyMapping;
@@ -12,19 +15,27 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import org.brokenaccord.BattleMenu.*;
 import org.brokenaccord.BrokenAccord;
+import org.brokenaccord.HostedIsolatedScene;
+import org.brokenaccord.HostedShotScene;
 import org.brokenaccord.client.BattleClient;
 import org.brokenaccord.smoke.accessibility.HostedMenuChecks;
-import org.brokenaccord.smoke.player.HostedPlayerChecks;
 import org.brokenaccord.smoke.gunplay.HostedGunplayChecks;
+import org.brokenaccord.smoke.player.HostedPlayerChecks;
+import org.brokenaccord.smoke.projectile.HostedProjectileChecks;
 import org.brokenaccord.smoke.ragdoll.HostedRagdollChecks;
+import org.brokenaccord.smoke.reload.HostedReloadChecks;
 import org.slf4j.Logger;
 
 /** GitHub Actions development client only. Drives real widgets and observes the local server. */
@@ -32,16 +43,30 @@ import org.slf4j.Logger;
 public final class HostedClientSmoke {
     private static final Logger LOG = LogUtils.getLogger();
     private enum Step {
-        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED, GUNPLAY, MENU, END, STOPPED,
+        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED,
+        SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, RESTORE_PLAYER, MENU,
+        OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
-        RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN, DONE
+        ISOLATED_SWITCH, ISOLATED_SAMPLE,
+        RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
+        QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE, DONE
     }
     private static final Role[] ROLES = { Role.NATO, Role.EDC, Role.SPECTATE };
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
     private static final HostedMenuChecks ACCESS = new HostedMenuChecks();
     private static final HostedPlayerChecks PLAYER = new HostedPlayerChecks();
     private static final HostedGunplayChecks GUNPLAY = new HostedGunplayChecks();
+    private static final HostedProjectileChecks HIT = new HostedProjectileChecks();
+    private static final HostedReloadChecks RELOAD = new HostedReloadChecks();
+    private static HostedShotScene scene;
+    private static View shotView;
+    private static View pausedView;
+    private static MinecraftServer exiting;
+    private static Path demo;
     private static final HostedRagdollChecks RAGDOLL = new HostedRagdollChecks();
+    private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));
+    private static final HostedIsolatedScene ISOLATED = new HostedIsolatedScene();
+    private static final Settings DUEL = new Settings(1, 30, 30);
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
     private static long visibleSince;
@@ -74,7 +99,22 @@ public final class HostedClientSmoke {
                 e.addSuppressed(cleanup);
             }
             try {
+                RELOAD.abort(mc);
+            } catch (RuntimeException | LinkageError cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            try {
+                HIT.close();
+            } catch (RuntimeException | LinkageError cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            try {
                 RAGDOLL.close();
+            } catch (RuntimeException | LinkageError cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            try {
+                ISOLATED.close();
             } catch (RuntimeException | LinkageError cleanup) {
                 e.addSuppressed(cleanup);
             }
@@ -86,12 +126,24 @@ public final class HostedClientSmoke {
                 LOG.warn("BA_CLIENT failure frame unavailable", frameError);
             }
             step = Step.DONE;
+            if (scene != null) {
+                try {
+                    scene.closeAsync().orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                            .whenComplete((unused, problem) -> mc.execute(() -> {
+                                if (problem != null) LOG.error("BA_CLIENT FAIL shot cleanup", problem);
+                                mc.stop();
+                            }));
+                    return;
+                } catch (RuntimeException | LinkageError cleanup) {
+                    LOG.error("BA_CLIENT FAIL scheduling shot cleanup", cleanup);
+                }
+            }
             mc.stop();
         }
     }
 
     private static void advance(Minecraft mc, Role role) throws IOException {
-        if (run == 0 && ACCESS.tick(mc, menu)) return;
+        if (!ISOLATED_MODE && run == 0 && ACCESS.tick(mc, menu)) return;
         switch (step) {
             case TITLE -> {
                 if (!visible(mc, "BattleTitleScreen")) return;
@@ -101,7 +153,18 @@ public final class HostedClientSmoke {
                         "Unexpected gameplay mods");
                 menu = Arrays.stream(mc.options.keyMappings)
                         .filter(key -> "key.brokenaccord.battle_menu".equals(key.getName())).findFirst().orElseThrow();
-                if (ACCESS.beginTitle(mc)) return;
+                if (ISOLATED_MODE) {
+                    Path home = mc.gameDirectory.toPath().toRealPath();
+                    require(MODS && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                            && "Linux".equals(System.getenv("RUNNER_OS"))
+                            && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
+                            && home.getFileName().toString().startsWith("ba-client-isolated-")
+                            && home.resolve("saves").equals(mc.getLevelSource().getBaseDir().toRealPath()),
+                            "Expected a dedicated isolated home");
+                    try (var saves = Files.list(home.resolve("saves"))) {
+                        require(saves.findAny().isEmpty(), "Expected no prior saves");
+                    }
+                } else if (ACCESS.beginTitle(mc)) return;
                 var conflicts = Arrays.stream(mc.options.keyMappings).filter(k -> k != menu && k.same(menu))
                         .map(KeyMapping::getName).toList();
                 LOG.info("BA_CLIENT binding={} conflicts={}", menu.getDefaultKey().getName(), conflicts);
@@ -118,6 +181,11 @@ public final class HostedClientSmoke {
                         && view.settings().equals(Settings.DEFAULT) && view.ragdoll() == MODS,
                         "Unexpected setup " + view);
                 require(!mc.player.isCreative() && !mc.player.isSpectator(), "Expected Survival");
+                if (ISOLATED_MODE) {
+                    initialFree = view.freeSlots();
+                    press(mc, "Back", Step.ISOLATED_SWITCH);
+                    return;
+                }
                 if (run == 0 && ACCESS.beginSetup(view)) return;
                 initialFree = view.freeSlots();
                 press(mc, "Choose side", Step.SIDE);
@@ -165,21 +233,105 @@ public final class HostedClientSmoke {
                         && !view.allows(Action.SUPPLY), "Lost the respawned role or kit");
                 // Kit checks require untouched stacks. Only fire once those checks finish.
                 if (GUNPLAY.applies(role)) {
-                    GUNPLAY.begin(mc, view);
-                    next(Step.GUNPLAY);
+                    shotView = view;
+                    scene = new HostedShotScene(mc, view);
+                    next(Step.SHOT_SCENE);
                     return;
                 }
                 KeyMapping.click(menu.getDefaultKey());
                 next(Step.MENU);
             }
+            case SHOT_SCENE -> {
+                require(Util.getMillis() - started < 10_000, "Shot lane did not settle");
+                var target = scene.ready(mc);
+                if (target == null) return;
+                LOG.info("BA_CLIENT LANE ready role={} distance=4 facingUnchanged=true target={}", role, target);
+                if (RELOAD.applies(role)) RELOAD.watch(mc, shotView);
+                HIT.begin(mc, shotView, target);
+                GUNPLAY.begin(mc, shotView);
+                next(Step.GUNPLAY);
+            }
             case GUNPLAY -> {
                 if (GUNPLAY.tick(mc)) return;
                 capture(mc);
+                next(Step.PROJECTILE);
+            }
+            case PROJECTILE -> {
+                if (HIT.tick(mc)) return;
+                next(Step.RETIRE_SCENE);
+            }
+            case RETIRE_SCENE -> {
+                require(Util.getMillis() - started < 10_000, "Shot target cleanup timed out");
+                var retired = scene.retireTargetAsync();
+                if (!retired.isDone()) return;
+                retired.join();
+                if (RELOAD.applies(role)) {
+                    RELOAD.begin(mc);
+                    next(Step.RELOAD);
+                } else next(Step.RESTORE_PLAYER);
+            }
+            case RELOAD -> {
+                if (RELOAD.tick(mc)) return;
+                capture(mc);
+                next(Step.RESTORE_PLAYER);
+            }
+            case RESTORE_PLAYER -> {
+                require(Util.getMillis() - started < 10_000, "Shot lane cleanup timed out");
+                var restored = scene.closeAsync();
+                if (!restored.isDone()) return;
+                restored.join();
+                scene = null;
+                shotView = null;
+                LOG.info("BA_CLIENT LANE restored role={}", role);
                 KeyMapping.click(menu.getDefaultKey());
                 next(Step.MENU);
             }
             case MENU -> {
-                if (visible(mc, "BattlePauseScreen") && paused(mc)) press(mc, "End battle...", Step.END);
+                if (!visible(mc, "BattlePauseScreen") || !paused(mc)) return;
+                if (run != 0) {
+                    press(mc, "End battle...", Step.END);
+                    return;
+                }
+                pausedView = read();
+                if (pausedView == null) return;
+                require(pausedView.stage() == Stage.ACTIVE && pausedView.role() == Role.NATO
+                        && pausedView.objective() != null && !BattleClient.pending(), "Missing paused NATO battle");
+                press(mc, "Settings", Step.OPTIONS);
+            }
+            case OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, SETTINGS_BACK -> {
+                if (!visible(mc, "BattleOptionsScreen") || !paused(mc)) return;
+                var file = preferences(mc);
+                if (step == Step.OPTIONS) {
+                    require(Files.notExists(file, LinkOption.NOFOLLOW_LINKS), "Expected fresh interface preferences");
+                    press(mc, "Reduced motion: Off", Step.MOTION_ON);
+                    return;
+                }
+                checkPreferences(file, step == Step.MOTION_ON || step == Step.HUD_OFF || step == Step.HUD_ON,
+                        step != Step.HUD_OFF);
+                switch (step) {
+                    case MOTION_ON -> press(mc, "Battle HUD: On", Step.HUD_OFF);
+                    case HUD_OFF -> press(mc, "Battle HUD: Off", Step.HUD_ON);
+                    case HUD_ON -> press(mc, "Reduced motion: On", Step.RESTORED);
+                    case RESTORED -> press(mc, "Minecraft settings and controls", Step.VANILLA_OPTIONS);
+                    case SETTINGS_BACK -> press(mc, "Back", Step.PAUSED_AGAIN);
+                    default -> throw new IllegalStateException("Unexpected settings step");
+                }
+            }
+            case VANILLA_OPTIONS -> {
+                if (visible(mc, "OptionsScreen") && paused(mc))
+                    press(mc, Component.translatable("gui.done").getString(), Step.SETTINGS_BACK);
+            }
+            case PAUSED_AGAIN -> {
+                if (!visible(mc, "BattlePauseScreen") || !paused(mc)) return;
+                View after = read();
+                if (after == null) return;
+                require(after.stage() == Stage.ACTIVE && after.role() == Role.NATO && !BattleClient.pending()
+                        && after.revision().equals(pausedView.revision()) && after.settings().equals(pausedView.settings())
+                        && after.route().equals(pausedView.route()) && after.freeSlots() == pausedView.freeSlots()
+                        && pausedView.objective().equals(after.objective()), "Battle changed during settings");
+                press(mc, "End battle...", Step.END);
+                if (step == Step.END)
+                    LOG.info("BA_CLIENT SETTINGS PASS saved=4 defaultsRestored=true vanilla=true pausedBattleUnchanged=true");
             }
             case END -> {
                 if (visible(mc, "BattleEndScreen") && paused(mc)) press(mc, "End battle", Step.STOPPED);
@@ -191,6 +343,15 @@ public final class HostedClientSmoke {
                 require(view.stage() == Stage.SETUP && view.role() == Role.NONE && view.objective() == null,
                         "Battle did not stop " + view);
                 if (!verifiedRound(mc, Role.NONE, run < 2 ? 1 : 0)) return;
+                if (ISOLATED_MODE) {
+                    ISOLATED.close();
+                    require(previousMatch == 1 && mc.player != null && mc.player.isSpectator()
+                            && view.freeSlots() == initialFree && !BattleClient.pending(), "Isolated teardown failed");
+                    step = Step.DONE;
+                    LOG.info("BA_CLIENT ISOLATED END captured={} cleaned=true", ISOLATED.captured());
+                    mc.stop();
+                    return;
+                }
                 if (++run < ROLES.length) {
                     KeyMapping.click(menu.getDefaultKey());
                     next(Step.SETUP);
@@ -201,6 +362,17 @@ public final class HostedClientSmoke {
                     mc.player.connection.sendCommand("gamemode spectator");
                     next(Step.MODE);
                 }
+            }
+            case ISOLATED_SWITCH -> {
+                if (!visible(mc, "") || mc.isPaused() || mc.player == null) return;
+                var server = mc.getSingleplayerServer();
+                require(ISOLATED_MODE && server != null && server.isSingleplayer() && !server.isPublished()
+                        && server.getWorldPath(LevelResource.ROOT).toRealPath().equals(
+                                mc.gameDirectory.toPath().toRealPath().resolve("saves/Broken Accord Demo")),
+                        "Expected the private isolated demo");
+                run = ROLES.length;
+                mc.player.connection.sendCommand("gamemode spectator");
+                next(Step.MODE);
             }
             case MODE -> {
                 if (!visible(mc, "") || mc.player == null || !mc.player.isSpectator()) return;
@@ -214,12 +386,8 @@ public final class HostedClientSmoke {
                 require(view.stage() == Stage.SETUP && view.spectatorCamera() && view.allows(Action.SPECTATE)
                         && !view.allows(Action.NATO) && !view.allows(Action.EDC), "Spectator setup mismatch");
                 observerRoute = view.route();
-                var field = mc.screen.children().stream().filter(c -> c instanceof AbstractWidget w
-                        && w.getMessage().getString().equals("Seconds per sector: 120")).findFirst().orElseThrow();
-                mc.screen.setFocused(field);
-                require(mc.screen.charTyped('1', 0) && mc.screen.charTyped('0', 0)
-                        && ((AbstractWidget) field).getMessage().getString().equals("Seconds per sector: 10"),
-                        "Could not type the short round clock");
+                if (ISOLATED_MODE) typeSetting(mc, "Bots per side", 8, DUEL.botsPerSide());
+                typeSetting(mc, "Seconds per sector", 120, ISOLATED_MODE ? DUEL.secondsPerSector() : 10);
                 next(Step.SHORT_CLOCK);
             }
             case SHORT_CLOCK -> {
@@ -242,11 +410,13 @@ public final class HostedClientSmoke {
                 // Arm during the soldiers' initial 20-tick cooldown. A full second of UI
                 // dwell plus PNG encoding can otherwise hide the opening exchange.
                 boolean observing = MODS && step == Step.REPLAY_ACTIVE;
-                if (!visible(mc, "", observing ? 400 : 1000) || mc.isPaused() || mc.player == null) return;
+                if (!visible(mc, "", ISOLATED_MODE ? 0 : observing ? 400 : 1000)
+                        || mc.isPaused() || mc.player == null) return;
                 View view = read();
                 if (view == null) return;
                 require(view.stage() == Stage.ACTIVE && view.role() == Role.SPECTATE && view.spectatorCamera()
-                        && view.settings().equals(new Settings(8, 30, 10)) && view.objective() != null
+                        && view.settings().equals(ISOLATED_MODE ? DUEL : new Settings(8, 30, 10))
+                        && view.objective() != null
                         && view.objective().sector() == 1 && !view.objective().inside()
                         && view.route().equals(observerRoute) && view.freeSlots() == initialFree && view.result() == null
                         && !view.revision().equals(firstResult) && mc.player.isSpectator() && mc.getCameraEntity() == mc.player,
@@ -254,8 +424,15 @@ public final class HostedClientSmoke {
                 Point anchor = observerRoute.getFirst();
                 cameraY = mc.player.getY();
                 double distance = Math.hypot(mc.player.getX() - anchor.x() - 0.5, mc.player.getZ() - anchor.z() - 0.5);
-                require(Math.abs(cameraY - anchor.y() - 11.0) < 0.25 && Math.abs(distance - 15.0) < 0.25,
-                        "Camera did not center above the first objective");
+                boolean centered = Math.abs(cameraY - anchor.y() - 11.0) < 0.25 && Math.abs(distance - 15.0) < 0.25;
+                if (ISOLATED_MODE) {
+                    require(step == Step.CAMERA && Util.getMillis() - started < 5_000, "Isolated camera timeout");
+                    if (!centered || Math.abs(mc.player.getXRot() - 38) > 0.25) return;
+                    ISOLATED.begin(mc, view, 1L);
+                    next(Step.ISOLATED_SAMPLE);
+                    return;
+                }
+                require(centered, "Camera did not center above the first objective");
                 if (observing) {
                     LOG.info("BA_CLIENT REPLAY ready match={} menuToCameraMs={} unobstructedMs={}",
                             previousMatch + 1, Util.getMillis() - started, Util.getMillis() - visibleSince);
@@ -268,6 +445,12 @@ public final class HostedClientSmoke {
                 } else {
                     next(Step.REPLAY_RESULT);
                 }
+            }
+            case ISOLATED_SAMPLE -> {
+                if (ISOLATED.tick(mc)) return;
+                ISOLATED.close();
+                KeyMapping.click(menu.getDefaultKey());
+                next(Step.MENU);
             }
             case ASCEND -> {
                 require(mc.player != null && mc.player.isSpectator() && mc.screen == null,
@@ -310,13 +493,70 @@ public final class HostedClientSmoke {
             case RETURN -> {
                 if (!visible(mc, "") || mc.isPaused() || mc.player == null) return;
                 require(mc.player.isSpectator() && !BattleClient.pending(), "Return changed camera mode or left a write");
-                step = Step.DONE;
                 LOG.info("BA_CLIENT OBSERVER PASS ascent=true results=2 replay=1 issuedSlots=0");
+                mc.pauseGame(false);
+                next(Step.QUIT_WORLD);
+            }
+            case QUIT_WORLD -> {
+                if (!visible(mc, "PauseScreen") || !paused(mc)) return;
+                exiting = mc.getSingleplayerServer();
+                demo = exiting.getWorldPath(LevelResource.ROOT).toRealPath();
+                require(demo.getParent().equals(mc.gameDirectory.toPath().toRealPath().resolve("saves"))
+                        && "Broken Accord Demo".equals(exiting.getWorldData().getLevelName())
+                        && exiting.isSingleplayer() && !exiting.isPublished(), "Wrong save on quit");
+                press(mc, Component.translatable("menu.returnToMenu").getString(), Step.RETURN_TITLE);
+            }
+            case RETURN_TITLE -> {
+                if (!visible(mc, "BattleTitleScreen") || !exiting.isStopped()) return;
+                require(mc.level == null && mc.player == null && mc.getSingleplayerServer() == null
+                        && !BattleClient.pending() && Files.isRegularFile(demo.resolve("level.dat"), LinkOption.NOFOLLOW_LINKS),
+                        "World still attached or save missing");
+                press(mc, "Standard title screen", Step.VANILLA_TITLE);
+            }
+            case VANILLA_TITLE -> {
+                if (visible(mc, "TitleScreen")) press(mc, "Broken Accord", Step.RESTORED_TITLE);
+            }
+            case RESTORED_TITLE -> {
+                if (!visible(mc, "BattleTitleScreen")) return;
+                require(mc.getSingleplayerServer() == null && mc.level == null && mc.player == null, "World reopened");
+                checkPreferences(preferences(mc), false, true);
+                capture(mc);
+                step = Step.DONE;
+                LOG.info("BA_CLIENT NAVIGATION PASS savedWorld=true stopped=true standardTitle=true restoredTitle=true");
                 LOG.info("BA_CLIENT PASS compat={} roles=NATO,EDC,HUD stops=3", MODS);
                 mc.stop();
             }
             case DONE -> { }
         }
+    }
+
+    private static void typeSetting(Minecraft mc, String label, int previous, int value) {
+        var field = mc.screen.children().stream().filter(c -> c instanceof AbstractWidget w
+                && w.getMessage().getString().equals(label + ": " + previous)).findFirst().orElseThrow();
+        mc.screen.setFocused(field);
+        for (char digit : Integer.toString(value).toCharArray())
+            require(mc.screen.charTyped(digit, 0), "Could not type " + label);
+        require(((AbstractWidget) field).getMessage().getString().equals(label + ": " + value),
+                "Wrong setting for " + label);
+    }
+
+    private static Path preferences(Minecraft mc) throws IOException {
+        Path home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
+        Path config = FMLPaths.CONFIGDIR.get().toRealPath();
+        require(home.equals(mc.gameDirectory.toPath().toRealPath())
+                && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
+                && home.getFileName().toString().startsWith("ba-client-")
+                && config.equals(home.resolve("config")), "Outside disposable config directory");
+        return config.resolve("brokenaccord-ui.properties");
+    }
+
+    private static void checkPreferences(Path file, boolean motion, boolean hud) throws IOException {
+        require(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), "Missing saved interface settings");
+        var props = new Properties();
+        try (var reader = Files.newBufferedReader(file)) { props.load(reader); }
+        require("true".equals(props.getProperty("replaceTitle"))
+                && Boolean.toString(motion).equals(props.getProperty("reducedMotion"))
+                && Boolean.toString(hud).equals(props.getProperty("hud")), "Unexpected interface preferences");
     }
 
     private static boolean verifiedRound(Minecraft mc, Role winner, int expectedDeaths) {
@@ -329,7 +569,8 @@ public final class HostedClientSmoke {
         require(row.winner() == winner && row.playerDeaths() == expectedDeaths
                 && row.playerCombatDeaths() == expectedDeaths && row.matchId() > 0
                 && (previousMatch == 0 || row.matchId() == previousMatch + 1)
-                && row.natoDeployed() == 8 && row.edcDeployed() == 8
+                && row.natoDeployed() == (ISOLATED_MODE ? DUEL.botsPerSide() : 8)
+                && row.edcDeployed() == (ISOLATED_MODE ? DUEL.botsPerSide() : 8)
                 && row.remainingSoldiers() == 0 && row.remainingArrows() == 0
                 && row.soldierFallbacks() == 0 && row.targetingFailures() == 0
                 && (!MODS || row.arrowsFired() == 0)
@@ -395,7 +636,7 @@ public final class HostedClientSmoke {
         }
         if (chosen == null || chosen.getTooltip() != null || !chosen.active || !chosen.visible) return;
         capture(mc);
-        if (run == 0 && (step == Step.TITLE || step == Step.PLAY || step == Step.SETUP || step == Step.CONFIRM)) {
+        if (!ISOLATED_MODE && run == 0 && (step == Step.TITLE || step == Step.PLAY || step == Step.SETUP || step == Step.CONFIRM)) {
             ACCESS.enter(mc, chosen);
         } else {
             require(mc.screen.mouseClicked(chosen.getX() + chosen.getWidth() / 2.0,
@@ -405,6 +646,7 @@ public final class HostedClientSmoke {
     }
 
     private static void capture(Minecraft mc) throws IOException {
+        if (ISOLATED_MODE) return; // Only the independent first-casualty sampler owns this directory.
         Path output = Path.of(System.getenv("BA_CLIENT_HOME"), "frames", run + "-" + step + ".png");
         try (var frame = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
             frame.writeToFile(output);

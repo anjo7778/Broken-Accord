@@ -107,16 +107,27 @@ final class TargetingEngine implements AutoCloseable {
         }
     }
     private long accepted, rejected, expired, failed, completed;
-    private long applied, invalidated, submittedTasks, splitBatches;
+    private long submittedTasks, splitBatches;
 
-    void recordValidation(boolean used) {
+    // One mutually exclusive result per live pair attempted on the owner thread.
+    enum Validation { FIRST, ALTERNATE, INVALID_SEEKER, INVALID_TARGET, OUTSIDE_RANGE, VETO }
+    private final long[] validations = new long[Validation.values().length];
+
+    void recordValidation(Validation result) {
         checkOwner();
-        if (used) applied++;
-        else invalidated++;
+        validations[result.ordinal()]++;
     }
 
-    long applied() { checkOwner(); return applied; }
-    long invalidated() { checkOwner(); return invalidated; }
+    long count(Validation result) {
+        checkOwner();
+        return validations[result.ordinal()];
+    }
+
+    long applied() { return count(Validation.FIRST) + count(Validation.ALTERNATE); }
+    long invalidated() {
+        return count(Validation.INVALID_SEEKER) + count(Validation.INVALID_TARGET)
+                + count(Validation.OUTSIDE_RANGE) + count(Validation.VETO);
+    }
 
     TargetingEngine(int threads) {
         this(new PerformancePolicy(threads, false, false, 1, 60));

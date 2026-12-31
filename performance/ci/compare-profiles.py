@@ -3,6 +3,7 @@ import json
 import os
 import sys
 from roster_evidence import valid_roster
+from target_evidence import OUTCOMES, valid_outcomes
 from pathlib import Path
 from statistics import median
 
@@ -32,10 +33,10 @@ for filename in sys.argv[1:]:
         sys.exit(f"Unexpected or duplicate trial {key}")
     workers = variant in ("targeting", "both")
     lithium = variant in ("lithium", "both")
-    if (data.get("battleWindow") != "aligned" or int(fixture["BOTS"]) != data["botsPerSide"]
+    if ("approachMinutes" in data or data.get("battleWindow") != "aligned" or int(fixture["BOTS"]) != data["botsPerSide"]
             or data["requestedSeconds"] != 300 or data["seconds"] < 300 or data["end"] != "elapsed"
             or data["displayChanged"] or data["paused"] or not valid_roster(data) or data["failed"]
-            or data["targetOwner"] != "builtin" or data["peakSoldiers"] <= 0
+            or data["targetOwner"] != "builtin" or data["peakSoldiers"] <= 0 or not valid_outcomes(data, workers)
             or any(data[k] != "absent" for k in ("sodium", "immediatelyfast", "entityculling", "ferritecore"))
             or data["targetingActivity"] != ("active" if workers else "absent")
             or (data["lithium"] != "absent") != lithium
@@ -73,7 +74,7 @@ for variant in variants:
                  "initialPending", "finalPending", "queuedTicks", "longestQueuedTicks",
                  "ticksOver50Ms", "longestTickMs", "framesOver50Ms", "longestFrameIntervalMs",
                  "firstFrameGapMs", "lastFrameGapMs",
-                 "invalidated", "submittedTasks", "splitBatches", "completed",
+                 "invalidated", *OUTCOMES, "submittedTasks", "splitBatches", "completed",
                  "expired", "rejected", "battle")} for row in rows],
     }
 

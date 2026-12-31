@@ -97,7 +97,10 @@ public class TargetingGameTests {
                 var stats = TargetingApi.stats(level);
                 if (stats.get("pending") != 0) return;
                 helper.assertTrue(valid[0] == 2 && vetoed[0] == 2 && stats.get("completed") == 4
-                                && stats.get("applied") == 2 && stats.get("invalidated") == 6,
+                                && stats.get("applied") == 2 && stats.get("invalidated") == 6
+                                && stats.get("invalidSeeker") == 1 && stats.get("invalidTarget") == 1
+                                && stats.get("outsideRange") == 2 && stats.get("predicateVeto") == 2
+                                && stats.get("alternateApplied") == 0,
                         "Validation counts incorrect " + stats);
                 for (var pig : List.of(a,b,c)) pig.discard();
                 System.out.println("BA_VALIDATION passed " + stats);
@@ -216,6 +219,7 @@ public class TargetingGameTests {
                 helper.assertTrue(stats.get("applied") == 2L + (long) rounds * roster.size()
                         && vetoes == (candidates > 1 ? rounds : 0)
                         && stats.get("invalidated") == 6L + vetoes && stats.get("pending") == 0
+                        && stats.get("predicateVeto") == 2L + vetoes && stats.get("alternateApplied") == vetoes
                         && stats.get("completed") == 4L + rounds, "Unexpected final counters " + stats);
                 complete(helper, "mode=active roster=" + roster.size() + " rounds=" + rounds
                         + " applied=" + stats.get("applied") + " mismatches=0 candidates=" + candidates

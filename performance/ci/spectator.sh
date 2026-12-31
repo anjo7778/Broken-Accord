@@ -5,12 +5,21 @@ set -euo pipefail
 variant=${1:?expected baseline, lithium, targeting or both}
 case "$variant" in baseline|lithium|targeting|both) ;; *) exit 2 ;; esac
 [[ ${BA_OPTIONAL_OPTIMIZER:-none} == none && ${BA_TARGET_OWNER:-builtin} == builtin ]]
-export BA_PROFILE_HOME BA_PROFILE_DRIVE=spectator-8 BA_PROFILE_MODE=spectator BA_PROFILE_SECONDS=60
+export BA_PROFILE_HOME BA_PROFILE_MODE=spectator
+case "${2:-short}" in
+    short) export BA_PROFILE_DRIVE=spectator-8 BA_PROFILE_SECONDS=60
+           out="$PWD/evidence/spectator-$variant" ;;
+    pilot) [[ "$variant" == baseline ]] || exit 2
+           export BA_PROFILE_DRIVE=approach-8 BA_PROFILE_SECONDS=300
+           out="$PWD/evidence/approach-baseline" ;;
+    *) exit 2 ;;
+esac
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
+export BA_PROFILE_CANDIDATES=${BA_PROFILE_CANDIDATES:-1}
+case "$BA_PROFILE_CANDIDATES" in 1|2|3) ;; *) exit 2 ;; esac
 BA_PROFILE_HOME=$(mktemp -d "${RUNNER_TEMP:?}/ba-profile-home-XXXXXXXX")
 bash performance/ci/stage-profile.sh "$variant"
 mods="$RUNNER_TEMP/ba-profile-$variant"
-out="$PWD/evidence/spectator-$variant"
 mkdir -p "$PWD/evidence"
 mkdir "$out"
 cat > "$BA_PROFILE_HOME/options.txt" <<'OPTIONS'
@@ -30,6 +39,9 @@ rc=0
     cd main
     # Runner-dependent ergonomic heap sizes can otherwise invalidate a matched group.
     export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Xmx3840m"
+    if [[ "$variant" == targeting || "$variant" == both ]]; then
+        export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dbrokenaccord.candidates=$BA_PROFILE_CANDIDATES"
+    fi
     timeout -k 30s 16m xvfb-run -a -s '-screen 0 1280x720x24' bash gradlew --no-daemon \
         --max-workers=2 -PbaProfile -PcompatDir="$mods" runClient
 ) 2>&1 | tee "$log" | awk '
@@ -59,6 +71,12 @@ if (( rc != 0 )) || grep -q 'BA_SPECTATOR_FAILED' "$log" ||
     exit 1
 fi
 python3 -B performance/ci/check-profile.py "$variant" "$log" | tee "$out/validation.log"
+if [[ "$BA_PROFILE_DRIVE" == approach-8 ]]; then
+    printf 'BA_APPROACH_VERIFIED %s %s %s baseline\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+        >> "$out/validation.log"
+    echo "Hosted 300-second approach pilot completed. No M3 acceptance." >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+fi
 printf 'BA_SPECTATOR_VERIFIED %s %s %s %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$variant" \
     >> "$out/validation.log"
 echo "Hosted 60-second spectator diagnostic passed ($variant). No M3 acceptance." >> "$GITHUB_STEP_SUMMARY"

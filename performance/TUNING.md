@@ -56,12 +56,15 @@ Both runs predate the compact-roster shortcut. The dense benchmark places all so
 ## Headless checks for HQ
 
 Keep the ordinary hosted performance job unchanged for the default-policy check. In a separate
-hosted diagnostic, the existing `-PbaGameTests runGameTestServer` task also accepts
-`-PbaCandidates=3 -PbaGrid=true -PbaAdaptive=true` with the same roster and worker limit.
+hosted diagnostic, use `-PbaGameTests -PbaCandidates=3 runGameTestServer` with the
+same roster and worker limit. Leave grid and adaptive splitting off for this comparison.
 This variant deliberately vetoes the nearest target for one seeker per round and checks the
 next eligible candidate against an independent sort. The test rejects duplicate applications.
 At full scale expect 20 deliberate vetoes in the ranked fixture, zero in the default fixture
-and 3,202 total applied decisions in either case. Only the default fixture has a hosted
+and 3,202 total applied decisions in either case. The initial four validation pairs
+must account for one invalid seeker, one invalid target, two out-of-range pairs and
+two caller vetoes. At full scale the ranked run must end with 22 predicate vetoes,
+20 alternate applications and 26 invalidations. Only the default fixture has a hosted
 result so far. Record the pass marker, positive GameTest count and job exit
 together. Keep the diagnostic out of the release jar and separate from the integrated matrix.
 

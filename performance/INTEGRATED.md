@@ -1,6 +1,6 @@
 # Single-player performance comparison
 
-**One short hosted baseline verified. Four-way comparison pending.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
+**One 60-second four-way group verified. Full M3 measurements pending.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
 
 ## Why measure Lithium first
 
@@ -58,9 +58,38 @@ For one short comparison, run the four variants in fresh jobs on the same GitHub
 
 In a dependent hosted job on the same checkout, download the four successful artifacts into separate directories and use `python3 -B performance/ci/compare-spectators.py <baseline-dir> <lithium-dir> <targeting-dir> <both-dir>`. Each argument points directly to a folder containing `trace.log` and `validation.log`. The script revalidates all traces, checks receipts, distinct identities, warmup, roster continuity, common settings and loaded versions. Keep the JSON output separate from promotion evidence. It reports signed p95 differences in milliseconds alongside the individual workloads and raw observations. Compare orders, sector progress, redeployments, queue occupancy and stalls before interpreting any difference. Host processors, scheduling and battle outcomes may vary even under matched settings. A single group is diagnostic only. The five-minute protocol below remains independent.
 
+## First verified short comparison
+
+[Battle CI 52934749107, attempt 1](https://github.com/anjo7778/Broken-Accord/actions/runs/52934749107/job/163887346734) accepted four independent 8v8 Spectator windows on `91a8935`. Each ran for 60 seconds after 200 warmup ticks with a 3,840 MiB maximum heap, four visible processors, software rendering at 1280×720 and a 30 FPS cap. The active variants used a three-worker limit, one candidate and one task per batch. All four achieved verified roster continuity with zero unexplained polls. Neither a casualty-only gap nor a post-window transfer occurred in this group.
+
+| Variant | End sector | Orders | Provider / local scans | Tick p95 / p99 ms | Frame interval p95 / p99 ms | 1% low FPS | CPU s | Peak sampled heap bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Baseline](https://github.com/anjo7778/Broken-Accord/actions/runs/52934749107/job/163886004987) | 5 | 1,851 | 0 / 1,851 | 5.2 / 8.9 | 36.0 / 41.2 | 21.20 | 120.87 | 1,945,917,504 |
+| [Lithium](https://github.com/anjo7778/Broken-Accord/actions/runs/52934749107/job/163886004746) | 4 | 1,778 | 0 / 1,778 | 7.1 / 11.9 | 41.9 / 57.1 | 14.59 | 179.42 | 1,584,124,432 |
+| [Targeting](https://github.com/anjo7778/Broken-Accord/actions/runs/52934749107/job/163886004724) | 4 | 1,813 | 1,281 / 532 | 7.1 / 15.7 | 41.2 / 60.9 | 12.76 | 179.79 | 1,776,829,208 |
+| [Both](https://github.com/anjo7778/Broken-Accord/actions/runs/52934749107/job/163886004655) | 4 | 1,837 | 1,276 / 561 | 3.8 / 7.7 | 35.2 / 40.4 | 19.97 | 139.14 | 1,785,776,216 |
+
+Both active variants admitted and completed 231 batches with one pending at each boundary. Peak queue depth and longest consecutive queued interval were one task and one tick. No failures, expirations or rejected submissions occurred. Targeting alone recorded three ticks over 50 ms. The other variants recorded zero. Targeting discarded 439 proposals during live checks and the combination discarded 413. This revision did not distinguish the reasons.
+
+The combined variant had the shortest observed p95 tick and frame intervals. The baseline reached a later front and had the highest observed 1% low. Workloads varied and each configuration ran once. Keep both optimizers optional. No desktop throughput, supported size or repeatable improvement follows from this group.
+
+### Ranked diagnostic follow-up
+
+After the headless ranked test passes, Integration may set `BA_PROFILE_CANDIDATES=3` in both the short spectator matrix and its comparison job. The default is 1. The launcher passes this setting only to provider variants. The validator checks the observed setting and reconciles [live rejection reasons and alternate applications](API.md#live-validation-counters) against aggregate totals. A provider missing any new evidence key is ineligible for this observer. The original gameplay bridge still works. Use fresh groups for each setting and keep the original evidence. Compare alternate applications, local scans, invalidation causes, order counts and high-percentile stalls. A lower scan count alone cannot prove a tick-time or frame-time improvement.
+
 ## Separate optimizer trials
 
 For the four-way M3 comparison leave `BA_OPTIONAL_OPTIMIZER` unset. For a separate diagnostic set it throughout an isolated baseline job to exactly one of `sodium`, `immediatelyfast`, `entityculling` or `ferritecore`. The staging script uses [the reviewed release IDs](AUDIT.md). The validator checks the loaded IDs and forbids uploading these runs as M3 records. Pair each with a plain baseline and perform the visual and gameplay checks for that candidate before considering any combinations. No trial has been run by this worker. See [tuning](TUNING.md) for desktop settings, CPU and frame statistics and the regional prototype.
+
+## Five-minute terrain pilot
+
+This opt-in diagnostic is awaiting hosted verification. After M2, Integration can run one isolated baseline job with `bash performance/ci/spectator.sh baseline pilot` under the same hosted Linux prerequisites as the short diagnostic. Keep the automatic short baseline separate. Archive only `evidence/approach-baseline/`. The pilot cannot create a five-minute comparison record.
+
+The purpose is to see whether a natural, uninterrupted 8v8 round can sustain activity for 300 seconds. In the first short comparison the front moved three or four times in one minute. Main currently permits twelve sectors, so simply increasing ticket counts may still allow an early win.
+
+Use the same newly created flat world, seed, 12 south-facing objectives and 200-tick warmup. Before starting the round the driver checks for clear grass in the isolated save and builds two rows of stone brick cover two blocks tall on each NATO approach. Each row runs from x = −11 to +11. The row nine blocks before the objective has a three-block opening centered at x = 4. The row five blocks before the objective has its opening centered at x = −4. Both flanks remain open. The driver verifies all 960 blocks and logs `BA_SPECTATOR_APPROACH layout=offset-v1 blocks=960`. The ordinary start command sets 1,000 tickets and 600 seconds per sector. Combat, scoring, movement and replacement rules remain unchanged. Terrain is asymmetric by design, so exclude this fixture from faction balance comparisons.
+
+Check for five consecutive minute observations in the same match, each with orders, local acquisitions, soldier deaths and spectator time. The observer records the first complete tick crossing each wall-clock minute. Reconcile these deltas with the full window and reject a missing layout marker, inactive interval, casualty-only gap, pause, changed session, early result or missing recovery. Death totals include every cause. These checks cannot establish correct navigation or identify a kill. Preserve failures and inspect whether the approach remains traversable before deciding on further trials. No source edits to a playable world or changes to the default driver are needed to opt out.
 
 ## Matching M3 samples on hosted Actions
 

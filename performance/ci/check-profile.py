@@ -3,6 +3,7 @@ import json
 import os
 import sys
 from roster_evidence import valid_roster
+from target_evidence import valid_outcomes
 
 if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("Hosted Actions only")
@@ -26,7 +27,13 @@ if trial != "none" and (trial not in extras or variant != "baseline" or output):
     sys.exit("Extra optimizer trials must stay separate from the four-way M3 matrix")
 marker = "BA_PROFILE_RESULT "
 with open(path, encoding="utf-8", errors="replace") as log:
-    records = [json.loads(line.split(marker, 1)[1]) for line in log if marker in line]
+    records = []
+    layouts = 0
+    for line in log:
+        if marker in line:
+            records.append(json.loads(line.split(marker, 1)[1]))
+        if "BA_SPECTATOR_APPROACH layout=offset-v1 blocks=960" in line:
+            layouts += 1
 if len(records) != 1:
     sys.exit(f"Expected one integrated sample, got {len(records)}")
 data = records[0]
@@ -55,6 +62,7 @@ checks = {
                                   os.getenv("BA_PROFILE_DRIVE") == "spectator-8"),
     "timings": all(data[k] > 0 for k in ["ticks", "frames", "frameIntervalP95Ms", "tickP95Ms"]),
     "worker failures": data["failed"] == 0,
+    "live validation outcomes": valid_outcomes(data, workers),
     "worker limits": (1 <= data["workers"] <= 4 if workers else data["workers"] == 0),
     "queue samples": (0 <= data["peakQueued"] <= 8 * data["workers"]
                       and 0 <= data["longestQueuedTicks"] <= data["queuedTicks"] <= data["ticks"]
@@ -73,11 +81,45 @@ failures = [k for k, ok in checks.items() if not ok]
 if failures:
     sys.exit("Unusable sample: " + ", ".join(failures))
 automatic = os.getenv("BA_PROFILE_DRIVE") == "spectator-8"
-if automatic:
+pilot = os.getenv("BA_PROFILE_DRIVE") == "approach-8"
+if pilot:
+    if (output or variant != "baseline" or trial != "none" or mode != "spectator" or seconds != 300
+            or layouts != 1 or data.get("seed") != "21010074" or data.get("dimension") != "minecraft:overworld"
+            or data.get("botsPerSide") != 8 or data.get("rosterTrace") != "verified"
+            or data.get("startBattleTick") != 200 or data["heapLimit"] != 3840 * 1024 * 1024
+            or data["peakSoldiers"] != 16 or data["frameLimit"] != 30
+            or (data["width"], data["height"]) != (1280, 720)):
+        sys.exit("Unexpected approach pilot conditions")
+    minutes = data.get("approachMinutes")
+    if not isinstance(minutes, list) or len(minutes) != 5:
+        sys.exit("Incomplete approach pilot intervals")
+    through = data["startBattleTick"]
+    totals = dict.fromkeys(("orders", "localTargets", "providerTargets", "spectatorSeconds", "soldierDeaths"), 0)
+    for index, row in enumerate(minutes, 1):
+        fields = (*totals, "through", "elapsedMs", "matchId")
+        if (not isinstance(row, dict) or any(type(row.get(k)) is not int for k in fields)
+                or row["matchId"] != data["matchId"] or row["through"] <= through
+                or not 60000 * index <= row["elapsedMs"] < 60000 * (index + 1)
+                or row["elapsedMs"] > data["seconds"] * 1000
+                or row["spectatorSeconds"] != row["through"] // 20 - through // 20
+                or row["spectatorSeconds"] <= 0 or row["soldierDeaths"] <= 0
+                or not 0 < row["localTargets"] <= row["orders"] or row["providerTargets"] != 0):
+            sys.exit(f"Inactive or inconsistent approach minute {index}")
+        for key in totals:
+            totals[key] += row[key]
+        through = row["through"]
+    if through != data["endBattleTick"] or any(data["battle"].get(k) != v for k, v in totals.items()):
+        sys.exit("Approach totals differ from the measured window")
+    labels = {"ROLE": "spectator"}
+elif "approachMinutes" in data or layouts:
+    sys.exit("Approach pilot evidence cannot be reused in another fixture")
+elif automatic:
     if (output or seconds != 60 or mode != "spectator" or data.get("battleWindow") != "aligned"
             or data.get("seed") != "21010074" or data.get("dimension") != "minecraft:overworld"
             or data.get("botsPerSide") != 8):
         sys.exit("Unexpected automatic spectator window")
+    if workers and str(data["candidates"]) != os.getenv("BA_PROFILE_CANDIDATES", "1"):
+        sys.exit("Observed candidate count differs from the requested short trial")
     labels = {"ROLE": "spectator"}
 elif output:
     if seconds != 300:
@@ -94,7 +136,7 @@ elif output:
         sys.exit("Declared role does not match the observed game mode")
     if int(labels["BOTS"]) != data["botsPerSide"]:
         sys.exit("Observed squad setup differs from the fixture")
-if output or automatic:
+if output or automatic or pilot:
     # One active match and a stable round. Unexplained cancellations or a counter reset
     # invalidate the trial. A completed snapshot can await the next order tick at either edge.
     if (data["peakPending"] > 1 or data["initialPending"] + data["accepted"] !=

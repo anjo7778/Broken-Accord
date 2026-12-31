@@ -60,6 +60,25 @@ the caller. A callback may cancel the match to stop later applications in that b
 The main module's `org.brokenaccord.Targeting` bridge resolves the v1 signatures above.
 Each order update in `Battle` must retain its own local search for actors without an applied decision.
 
+### Live validation counters
+
+The stats map adds five cumulative values. Existing v1 callers can ignore these keys.
+Count each attempted pair once, in the order checked. If both actors have disappeared,
+only the seeker failure is counted. Lower ranked proposals skipped after success are never
+attempted and do not contribute to a counter.
+
+| Key | Meaning |
+| --- | --- |
+| `invalidSeeker` | The seeker failed the live identity, level, life or spectator checks. Skip the target lookup. |
+| `invalidTarget` | A valid seeker had a target that failed those same checks. |
+| `outsideRange` | Both resolved but their current squared distance failed the range check. |
+| `predicateVeto` | Main rejected a resolved in-range pair. This can include membership, faction or sight checks. |
+| `alternateApplied` | A successful callback for a seeker after an earlier proposal failed in this drain. Included in `applied`. |
+
+The first four counters sum to `invalidated`. With one candidate per seeker,
+`alternateApplied` must be zero. A failed validation occurs before an application.
+The metrics alone cannot establish the number of avoided scans or the cause of a predicate veto.
+
 ## Optional V1 extensions
 
 The original submit, drain and cancel signatures remain unchanged. With `brokenaccord.candidates`

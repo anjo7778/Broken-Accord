@@ -6,7 +6,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import verify
-from client_failure import summarize
+from client_failure import soak_errors, summarize
 
 verify.hosted()
 
@@ -23,9 +23,9 @@ PASS redeployment timing, identity, continuity and world recovery
 PASS frozen timing boundary and first roster fault
 PASS casualty-only slot and world recovery
 BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2
-BA_VALIDATION passed {}
+BA_VALIDATION passed {workers=2, candidates=1, grid=0, adaptive=0, completed=4, applied=2, invalidated=6, invalidSeeker=1, invalidTarget=1, outsideRange=2, predicateVeto=2, alternateApplied=0, pending=0, expired=0, failed=0}
 BA_SYNC rounds=20
-live sync_ticks=20 async_ticks=21 sync_p95_us=12 async_p95_us=14 mismatches=0 stats={workers=2, invalidated=6, completed=24, pending=0, applied=3202, expired=0, failed=0}
+live sync_ticks=20 async_ticks=21 sync_p95_us=12 async_p95_us=14 mismatches=0 stats={workers=2, candidates=1, grid=0, adaptive=0, invalidated=6, completed=24, pending=0, applied=3202, expired=0, failed=0, invalidSeeker=1, invalidTarget=1, outsideRange=2, predicateVeto=2, alternateApplied=0}
 """
 ACTIVE = ("BA_TARGETING PASS mode=active roster=160 rounds=20 applied=3202 mismatches=0 "
           "candidates=1 vetoes=0 grid=0 adaptive=0")
@@ -43,6 +43,18 @@ class EvidenceTests(unittest.TestCase):
             "BA_LAUNCH_TRACE example.LoadError"])
         self.assertEqual(len(summarize(lines * 10)), 7)
 
+    def test_soak_error_scope(self):
+        lines = ["[Render thread/WARN] Narrator$InitializeException", "java.lang.UnsatisfiedLinkError",
+                 "[Render thread/ERROR] private message", "[Render thread/INFO] BA_SOAK_START match=1",
+                 "[Server thread/ERROR] private path", "    at org.brokenaccord.Example.run(Example.java:4)",
+                 "[Server thread/INFO] BA_SOAK_COMPLETE rounds=17", "[Render thread/FATAL] OpenAL"]
+        self.assertEqual(soak_errors(lines), ["BA_SOAK_ERROR phase=startup hints=other",
+                                              "BA_SOAK_ERROR phase=battle hints=main",
+                                              "BA_SOAK_ERROR phase=shutdown hints=audio"])
+        self.assertEqual(soak_errors(["[Render thread/ERROR] Narrator", "java.lang.UnsatisfiedLinkError"]),
+                         ["BA_SOAK_ERROR phase=startup hints=linkage,narrator"])
+        self.assertEqual(len(soak_errors(lines * 10)), 12)
+
     def test_gunplay_api(self):
         with tempfile.TemporaryDirectory() as tmp, patch("verify.subprocess.run") as javap:
             path = Path(tmp) / "tacz.jar"
@@ -57,6 +69,23 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(result, {"directItemStackMethods": ["getCurrentAmmoCount"],
                                       "shootTranslation": True})
 
+    def test_shot_api(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("verify.subprocess.run") as javap:
+            path = Path(tmp) / "tacz.jar"
+            with ZipFile(path, "w") as jar:
+                jar.writestr("assets/tacz/lang/en_us.json", '{"key.tacz.reload.desc":"Reload"}')
+                jar.writestr("com/tacz/guns/api/item/IAmmo.class", b"fixture")
+                jar.writestr("com/tacz/guns/entity/EntityKineticBullet.class", b"fixture")
+            javap.return_value.stdout = (
+                "  public Object getAmmoId(net.minecraft.world.item.ItemStack);\n"
+                "  public Object getIAmmoOrNull(net.minecraft.world.item.ItemStack, int);\n"
+                "  public Object getGunId(int);\n")
+            with patch("builtins.print"):
+                result = verify.shot_api(path)
+            self.assertEqual(result, {"reloadTranslation": True, "api.item.IAmmo": ["getAmmoId"],
+                                      "api.entity.IGunOperator": None, "entity.EntityKineticBullet": []})
+            self.assertEqual(javap.call_count, 2)
+
     def test_smoke_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp)
@@ -65,9 +94,12 @@ class EvidenceTests(unittest.TestCase):
             isolated.mkdir(parents=True)
             expected = ("HostedClientSmoke", "HostedBootTrace", "FrameReview", "accessibility/HostedMenuChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
-                        "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview")
+                        "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
+                        "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
+                        "reload/ReloadReader", "isolated/IsolatedReview", "HostedShotScene", "HostedIsolatedScene")
             for name in expected:
-                path = isolated / f"{name}.class"
+                folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene") else isolated
+                path = folder / f"{name}.class"
                 path.parent.mkdir(exist_ok=True)
                 with self.assertRaisesRegex(ValueError, name):
                     verify.smoke_outputs(build)
@@ -82,6 +114,12 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):
                     verify.smoke_outputs(build)
                 leaked.rmdir()
+                for scene in ("HostedShotScene", "HostedIsolatedScene"):
+                    nested = leaked.parent / f"{scene}$Placement.class"
+                    nested.touch()
+                    with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):
+                        verify.smoke_outputs(build)
+                    nested.unlink()
 
     def test_controlled_combat(self):
         window = "[server] BA_REPLACEMENT_WINDOW loss=9 first=90 second=150 contiguous=141 retries=0\n"
@@ -90,11 +128,15 @@ class EvidenceTests(unittest.TestCase):
                  "arrows=0 ammo=30-29-0-30-29 resupplies=1 delay=50\n")
         bow = ("[server] BA_VOLLEY PASS compat=false blocked=true damage=3.0 shots=0 "
                "arrows=1 ammo=bow resupplies=0 delay=0\n")
-        log = replacement + rifle
+        defense = ("[server] BA_DEFENSE PASS scripted=true allyBlocked=2 neutralBlocked=2 enemyHurt=2 "
+                   "finalTicket=1 contestedTimeout=10\n")
+        log = defense + replacement + rifle
         for suite in ("mods", "combined"):
             verify.controlled_combat(log, suite)
-        verify.controlled_combat(replacement + bow, "main")
+        verify.controlled_combat(defense + replacement + bow, "main")
         for old, new in (("delay=50", "delay=49"), ("blocked=true", "blocked=false"),
+                         (defense, ""), (defense, defense * 2), ("neutralBlocked=2", "neutralBlocked=1"),
+                         ("finalTicket=1", "finalTicket=0"), ("contestedTimeout=10", "contestedTimeout=9"),
                          ("edcDelay=140", "edcDelay=80"), ("cost=1", "cost=0"),
                          (window, ""), (window, window * 2), ("loss=9", "loss=10"),
                          ("first=90", "first=89"), ("second=150", "second=151"),
@@ -104,7 +146,7 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(change=new), self.assertRaises(ValueError):
                 verify.controlled_combat(log.replace(old, new), "mods")
         with self.assertRaises(ValueError):
-            verify.controlled_combat(replacement + bow.replace("arrows=1", "arrows=0"), "main")
+            verify.controlled_combat(defense + replacement + bow.replace("arrows=1", "arrows=0"), "main")
 
     def test_game_count(self):
         log = "1 tests are now running at position 0, 1, 2!\n========= 1 GAME TESTS COMPLETE IN 2 s"
@@ -147,12 +189,30 @@ class EvidenceTests(unittest.TestCase):
         verify.targeting(LIVE, ACTIVE)
         for log, marker in ((LIVE, "BA_TARGETING PASS mode=disabled workers=0"),
                             (LIVE.replace("invalidated=6", "invalidated=0"), ACTIVE),
+                            (LIVE.replace("invalidSeeker=1", "invalidSeeker=2", 1), ACTIVE),
                             (LIVE.replace("PASS redeployment", "SKIP redeployment"), ACTIVE),
                             (LIVE.replace("PASS frozen", "SKIP frozen"), ACTIVE),
                             (LIVE.replace("PASS casualty-only", "SKIP casualty-only"), ACTIVE),
                             (LIVE.replace("BA_SYNC", "SKIPPED"), ACTIVE)):
             with self.assertRaises(ValueError):
                 verify.targeting(log, marker)
+
+    def test_ranked_diagnostic_is_separate(self):
+        intro, live = LIVE.replace("candidates=1", "candidates=3").split("BA_SYNC")
+        log = intro + "BA_SYNC" + (live.replace("invalidated=6", "invalidated=26")
+                                  .replace("predicateVeto=2", "predicateVeto=22")
+                                  .replace("alternateApplied=0", "alternateApplied=20"))
+        marker = ACTIVE.replace("candidates=1 vetoes=0", "candidates=3 vetoes=20")
+        verify.targeting_trial(log, marker, ranked=True)
+        with self.assertRaises(ValueError):
+            verify.targeting(log, marker)
+        with self.assertRaises(ValueError):
+            verify.targeting_trial(LIVE, ACTIVE, ranked=True)
+        for old, new in (("alternateApplied=20", "alternateApplied=19"),
+                         ("invalidated=26", "invalidated=6"), ("predicateVeto=22", "predicateVeto=2"),
+                         ("outsideRange=2", "outsideRange=1"), ("grid=0", "grid=1")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                verify.targeting_trial(log.replace(old, new), marker, ranked=True)
 
     def test_junit_classes(self):
         with tempfile.TemporaryDirectory() as temp:

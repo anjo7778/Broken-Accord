@@ -80,8 +80,9 @@ def inspect_jar(project):
                 "client/editor/BattlefieldDraft", "client/editor/EditorGateway",
                 "village/VillageBlueprint", "village/VillageBlueprint$Material",
                 "tacmap/TacticalMap", "tacmap/SectorCues", "tacmap/Regroup",
+                "client/mapview/MapLayout", "client/mapview/MapState", "client/mapview/TacticalMapPanel",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
-               ("TargetingApi", "TargetingEngine", "PerformancePolicy", "TargetSearch",
+               ("TargetingApi", "TargetingEngine", "TargetingEngine$Validation", "PerformancePolicy", "TargetSearch",
                 "TacticalPlan", "VisibilityMemo"))
     with ZipFile(path) as jar:
         require(jar.testzip() is None, f"Corrupt {filename}")
@@ -96,6 +97,8 @@ def inspect_jar(project):
             require(entries.count(prefix + cls + ".class") == 1, f"Missing or duplicate {cls}")
         for name in entries:
             require(not name.startswith(("org/brokenaccord/BattleGameTest",
+                                         "org/brokenaccord/HostedShotScene",
+                                         "org/brokenaccord/HostedIsolatedScene",
                                          "org/brokenaccord/smoke/",
                                          "org/brokenaccord/soak/",
                                          "org/brokenaccord/integration/",
@@ -185,6 +188,10 @@ def battle(suite, marker):
 
 
 def controlled_combat(log, suite):
+    defense = ("BA_DEFENSE PASS scripted=true allyBlocked=2 neutralBlocked=2 enemyHurt=2 "
+               "finalTicket=1 contestedTimeout=10")
+    require(re.findall(r"\bBA_DEFENSE PASS [^\r\n]*", log) == [defense],
+            "Expected both scripted damage controls and defensive endings")
     replacement = "BA_REPLACEMENT PASS deaths=2 pending=2 natoDelay=80 edcDelay=140 cost=1"
     require(re.findall(r"\bBA_REPLACEMENT PASS [^\r\n]*", log) == [replacement],
             "Expected one verified casualty replacement cycle")
@@ -207,7 +214,7 @@ def controlled_combat(log, suite):
         expect(v, compat="true", blocked="true", shots=31, ammo="30-29-0-30-29", arrows=0,
                resupplies=1)
         require(number(v, "delay") >= 50, "Rifle fired before the resupply delay")
-    return {"replacement": fields(replacement), "window": window, "volley": v}
+    return {"replacement": fields(replacement), "window": window, "volley": v, "defense": fields(defense)}
 
 
 def targeting(log, marker):
@@ -216,17 +223,29 @@ def targeting(log, marker):
             and "PASS frozen timing boundary and first roster fault" in log
             and "PASS casualty-only slot and world recovery" in log,
             "Missing targetingCheck output")
+    return targeting_trial(log, marker, ranked=False)
+
+
+def targeting_trial(log, marker, *, ranked):
+    candidates, vetoes = (3, 20) if ranked else (1, 0)
     require("BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2" in log
             and "BA_VALIDATION passed " in log and re.search(r"\bBA_SYNC rounds=20\b", log),
             "Incomplete live targeting phases")
+    checks = re.findall(r"BA_VALIDATION passed .*", log)
+    require(len(checks) == 1, "Expected one initial validation record")
+    expect(fields(checks[0]), workers=2, candidates=candidates, grid=0, adaptive=0, completed=4,
+           applied=2, invalidated=6, invalidSeeker=1, invalidTarget=1, outsideRange=2,
+           predicateVeto=2, alternateApplied=0, pending=0, expired=0, failed=0)
     require(marker.startswith("BA_TARGETING PASS "), "Missing targeting PASS")
     expect(fields(marker), mode="active", roster=160, rounds=20, applied=3202, mismatches=0,
-           candidates=1, vetoes=0, grid=0, adaptive=0)
+           candidates=candidates, vetoes=vetoes, grid=0, adaptive=0)
     live = re.findall(r"live sync_ticks=.*", log)
     require(len(live) == 1, "Expected one live timing record")
     v = fields(live[0])
-    expect(v, workers=2, invalidated=6, applied=3202, completed=24, pending=0,
-           expired=0, failed=0, mismatches=0)
+    expect(v, workers=2, candidates=candidates, grid=0, adaptive=0, applied=3202, completed=24,
+           invalidSeeker=1, invalidTarget=1, outsideRange=2, predicateVeto=2 + vetoes,
+           alternateApplied=vetoes, invalidated=6 + vetoes, pending=0, expired=0, failed=0,
+           mismatches=0)
     for key in ("sync_ticks", "async_ticks", "sync_p95_us", "async_p95_us"):
         require(number(v, key) > 0, f"Missing live timing {key}")
     return v
@@ -256,19 +275,51 @@ def heavy(log):
 
 
 def smoke_outputs(build):
+    scenes = ("HostedShotScene", "HostedIsolatedScene")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
-        require(not (build / "classes/java" / source_set / package).exists(),
+        ordinary = build / "classes/java" / source_set / package
+        require(not ordinary.exists() and not any(path for scene in scenes
+                                                  for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
     for name in ("HostedClientSmoke", "HostedBootTrace", "FrameReview", "accessibility/HostedMenuChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
-                 "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview"):
-        path = build / "clientSmoke/classes" / package / f"{name}.class"
+                 "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
+                 "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
+                 "reload/ReloadReader", "isolated/IsolatedReview", *scenes):
+        folder = package.parent if name in scenes else package
+        path = build / "clientSmoke/classes" / folder / f"{name}.class"
         require(path.is_file() and path.stat().st_size > 0,
                 f"Missing compileClientSmoke output for {name}")
         outputs[name] = digest(path)
     return outputs
+
+
+def shot_api(path):
+    """Report direct signatures in the pinned jar even if a client stops before the shot."""
+    stack = "net.minecraft.world.item.ItemStack"
+    signatures = {
+        "api.item.IAmmo": (f"getIAmmoOrNull({stack})", f"getAmmoId({stack})"),
+        "api.entity.IGunOperator": ("fromLivingEntity(net.minecraft.world.entity.LivingEntity)",
+                                    "getSynReloadState()"),
+        "entity.EntityKineticBullet": ("getGunId()",),
+    }
+    result = {}
+    with ZipFile(path) as jar:
+        language = "assets/tacz/lang/en_us.json"
+        result["reloadTranslation"] = (language in jar.namelist()
+                                       and b'"key.tacz.reload.desc"' in jar.read(language))
+        for suffix, methods in signatures.items():
+            name = "com.tacz.guns." + suffix
+            if name.replace(".", "/") + ".class" not in jar.namelist():
+                result[suffix] = None
+                continue
+            output = subprocess.run(["javap", "-public", "-classpath", str(path), name],
+                                    capture_output=True, text=True, timeout=30, check=True).stdout
+            result[suffix] = [method.split("(")[0] for method in methods if f" {method}" in output]
+    print("BA_SHOT_API direct", json.dumps(result, sort_keys=True))
+    return result
 
 
 def gunplay_api(path):
@@ -292,6 +343,7 @@ def review(suite, compat, record):
         record["compat"] = check_compat(suite, compat)
     if suite == "downloads":
         record["gunplay_api"] = gunplay_api(compat / "tacz.jar")
+        record["shot_api"] = shot_api(compat / "tacz.jar")
         return
     log = (EVIDENCE / "full.log").read_text(encoding="utf-8", errors="replace")
     require(not any((EVIDENCE / f"{s}.log").exists() for s in ("small", "tiny")),

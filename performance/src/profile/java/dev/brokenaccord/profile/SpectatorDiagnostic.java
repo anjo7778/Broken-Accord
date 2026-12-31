@@ -5,6 +5,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerPlayer;
@@ -22,6 +25,7 @@ import net.neoforged.neoforge.event.tick.ServerTickEvent;
 final class SpectatorDiagnostic {
     private static final long SEED = 21010074L;
     private static final int SECTORS = 12;
+    private final boolean approach = pilot();
     private static final String SAVE = "BA-spectator-diagnostic";
     private enum Phase { TITLE, LOAD, SETUP, WARMUP, MEASURE, DONE, FAILED }
     private volatile Phase phase = Phase.TITLE;
@@ -34,7 +38,7 @@ final class SpectatorDiagnostic {
     private int renders;
 
     SpectatorDiagnostic() {
-        System.out.println("BA_SPECTATOR_INIT fixture=spectator-8");
+        System.out.println("BA_SPECTATOR_INIT fixture=" + (approach ? "approach-8" : "spectator-8"));
     }
 
     // Capture the last reachable stage even if Minecraft never enters the world.
@@ -47,7 +51,8 @@ final class SpectatorDiagnostic {
             observed = current;
             observedAt = now;
             System.out.println("BA_SPECTATOR_PHASE " + current);
-        } else if (now - observedAt > 180_000_000_000L) {
+        } else if (now - observedAt > (approach && current == Phase.MEASURE
+                ? 420_000_000_000L : 180_000_000_000L)) {
             throw new DiagnosticFailure("Stage timeout screen="
                     + (client.screen == null ? "none" : client.screen.getClass().getSimpleName())
                     + " overlay=" + (client.getOverlay() == null ? "none" : client.getOverlay().getClass().getSimpleName())
@@ -57,12 +62,17 @@ final class SpectatorDiagnostic {
         }
     }
 
+    static boolean pilot() {
+        return "approach-8".equals(System.getenv("BA_PROFILE_DRIVE"))
+                && "300".equals(System.getenv("BA_PROFILE_SECONDS"));
+    }
+
     static boolean enabled() {
         return "true".equals(System.getenv("GITHUB_ACTIONS"))
                 && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
                 && "Linux".equals(System.getenv("RUNNER_OS"))
-                && "spectator-8".equals(System.getenv("BA_PROFILE_DRIVE"))
-                && "60".equals(System.getenv("BA_PROFILE_SECONDS"))
+                && (pilot() || ("spectator-8".equals(System.getenv("BA_PROFILE_DRIVE"))
+                    && "60".equals(System.getenv("BA_PROFILE_SECONDS"))))
                 && !Boolean.getBoolean("brokenaccord.clientSmoke");
     }
 
@@ -139,13 +149,15 @@ final class SpectatorDiagnostic {
                 throw new DiagnosticFailure("Unexpected spectator fixture");
             if (!player.isSpectator()) throw new DiagnosticFailure("Spectator mode required");
             if (phase == Phase.SETUP) {
+                // Only this driver can reach SETUP, after creating an empty disposable world.
+                if (approach) prepareApproach(level);
                 // Use the full supported route. The four-sector fixture finished during sampling.
                 for (int sector = 0; sector < SECTORS; sector++) {
                     int z = sector * 32;
                     player.teleportTo(level, 0.5, -60, z + 0.5, 0, 0);
                     run(player, "ba sector 6");
                 }
-                run(player, "ba start 8 250 300");
+                run(player, approach ? "ba start 8 1000 600" : "ba start 8 250 300");
                 objectives = new ObjectiveReader();
                 observeFront(player);
                 if (lastSector != 1) throw new DiagnosticFailure("Expected first objective");
@@ -160,6 +172,36 @@ final class SpectatorDiagnostic {
         } catch (Exception failure) {
             fail(failure);
         }
+    }
+
+    // Two offset three-block openings per objective. Spawn rows at +/-13 and +/-15
+    // and the three central order positions remain clear. Never edit an existing save.
+    private static void prepareApproach(ServerLevel level) {
+        var positions = new java.util.ArrayList<BlockPos>(960);
+        for (int i = 0; i < SECTORS; i++) {
+            for (int offset : new int[]{-9, -5}) {
+                int opening = offset == -9 ? 4 : -4;
+                for (int x = -11; x <= 11; x++) {
+                    if (Math.abs(x - opening) <= 1) continue;
+                    var foot = new BlockPos(x, -60, 32 * i + offset);
+                    if (!level.getBlockState(foot.below()).is(Blocks.GRASS_BLOCK)
+                            || !level.getBlockState(foot).isAir() || !level.getBlockState(foot.above()).isAir())
+                        throw new DiagnosticFailure("Expected clear flat pilot ground");
+                    positions.add(foot);
+                    positions.add(foot.above());
+                }
+            }
+        }
+        if (positions.size() != 960) throw new DiagnosticFailure("Unexpected pilot layout");
+        for (var pos : positions) {
+            if (!level.setBlock(pos, Blocks.STONE_BRICKS.defaultBlockState(), 2))
+                throw new DiagnosticFailure("Pilot cover placement failed");
+        }
+        for (var pos : positions) {
+            if (!level.getBlockState(pos).is(Blocks.STONE_BRICKS))
+                throw new DiagnosticFailure("Pilot cover verification failed");
+        }
+        System.out.println("BA_SPECTATOR_APPROACH layout=offset-v1 blocks=960");
     }
 
     // Use Main's public read-only menu action on the server thread. Resolve it once

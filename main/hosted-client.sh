@@ -13,7 +13,7 @@ case "$variant" in
     ;;
   *) exit 2 ;;
 esac
-export BA_CLIENT_HOME
+export BA_CLIENT_HOME BA_ISOLATED_SCENE=false
 BA_CLIENT_HOME=$(mktemp -d "$RUNNER_TEMP/ba-client-XXXXXXXX")
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 output="$PWD/evidence/client-$variant"
@@ -41,6 +41,20 @@ rc=0
 shopt -s nullglob
 frames=("$BA_CLIENT_HOME"/frames/*.png)
 if (( ${#frames[@]} )); then cp "${frames[@]}" "$output/"; fi
+# Classify the same severity records as the packaged job, even on otherwise
+# successful smoke runs. Do not infer a packaged pass from these diagnostics.
+python3 -B - "$BA_CLIENT_HOME/launch.log" <<'PY'
+from integration.client_failure import soak_errors
+from pathlib import Path
+import sys
+
+with Path(sys.argv[1]).open(errors="replace") as stream:
+    rows = soak_errors(stream)
+print(f"BA_LAUNCH_DIAGNOSTICS reported={len(rows)} limit=12")
+for row in rows:
+    # The classifier's clock is specific to packaged jobs. Only the fixed tags apply here.
+    print("BA_LAUNCH_ERROR hints=" + row.partition(" hints=")[2])
+PY
 if (( rc != 0 )) || ! grep -Fq "BA_CLIENT PASS compat=$compat roles=NATO,EDC,HUD stops=3" "$output/steps.log"; then
   # A later failure must not hide earlier rendered weapon evidence. Only review
   # the two known filenames, independently, and preserve the original job failure.
@@ -50,6 +64,11 @@ if (( rc != 0 )) || ! grep -Fq "BA_CLIENT PASS compat=$compat roles=NATO,EDC,HUD
         --gunplay "$shot" || echo "::warning::Unable to preview an incomplete weapon frame"
     fi
   done
+  if [[ -s "$output/1-GUNPLAY.png" && -s "$output/1-RELOAD.png" ]] &&
+     grep -Fq 'BA_CLIENT RELOAD PASS ' "$output/steps.log"; then
+    java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java \
+      --reload "$output/1-GUNPLAY.png" "$output/1-RELOAD.png" || echo "::warning::Unable to preview reload"
+  fi
   # Keep useful failure categories without printing raw launcher commands or classpaths.
   awk '/OutOfMemoryError|GC overhead limit|Cannot allocate memory/ {oom=1}
        /xvfb-run: error/ {display=1}
@@ -89,18 +108,41 @@ require_shot() {
   local shot="BA_CLIENT GUNPLAY PASS weapon=$1 item=$2 role=$3 "
   [[ $(grep -F "$shot" "$output/steps.log" | grep -Fc ' syntheticInput=true hitVerified=false') == 1 ]] ||
     { echo "::error::Missing or duplicate shot evidence for $3 ($2)"; exit 1; }
+  local impact="BA_CLIENT PROJECTILE PASS weapon=$1 item=$2 role=$3 target=$4 "
+  [[ $(grep -F "$impact" "$output/steps.log" | grep -Ec ' syntheticInput=true hitVerified=true[[:space:]]*$') == 1 ]] ||
+    { echo "::error::Missing or duplicate projectile damage for $3 ($2)"; exit 1; }
+  [[ $(grep -Fc "BA_CLIENT LANE restored role=$3" "$output/steps.log") == 1 ]] ||
+    { echo "::error::Missing or duplicate shot scene cleanup for $3"; exit 1; }
 }
 if [[ "$variant" == mods ]]; then
-  require_shot tacz tacz:m4a1 NATO
-  require_shot tacz tacz:ak47 EDC
+  require_shot tacz tacz:m4a1 NATO EDC
+  require_shot tacz tacz:ak47 EDC NATO
   weapons=("$output/0-GUNPLAY.png" "$output/1-GUNPLAY.png")
   expected_shots=2
+  # Require an independent reload after projectile verification, before returning to the battle.
+  [[ -s "$output/1-RELOAD.png" && $(grep -Fc 'BA_CLIENT RELOAD PASS ' "$output/steps.log") == 1 ]] || exit 1
+  awk '
+    /BA_CLIENT GUNPLAY PASS weapon=tacz item=tacz:ak47 role=EDC / {shot=NR}
+    /BA_CLIENT PROJECTILE PASS weapon=tacz item=tacz:ak47 role=EDC / {hit=NR}
+    /BA_CLIENT RELOAD begin item=tacz:ak47 role=EDC / {start=NR; begins++}
+    /BA_CLIENT RELOAD PASS item=tacz:ak47 role=EDC .* gained=[1-9][0-9]* presses=1 nativeState=true syntheticInput=true/ {pass=NR}
+    /BA_CLIENT LANE restored role=EDC/ {restored=NR}
+    END {exit !(begins==1 && shot>0 && shot<hit && hit<start && start<pass && pass<restored)}
+  ' "$output/steps.log" || { echo "::error::Missing or out-of-order native EDC reload"; exit 1; }
+  java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java \
+    --reload "$output/1-GUNPLAY.png" "$output/1-RELOAD.png"
 else
-  require_shot bow minecraft:bow EDC
+  if [[ -e "$output/1-RELOAD.png" ]] || grep -Fq 'BA_CLIENT RELOAD ' "$output/steps.log"; then
+    echo "::error::Unexpected standalone reload"
+    exit 1
+  fi
+  require_shot bow minecraft:bow EDC NATO
   weapons=("$output/1-GUNPLAY.png")
   expected_shots=1
 fi
 [[ $(grep -Fc 'BA_CLIENT GUNPLAY PASS ' "$output/steps.log") == "$expected_shots" ]] || exit 1
+[[ $(grep -Fc 'BA_CLIENT PROJECTILE PASS ' "$output/steps.log") == "$expected_shots" ]] || exit 1
+[[ $(grep -Fc 'BA_CLIENT LANE restored ' "$output/steps.log") == "$expected_shots" ]] || exit 1
 echo "::group::Equipped weapons after player shots"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --gunplay "${weapons[@]}"
 echo "::endgroup::"
@@ -114,6 +156,17 @@ done
 echo "::group::Spectator and replay frames for remote review"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --observer "${observer[@]}"
 echo "::endgroup::"
+[[ $(grep -Fc 'BA_CLIENT SETTINGS PASS saved=4 defaultsRestored=true vanilla=true pausedBattleUnchanged=true' "$output/steps.log") == 1 ]] || exit 1
+[[ $(grep -Fc 'BA_CLIENT NAVIGATION PASS savedWorld=true stopped=true standardTitle=true restoredTitle=true' "$output/steps.log") == 1 ]] || exit 1
+navigation=()
+for image in 0-{OPTIONS,MOTION_ON,HUD_OFF,HUD_ON,RESTORED,VANILLA_OPTIONS,SETTINGS_BACK,PAUSED_AGAIN} \
+             3-{QUIT_WORLD,RETURN_TITLE,VANILLA_TITLE,RESTORED_TITLE}; do
+  [[ -s "$output/$image.png" ]] || { echo "::error::Missing $image screenshot"; exit 1; }
+  navigation+=("$output/$image.png")
+done
+echo "::group::Paused settings, save and title navigation"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --navigation "${navigation[@]}"
+echo "::endgroup::"
 casualty=("$output"/ragdoll-*.png)
 if [[ "$variant" == mods ]]; then
   [[ ${#casualty[@]} == 8 && $(grep -Fc 'BA_CLIENT RAGDOLL CAPTURE frames=8 review=pending' "$output/steps.log") == 1 ]] ||
@@ -125,4 +178,6 @@ elif (( ${#casualty[@]} != 0 )) || grep -Fq 'BA_CLIENT RAGDOLL ' "$output/steps.
   echo "::error::Unexpected standalone ragdoll evidence"
   exit 1
 fi
+if [[ "$variant" == mods ]]; then expected_frames=75; else expected_frames=65; fi
+[[ ${#frames[@]} == "$expected_frames" ]] || { echo "::error::Unexpected frame count for $variant"; exit 1; }
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

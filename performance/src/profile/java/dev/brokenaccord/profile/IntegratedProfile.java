@@ -132,7 +132,9 @@ public final class IntegratedProfile {
             if (worldPoll == 0) s.emptyPolls++;
         }
         // LOWEST Post sees Main's completed tick. Keep the raw polling cadence unchanged.
-        s.roster.observe(s.readBattle(), worldPoll, s::soldiers);
+        var battle = s.readBattle();
+        s.roster.observe(battle, worldPoll, s::soldiers);
+        if (s.pilotActivity != null) s.pilotActivity.observe(now - s.started, battle);
         if (now - s.started >= SECONDS * 1_000_000_000L) finish(s, "elapsed");
     }
 
@@ -203,8 +205,31 @@ public final class IntegratedProfile {
         }
     }
 
+    // Five wall-clock intervals share the original timing boundaries. Never restart
+    // the match or remove time spent on a transfer, an idle front or a long tick.
+    private static final class PilotActivity {
+        private final List<Map<String, Long>> minutes = new ArrayList<>();
+        private Map<String, Long> previous;
+
+        void observe(long elapsed, Map<String, Long> counters) {
+            if (elapsed < (minutes.size() + 1L) * 60_000_000_000L || counters.isEmpty()) return;
+            var sample = new LinkedHashMap<String, Long>();
+            sample.put("elapsedMs", elapsed / 1_000_000L);
+            sample.put("through", counters.get("battleTick"));
+            sample.put("matchId", counters.get("matchId"));
+            for (String key : List.of("orders", "localTargets", "providerTargets", "soldierDeaths", "spectatorSeconds")) {
+                if (counters.containsKey(key) && previous.containsKey(key))
+                    sample.put(key, counters.get(key) - previous.get(key));
+            }
+            minutes.add(sample);
+            previous = counters;
+        }
+    }
+
     private static final class Sample {
         final ServerLevel level;
+        final PilotActivity pilotActivity = SpectatorDiagnostic.enabled() && SpectatorDiagnostic.pilot()
+                ? new PilotActivity() : null;
         Optional<java.time.Duration> initialCpu = Optional.empty();
         final Times ticks = new Times(), frames = new Times();
         final RedeploymentTrace roster = new RedeploymentTrace(SECONDS == 60 && SpectatorDiagnostic.enabled());
@@ -257,6 +282,7 @@ public final class IntegratedProfile {
 
         void begin() {
             initialBattle = readBattle();
+            if (pilotActivity != null) pilotActivity.previous = initialBattle;
             roster.begin(initialBattle, this::soldiers);
             before = stats();
             observeBacklog(before);
@@ -288,6 +314,11 @@ public final class IntegratedProfile {
                 Long first = initialBattle.get(field), last = end.get(field);
                 if (first == null || last == null || first < 0 || last < first) return "invalid_counters";
                 delta.put(field, last - first);
+            }
+            if (pilotActivity != null) {
+                Long first = initialBattle.get("soldierDeaths"), last = end.get("soldierDeaths");
+                if (first == null || last == null || first < 0 || last < first) return "invalid_counters";
+                delta.put("soldierDeaths", last - first);
             }
             out.put("matchId", end.get("matchId"));
             out.put("botsPerSide", end.get("botsPerSide"));
@@ -346,6 +377,7 @@ public final class IntegratedProfile {
             long endNanos = System.nanoTime();
             var after = stats();
             out.put("battleWindow", battleDelta(out));
+            if (pilotActivity != null) out.put("approachMinutes", pilotActivity.minutes);
             out.put("sampleId", UUID.randomUUID().toString());
             out.put("variant", variant);
             out.put("gameMode", mode);
@@ -412,6 +444,13 @@ public final class IntegratedProfile {
             for (String key : List.of("accepted", "applied", "invalidated", "expired", "failed", "rejected",
                     "submittedTasks", "splitBatches", "completed"))
                 out.put(key, after.getOrDefault(key,0L) - before.getOrDefault(key,0L));
+            // Do not turn an older provider's missing diagnostic keys into measured zeroes.
+            for (String key : List.of("invalidSeeker", "invalidTarget", "outsideRange",
+                    "predicateVeto", "alternateApplied")) {
+                if (query == null) out.put(key, 0L);
+                else if (before.containsKey(key) && after.containsKey(key))
+                    out.put(key, after.get(key) - before.get(key));
+            }
             for (String id : List.of("neoforge","brokenaccord","tacz","activeragdoll","lithium",
                     "brokenaccord_performance","sodium","immediatelyfast","entityculling","ferritecore"))
                 out.put(id, ModList.get().getModContainerById(id)

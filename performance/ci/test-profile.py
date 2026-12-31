@@ -35,6 +35,7 @@ def example(variant, repeat):
         peakPending=n, peakQueued=n, queuedTicks=3*n, longestQueuedTicks=2*n,
         accepted=99*n, completed=99*n, expired=n, failed=0, applied=1000*n, rejected=0,
         submittedTasks=99*n, splitBatches=0, invalidated=3*n,
+        invalidSeeker=n, invalidTarget=n, outsideRange=0, predicateVeto=n, alternateApplied=0,
         targetingActivity="active" if active else "absent", battleWindow="aligned", botsPerSide=8,
         battle=dict(orders=1500, fallbackScans=1500-900*n, providerTargets=900*n,
                     localTargets=500, natoPlayerSeconds=0, edcPlayerSeconds=0,
@@ -47,12 +48,14 @@ class ProfileEvidence(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def invoke(self, script, *args, repeat=1, failure=None, automatic=False):
+    def invoke(self, script, *args, repeat=1, failure=None, automatic=False, candidates=1, pilot=False):
         env = dict(os.environ, BA_PROFILE_MODE="spectator", BA_PROFILE_FIXTURE="fixture",
                    BA_PROFILE_CAMERA="fixed", BA_PROFILE_RENDERER="fixture", BA_PROFILE_ROLE="spectator",
                    BA_PROFILE_BOTS="8", BA_PROFILE_REPEAT=str(repeat), BA_PROFILE_SECONDS="60" if automatic else "300",
-                   BA_PROFILE_DRIVE="spectator-8" if automatic else "",
+                   BA_PROFILE_DRIVE="spectator-8" if automatic else "", BA_PROFILE_CANDIDATES=str(candidates),
                    BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER="none")
+        if pilot:
+            env.update(BA_PROFILE_DRIVE="approach-8", BA_PROFILE_SECONDS="300")
         run = subprocess.run([sys.executable, HERE / script, *args], cwd=self.root, env=env,
                              capture_output=True, text=True, timeout=20)
         if failure:
@@ -89,6 +92,20 @@ class ProfileEvidence(unittest.TestCase):
         row = example("baseline", 1)
         row["battle"]["watcherSeconds"] = 1
         self.record(row, failure="Observed role")
+
+    def test_live_outcomes(self):
+        active = example("targeting", 1)
+        for change in (dict(invalidated=2), dict(invalidSeeker=-1, invalidTarget=3),
+                       dict(alternateApplied=1), dict(candidates=3, alternateApplied=4),
+                       dict(candidates=4), dict(predicateVeto=True), dict(outsideRange=1)):
+            with self.subTest(change=change):
+                self.record(active | change, failure="live validation outcomes")
+        missing = active.copy()
+        del missing["invalidTarget"]
+        self.record(missing, failure="live validation outcomes")
+        self.record(example("baseline", 1) | dict(invalidated=1, predicateVeto=1),
+                    failure="live validation outcomes")
+        self.record(active | dict(candidates=3, alternateApplied=2))
 
     def test_redeployment_evidence(self):
         gap = {"matchId": 9, "from": 1, "to": 2, "advance": 260, "due": 280,
@@ -188,12 +205,52 @@ class ProfileEvidence(unittest.TestCase):
             log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
             result = self.invoke("check-profile.py", variant, log, automatic=True)
             self.assertIn("BA_PROFILE_DIAGNOSTIC_ONLY", result)
+            if variant in ("targeting", "both"):
+                self.invoke("check-profile.py", variant, log, automatic=True, candidates=3,
+                            failure="Observed candidate count")
+                ranked = row | dict(candidates=3, alternateApplied=1)
+                log.write_text("BA_PROFILE_RESULT " + json.dumps(ranked) + "\n", encoding="utf-8")
+                self.invoke("check-profile.py", variant, log, automatic=True, candidates=3)
             self.invoke("check-profile.py", variant, log, self.root / "forbidden.json",
                         automatic=True, failure="Unexpected automatic spectator window")
             row["seed"] = "99"
             log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
             self.invoke("check-profile.py", variant, log, automatic=True,
                         failure="Unexpected automatic spectator window")
+
+    def test_approach_pilot(self):
+        log = self.root / "approach.log"
+        layout = "BA_SPECTATOR_APPROACH layout=offset-v1 blocks=960\n"
+        minutes = [dict(elapsedMs=i * 60000 + 1, through=200 + 1200*i, matchId=1, orders=300,
+                        localTargets=100, providerTargets=0, soldierDeaths=3, spectatorSeconds=60)
+                   for i in range(1, 6)]
+        row = example("baseline", 1) | dict(
+            seed="21010074", dimension="minecraft:overworld", heapLimit=3840*1024*1024,
+            frameLimit=30, width=1280, height=720, rosterTrace="verified", matchId=1, rosterMatchId=1,
+            startBattleTick=200, endBattleTick=6200, startSector=1, endSector=1,
+            emptyPollTicks=[], redeployments=[], redeploymentPolls=0, unexpectedEmptyPolls=0,
+            approachMinutes=minutes)
+        row["battle"]["soldierDeaths"] = 15
+
+        def check(sample, reason=None, prefix=layout):
+            log.write_text(prefix + "BA_PROFILE_RESULT " + json.dumps(sample) + "\n", encoding="utf-8")
+            return self.invoke("check-profile.py", "baseline", log, pilot=True, failure=reason)
+
+        self.assertIn("BA_PROFILE_DIAGNOSTIC_ONLY", check(row))
+        dest = self.root / "forbidden.json"
+        self.invoke("check-profile.py", "baseline", log, dest, pilot=True, failure="Unexpected approach")
+        self.invoke("check-profile.py", "baseline", log, dest, failure="cannot be reused")
+        self.assertFalse(dest.exists())
+        check(row, "Unexpected approach", prefix="")
+        check(row, "Unexpected approach", prefix=layout*2)
+        check(row | dict(approachMinutes=minutes[:-1]), "Incomplete approach")
+        for change in (dict(matchId=2), dict(through=2600), dict(elapsedMs=179999), dict(localTargets=0),
+                       dict(soldierDeaths=0), dict(providerTargets=1), dict(spectatorSeconds=61)):
+            altered = minutes.copy()
+            altered[2] = minutes[2] | change
+            check(row | dict(approachMinutes=altered), "approach minute 3")
+        check(row | dict(battle=row["battle"] | dict(orders=1501)), "Approach totals")
+        check(row | dict(battle=row["battle"] | dict(soldierDeaths=16)), "Approach totals")
 
     def test_short_comparison(self):
         folders = [self.root / v for v in VARIANTS]
@@ -256,6 +313,7 @@ class ProfileEvidence(unittest.TestCase):
         files = [self.record(example(v, r), r) for v in VARIANTS for r in range(1, 4)]
         report = json.loads(self.invoke("compare-profiles.py", *files))
         self.assertEqual(report["variants"]["both"]["runs"][0]["longestQueuedTicks"], 2)
+        self.assertEqual(report["variants"]["both"]["runs"][0]["predicateVeto"], 1)
         self.invoke("compare-profiles.py", *files[:-1], files[0], failure="sample was reused")
         changed = json.loads(files[-1].read_text(encoding="utf-8"))
         for key, value in (("seed", "100"), ("frameLimit", 30), ("vsync", True),

@@ -5,6 +5,8 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.animal.Pig;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -344,12 +346,19 @@ public final class BattleGameTest {
 
     // Separate batch because all fixtures exercise the same singleton round lifecycle.
     // These placements prove event timing and scoring, not autonomous tactical performance.
-    @GameTest(template = "arena", batch = "brokenaccord.lifecycle", timeoutTicks = 480)
+    @GameTest(template = "arena", batch = "brokenaccord.lifecycle", timeoutTicks = 710)
     public static void controlledFront(GameTestHelper helper) {
         var level = helper.getLevel();
         var sectors = route(helper);
         BlockPos first = sectors.getFirst().center(), last = sectors.getLast().center();
         helper.assertTrue(BrokenAccord.battle == null, "Overlapping battle");
+        // A real unassigned living entity must survive sector changes and stops.
+        var neutral = new Pig(EntityType.PIG, level);
+        neutral.setNoAi(true);
+        neutral.setPersistenceRequired();
+        neutral.moveTo(first.getX() + 7.5, first.getY(), first.getZ() + 3.5, 0, 0);
+        helper.assertTrue(level.addFreshEntity(neutral) && !neutral.isInvulnerable(), "Missing neutral control");
+        float initialHealth = neutral.getHealth();
         Battle match = new Battle(level, sectors, 3, 20, 30);
         BrokenAccord.battle = match;
         long id = BrokenAccord.profileCounters(level).get("matchId");
@@ -426,7 +435,63 @@ public final class BattleGameTest {
                 assertClear(helper, first);
             });
         }
+        // Force each defensive ending independently, using ordinary server roster updates.
+        Battle[] endings = new Battle[2];
         helper.runAfterDelay(420, () -> {
+            helper.assertTrue(BrokenAccord.battle == null, "Prior round still active");
+            endings[0] = new Battle(level, sectors, 3, 1, 10);
+            BrokenAccord.battle = endings[0];
+            helper.assertTrue(ids.add(BrokenAccord.profileCounters(level).get("matchId")), "Reused ticket round ID");
+        });
+        helper.runAfterDelay(429, () -> {
+            var ticket = endings[0];
+            place(helper, ticket, first, true);
+            var squad = level.getEntitiesOfClass(Soldier.class, new AABB(first).inflate(8),
+                    soldier -> soldier.battle == ticket && soldier.isAlive());
+            helper.assertTrue(neutral.isAlive() && level.getEntity(neutral.getUUID()) == neutral
+                    && neutral.getHealth() == initialHealth && ticket.team(neutral) == null, "Neutral entity changed");
+            for (Side side : Side.values()) {
+                var friends = squad.stream().filter(bot -> bot.side == side).toList();
+                helper.assertTrue(friends.size() == 3, "Missing controlled side");
+                var attacker = friends.getFirst();
+                var ally = friends.get(1);
+                var enemy = squad.stream().filter(bot -> bot.side != side).findFirst().orElseThrow();
+                var source = level.damageSources().mobAttack(attacker);
+                float friendlyHealth = ally.getHealth(), enemyHealth = enemy.getHealth();
+                helper.assertTrue(!ally.hurt(source, 2) && ally.getHealth() == friendlyHealth
+                        && !neutral.hurt(source, 2) && neutral.getHealth() == initialHealth,
+                        "Scripted friendly or unrelated hit from " + side + " was not blocked");
+                helper.assertTrue(enemy.hurt(source, 2) && enemy.getHealth() < enemyHealth && enemy.isAlive(),
+                        "Scripted opposing hit from " + side + " did not land");
+            }
+            helper.assertTrue(ticket.hits == 2 && ticket.round.tickets() == 1, "Incorrect hit accounting");
+            squad.stream().filter(bot -> bot.side == Side.NATO).findFirst().orElseThrow().setHealth(0);
+        });
+        helper.runAfterDelay(445, () -> {
+            var ticket = endings[0];
+            helper.assertTrue(ticket.closed && ticket.round.winner() == Side.EDC && ticket.round.tickets() == 0
+                    && ticket.round.seconds() > 0 && ticket.deaths == 1 && ticket.replacements == 0
+                    && BrokenAccord.battle == null && BrokenAccord.lastRound(level).orElseThrow().winner() == BattleMenu.Role.EDC,
+                    "Final ticket did not end the battle cleanly");
+            assertClear(helper, first);
+        });
+        helper.runAfterDelay(450, () -> {
+            endings[1] = new Battle(level, sectors, 3, 10, 10);
+            BrokenAccord.battle = endings[1];
+            helper.assertTrue(ids.add(BrokenAccord.profileCounters(level).get("matchId")), "Reused timeout round ID");
+        });
+        helper.runAfterDelay(459, () -> place(helper, endings[1], first, true));
+        helper.runAfterDelay(660, () -> {
+            var timeout = endings[1];
+            helper.assertTrue(timeout.closed && timeout.round.winner() == Side.EDC && timeout.round.seconds() == 0
+                    && timeout.round.tickets() == 10 && timeout.deaths == 0 && timeout.contestedSeconds == 10
+                    && BrokenAccord.battle == null && BrokenAccord.lastRound(level).orElseThrow().winner() == BattleMenu.Role.EDC,
+                    "Contested clock did not expire cleanly");
+            assertClear(helper, first);
+            helper.assertTrue(neutral.isAlive() && neutral.getHealth() == initialHealth
+                    && level.getEntity(neutral.getUUID()) == neutral, "Unrelated entity lost between rounds");
+            neutral.discard();
+            BrokenAccord.LOG.info("BA_DEFENSE PASS scripted=true allyBlocked=2 neutralBlocked=2 enemyHurt=2 finalTicket=1 contestedTimeout=10");
             writeEvidence("brokenaccord.lifecycleEvidence", "BA_LIFECYCLE PASS controlled=true sectors=2 restarts=3");
             helper.succeed();
         });
