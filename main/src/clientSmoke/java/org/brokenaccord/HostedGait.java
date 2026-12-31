@@ -145,6 +145,27 @@ public final class HostedGait {
         private int handCalls, handStep, actorAge;
         private float[] atHand, basis;
         private String posture;
+        private record Attachment(int step, int tick, String pose, boolean held, String arms, String matrix, String callers) {}
+        private final Attachment[] attachments = new Attachment[2];
+        private int livingPre, livingPost, canceledPre;
+
+        private boolean transition(Shot s) {
+            return s.phase == Phase.FIRE && s.age <= 30 || s.phase == Phase.CROUCH && s.age >= 55;
+        }
+
+        // Class and method identifiers only, above the real attachment call. No paths or frame text.
+        private String attachmentCallers() {
+            return StackWalker.getInstance().walk(stream -> {
+                var context = stream.limit(24)
+                        .dropWhile(f -> !f.getClassName().equals(RiflemanRenderer.class.getName() + "$StrideModel")
+                                || !f.getMethodName().equals("translateToHand"))
+                        .skip(1).limit(6)
+                        .map(f -> identifier(f.getClassName()) + "#" + identifier(f.getMethodName()))
+                        .toList();
+                return context.isEmpty() ? "unknown" : String.join(",", context);
+            });
+        }
+
 
         void prepare() throws ReflectiveOperationException {
             preference = Class.forName("org.brokenaccord.client.ui.BattleOptions").getDeclaredField("reducedMotion");
@@ -173,6 +194,8 @@ public final class HostedGait {
             complete = vanilla = skipped = 0;
             held = false;
             handCalls = 0;
+            Arrays.fill(attachments, null);
+            livingPre = livingPost = canceledPre = 0;
             handStep = actorAge = -1;
             atHand = basis = null;
             posture = "unobserved";
@@ -226,13 +249,23 @@ public final class HostedGait {
         @Override public void hand(Pillager actor, ModelPart root, org.joml.Matrix4fc transform) {
             if (!tracks(actor)) return;
             handCalls++;
-            if (handCalls != 1) return;
-            handStep = phase;
-            actorAge = actor.tickCount;
-            posture = actor.getPose().name();
-            atHand = snapshot(root);
-            basis = transform.get(new float[16]);
-            for (float v : basis) if (!Float.isFinite(v)) counts.get(frame.phase).bad++;
+            if (handCalls > attachments.length) {
+                if (transition(frame)) counts.get(frame.phase).bad++;
+                return;
+            }
+            float[] parts = snapshot(root);
+            float[] transformCopy = transform.get(new float[16]);
+            for (float v : transformCopy) if (!Float.isFinite(v)) counts.get(frame.phase).bad++;
+            if (transition(frame)) attachments[handCalls - 1] = new Attachment(phase, actor.tickCount,
+                    actor.getPose().name(), held, rotations(parts), Arrays.toString(transformCopy).replace(" ", ""),
+                    attachmentCallers());
+            if (handCalls == 1) {
+                handStep = phase;
+                actorAge = actor.tickCount;
+                posture = actor.getPose().name();
+                atHand = parts;
+                basis = transformCopy;
+            }
         }
 
         private String rotations(float[] parts) {
@@ -248,6 +281,16 @@ public final class HostedGait {
                     file, render, s.phase, s.age, s.fired, s.uuid, actorAge, posture, held, complete, skipped,
                     handCalls, handStep, observed, same, rotations(original), rotations(draw), rotations(atHand),
                     basis == null ? "na" : Arrays.toString(basis).replace(" ", ""));
+            if (!transition(s)) return;
+            BrokenAccord.LOG.info("BA_CLIENT RIFLE_ROUTE file={} render={} phase={} age={} fired={} uuid={} pre={} post={} canceled={} calls={} draws={} bypassed={}",
+                    file, render, s.phase, s.age, s.fired, s.uuid, livingPre, livingPost, canceledPre, handCalls,
+                    complete, skipped);
+            for (int i = 0; i < Math.min(handCalls, attachments.length); i++) {
+                var a = attachments[i];
+                BrokenAccord.LOG.info("BA_CLIENT RIFLE_CALL file={} render={} phase={} age={} fired={} uuid={} ordinal={} calls={} step={} tickAge={} pose={} held={} hand={} matrix={} callers={}",
+                        file, render, s.phase, s.age, s.fired, s.uuid, i + 1, handCalls, a.step(), a.tick(),
+                        a.pose(), a.held(), a.arms(), a.matrix(), a.callers());
+            }
         }
 
         @Override public void weapon(Pillager actor, ModelPart root, RiflemanRenderer.WeaponStage stage, boolean applied) {
@@ -661,6 +704,8 @@ public final class HostedGait {
         Shot s = frame;
         if (s == null || s.id != event.getEntity().getId() || !s.uuid.equals(event.getEntity().getUUID())) return;
         var c = counts.get(s.phase);
+        audit.livingPre++;
+        if (event.isCanceled()) audit.canceledPre++;
         if (++c.pre == 1) BrokenAccord.LOG.info("BA_CLIENT GAIT RENDER phase={} uuid={} renderer={}",
                 s.phase, s.uuid, event.getRenderer().getClass().getSimpleName());
         if (event.isCanceled()) c.canceled++;
@@ -669,8 +714,10 @@ public final class HostedGait {
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void post(RenderLivingEvent.Post<?, ?> event) {
         Shot s = frame;
-        if (s != null && s.id == event.getEntity().getId() && s.uuid.equals(event.getEntity().getUUID()))
+        if (s != null && s.id == event.getEntity().getId() && s.uuid.equals(event.getEntity().getUUID())) {
             counts.get(s.phase).post++;
+            audit.livingPost++;
+        }
     }
 
     private void sample(Pillager actor, ModelPart root, RiflemanRenderer.Stage stage, Outcome result, boolean reduced) {
@@ -742,7 +789,7 @@ public final class HostedGait {
         var c = counts.get(s.phase);
         boolean moving = s.phase.ordinal() <= Phase.CROUCH.ordinal();
         boolean skip = moving ? s.age < 12 || s.age > 46 || c.frames >= 65 : s.phase == Phase.VANILLA ? s.age < 10 || c.frames >= 3
-                : s.phase == Phase.DEATH ? s.age < 1 + c.frames * 8 : s.age < 8 || c.frames >= 4;
+                : s.phase == Phase.DEATH ? s.age < 1 + c.frames * 8 : s.age > 30 || c.frames >= 65;
         if (skip) {
             if (s.phase == Phase.FIRE && s.age <= 30 || s.phase == Phase.CROUCH && s.age >= 55)
                 audit.handTrace("none", s);

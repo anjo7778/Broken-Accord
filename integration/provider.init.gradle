@@ -1,0 +1,26 @@
+// Isolated title-screen probe. No smoke driver, test world or change to normal builds.
+def env = System.getenv()
+if (env.GITHUB_ACTIONS != 'true' || env.RUNNER_ENVIRONMENT != 'github-hosted' ||
+        env.RUNNER_OS != 'Linux' || !env.RUNNER_TEMP || !env.BA_PROVIDER_HOME) {
+    throw new GradleException('Provider checks require a fresh GitHub-hosted Linux client')
+}
+def home = new File(env.BA_PROVIDER_HOME).canonicalFile
+if (home.parentFile != new File(env.RUNNER_TEMP).canonicalFile ||
+        !(home.name ==~ /ba-client-provider-[A-Za-z0-9]+/) || !home.isDirectory() ||
+        new File(home, 'saves').exists() || new File(home, 'mods').exists()) {
+    throw new GradleException('Unexpected provider client home')
+}
+gradle.beforeProject { project ->
+    if (project.path == ':' && project.file('../integration/provider').isDirectory()) {
+        project.pluginManager.withPlugin('net.neoforged.moddev') {
+            project.sourceSets.main.java.srcDir '../integration/provider'
+            project.tasks.named('jar') { exclude 'org/brokenaccord/integration/**' }
+            project.neoForge.runs.configureEach { run ->
+                if (run.name == 'client') {
+                    run.gameDirectory = home
+                    run.systemProperty 'brokenaccord.providerAudit', 'true'
+                }
+            }
+        }
+    }
+}

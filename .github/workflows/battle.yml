@@ -15,6 +15,33 @@ concurrency:
   group: battle-ci-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  provider-audit:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[provider-audit]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          bash -n provider-trial/fetch.sh
+          bash -n integration/provider.sh
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Verify pinned TaCZ and Ragdollified in an isolated title screen
+        id: startup
+        run: bash integration/provider.sh
+      - name: Report bounded startup diagnostics
+        if: failure() && steps.startup.outcome == 'failure'
+        run: python3 -B integration/client_failure.py
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 50
@@ -640,9 +667,13 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
       - name: Observe the moving soldier, casualty and unrelated Pillager
+        id: gait_scene
         run: bash main/hosted-gait.sh "${{ matrix.variant }}"
       - name: Match the original frames with their actor and phase
         run: python3 -B integration/gait.py "evidence/gait-${{ matrix.variant }}" --pose --hand
+      - name: Trace each right-hand attachment including failed casualty scenes
+        if: ${{ !cancelled() && (steps.gait_scene.outcome == 'success' || steps.gait_scene.outcome == 'failure') }}
+        run: python3 -B integration/gait.py "evidence/gait-${{ matrix.variant }}" --routes
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -651,6 +682,7 @@ jobs:
             evidence/gait-${{ matrix.variant }}/steps.log
             evidence/gait-${{ matrix.variant }}/gait-*.png
             evidence/gait-${{ matrix.variant }}/frames.json
+            evidence/gait-${{ matrix.variant }}/routes.json
           retention-days: 14
           if-no-files-found: error
   capacity:

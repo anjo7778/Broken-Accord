@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from uuid import UUID
 
-from gait import PHASES, POSE_PHASES, review, review_hands
+from gait import PHASES, POSE_PHASES, review, review_hands, review_routes
 
 
 class GaitEvidence(unittest.TestCase):
@@ -123,6 +123,42 @@ class HandEvidence(unittest.TestCase):
                         observed="true", sameRot="true", original=self.rotation, draw=self.rotation,
                         hand=self.rotation, matrix=self.matrix)
             self.lines.append("BA_CLIENT RIFLE_HAND " + " ".join(f"{k}={v}" for k, v in info.items()))
+
+    def transition(self):
+        rows = []
+        for i, (phase, age, count) in enumerate((("CROUCH", 59, 1), ("FIRE", 0, 0), ("FIRE", 6, 2))):
+            name = "none" if not i else f"gait-{1000+i}-FIRE-{age}"
+            key = (f"file={name} render={20+i} phase={phase} age={age} fired={int(i==2)} "
+                   f"uuid={self.actor} calls={count}")
+            stats = f"draws={int(bool(count))} bypassed={int(not count)}"
+            data = f"step=4 tickAge={300+i} pose=STANDING held=true hand={self.rotation} matrix={self.matrix}"
+            rows.append(f"BA_CLIENT RIFLE_HAND {key} {stats} " + (data if count else "step=-1"))
+            rows.append(f"BA_CLIENT RIFLE_ROUTE {key} {stats} pre=1 post=1 canceled=0")
+            for ordinal in range(1, count + 1):
+                sample = data if ordinal == 1 else data.replace("step=4", "step=0")
+                rows.append(f"BA_CLIENT RIFLE_CALL {key} ordinal={ordinal} {sample} callers=a.B$C#draw,d.E#run")
+        return rows
+
+    def test_routes_keep_separate_draws_and_bypass(self):
+        rows = review_routes(self.transition())
+        self.assertEqual([len(r["attachments"]) for r in rows], [1, 0, 2])
+        self.assertEqual([c["step"] for c in rows[-1]["attachments"]], ["4", "0"])
+
+    def test_broken_routes(self):
+        rows = self.transition()
+        for i, old, new in ((1, "pre=1", "pre=0"), (1, "age=59", "age=60"),
+                            (4, "calls=0", "calls=1"), (6, "canceled=0", "canceled=2"),
+                            (6, "draws=1", "draws=0"), (6, "render=22", "render=24"),
+                            (7, "step=4", "step=3"), (8, "ordinal=2", "ordinal=1"),
+                            (8, self.matrix, "[1]"), (8, "0.1", "NaN"), (8, "fired=1", "fired=0"),
+                            (8, "a.B$C#draw,d.E#run", "unknown"), (8, "a.B$C#draw", "bad/path")):
+            changed = rows.copy()
+            changed[i] = changed[i].replace(old, new)
+            with self.subTest(index=i, field=old), self.assertRaises(ValueError):
+                review_routes(changed)
+        for broken in (rows[:-1], rows + [rows[-1]], rows[3:], rows[:3] + rows[5:]):
+            with self.assertRaises(ValueError):
+                review_routes(broken)
 
     def test_match_and_changed_rotation(self):
         self.lines[3] = self.lines[3].replace("hand=0.1", "hand=-0.3").replace("sameRot=true", "sameRot=false")

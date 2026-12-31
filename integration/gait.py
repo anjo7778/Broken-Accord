@@ -86,6 +86,76 @@ def review_pose(records, frames, rifles):
             "unmatched weapon totals or preference restoration")
 
 
+def review_routes(lines):
+    """Join the transition callbacks even when later casualty checks fail."""
+    events = iter(line for line in lines if line.startswith((
+        "BA_CLIENT RIFLE_HAND ", "BA_CLIENT RIFLE_ROUTE ", "BA_CLIENT RIFLE_CALL ")))
+    identity = ("file", "render", "phase", "age", "fired", "uuid", "calls")
+    rows = []
+    images = set()
+    unknown = 0
+
+    def parse(line, tag):
+        require(line.startswith("BA_CLIENT RIFLE_" + tag + " "), "missing or reordered " + tag)
+        fields = line.split()[2:]
+        row = dict(field.split("=", 1) for field in fields)
+        require(len(row) == len(fields), "duplicate field in " + tag)
+        return row
+
+    for line in events:
+        hand = parse(line, "HAND")
+        phase, age = hand["phase"], int(hand["age"])
+        if not (phase == "CROUCH" and age >= 55 or phase == "FIRE" and 0 <= age <= 30):
+            continue
+        route = parse(next(events, ""), "ROUTE")
+        require(all(route[k] == hand[k] for k in (*identity, "draws", "bypassed")), "route mismatch")
+        pre, post, canceled, calls = (int(route[k]) for k in ("pre", "post", "canceled", "calls"))
+        require(0 <= calls <= 2 and 0 <= canceled <= pre and 0 <= post <= pre, "invalid route counts")
+        if rows:
+            prior = rows[-1]
+            require(int(route["render"]) == int(prior["render"]) + 1 and route["uuid"] == prior["uuid"]
+                    and int(route["fired"]) >= int(prior["fired"])
+                    and (phase == prior["phase"] and age >= int(prior["age"])
+                         or prior["phase"] == "CROUCH" and phase == "FIRE"), "broken render sequence")
+        if phase == "FIRE" and len(images) < 65:
+            require(re.fullmatch(r"gait-\d+-FIRE-" + str(age), route["file"]), "missing FIRE image")
+            require(route["file"] not in images, "duplicate FIRE image")
+            images.add(route["file"])
+        else:
+            require(route["file"] == "none", "unexpected transition file")
+        attachments = []
+        for i in range(1, calls + 1):
+            call = parse(next(events, ""), "CALL")
+            require(all(call[k] == hand[k] for k in identity) and int(call["ordinal"]) == i,
+                    "misattributed attachment")
+            if i == 1:
+                require(all(call[k] == hand[k] for k in ("step", "tickAge", "pose", "hand", "matrix")),
+                        "first call disagrees with summary")
+            basis = json.loads(call["matrix"])
+            arms = [arm.split(",") for arm in call["hand"].split("/")]
+            require(isinstance(basis, list) and len(basis) == 16
+                    and all(type(x) in (int, float) and math.isfinite(x) for x in basis)
+                    and len(arms) == 2 and all(len(a) == 3 and all(math.isfinite(float(v)) for v in a) for a in arms)
+                    and 0 <= int(call["step"]) <= 5 and int(call["tickAge"]) >= 0
+                    and re.fullmatch("[A-Z_]+", call["pose"]) and call["held"] in ("true", "false"),
+                    "invalid hand call")
+            if call["callers"] == "unknown":
+                unknown += 1
+            else:
+                stack = call["callers"].split(",")
+                require(1 <= len(stack) <= 6 and all(re.fullmatch(
+                    r"[A-Za-z0-9_.$]{1,96}#[A-Za-z0-9_.$]{1,96}", caller) for caller in stack),
+                    "invalid caller context")
+            attachments.append(call)
+        rows.append({**route, "attachments": attachments})
+    require(rows and rows[0]["phase"] == "CROUCH" and rows[0]["fired"] == "0"
+            and images and int(rows[-1]["fired"]) > 0, "incomplete shot transition")
+    print(f"BA_GAIT_ROUTE renders={len(rows)} images={len(images)} unknown={unknown} "
+          f"duplicates={sum(r['calls'] == '2' for r in rows)}")
+    require(not unknown, "inconclusive caller context")
+    return rows
+
+
 def review_hands(lines, frames):
     """Keep hand attachment observations separate from the eventual item transform."""
     images = iter(image for group in frames.values() for image in group)
@@ -265,6 +335,20 @@ if __name__ == "__main__":
     folder = Path(sys.argv[1])
     report = {k: os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
     mode = sys.argv[2:]
+    if mode == ["--routes"]:
+        lines = (folder / "steps.log").read_text(encoding="utf-8").splitlines()
+        report.update(variant=folder.name, diagnosticOnly=True, transitions=review_routes(lines))
+        for route in report["transitions"]:
+            if route["file"] != "none":
+                image = folder / (route["file"] + ".png")
+                require(image.is_file() and not image.is_symlink(), "missing attachment image")
+                with image.open("rb") as stream:
+                    require(stream.read(24) == bytes.fromhex("89504e470d0a1a0a0000000d4948445200000500000002d0"),
+                            "unexpected attachment image size")
+                    stream.seek(0)
+                    route["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+        (folder / "routes.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        sys.exit(0)
     require(mode in ([], ["--pose"], ["--pose", "--hand"]), "unexpected review mode")
     report.update(variant=folder.name, frames=review(folder, pose="--pose" in mode), visualReview="pending")
     if "--hand" in mode:
