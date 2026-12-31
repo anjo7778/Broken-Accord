@@ -25,7 +25,7 @@ JUNIT_MINIMUMS = {
     "ShotPolicyTest": 3, "BattleMenuTest": 4, "RiflemanTest": 4,
     "battlefield.BattlefieldPlanTest": 7, "battlefield.PresetTest": 4,
     "battlefield.SpawnPreviewTest": 4, "infantry.InfantryTacticsTest": 14,
-    "infantry.SquadOrdersTest": 6,
+    "infantry.SquadOrdersTest": 6, "squadcontroller.SquadControllerTest": 23,
     "client.editor.BattlefieldDraftTest": 10,
     "client.BattleMapTest": 9, "editorpreview.EditorPreviewServiceTest": 20,
     "editorgateway.EditorSessionGatewayTest": 25, "griddeployment.GridDeploymentTest": 20,
@@ -114,6 +114,7 @@ def inspect_jar(project):
                 "presetcatalog/PresetCatalog$Listing", "presetcatalog/PresetCatalog$Summary",
                 "botreload/BotReloadController", "botreload/ReloadAdapter", "botreload/ReloadAdapter$Observation",
                 "pathrecovery/PathRecovery", "pathrecovery/PathRecovery$Memory", "pathrecovery/PathRecovery$Terrain",
+                "squadcontroller/SquadController", "squadcontroller/SquadController$Order",
                 "cover/CoverSelector", "cover/CoverSelector$Memory",
                 "coversampling/CoverSampler", "coversampling/CoverSampler$TerrainSnapshot",
                 "firelane/FireLaneGuard", "firelane/FriendlyBody", "firelane/LaneDecision",
@@ -423,7 +424,8 @@ def smoke_outputs(build):
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
                  "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
-                 "reload/ReloadReader", "isolated/IsolatedReview", *scenes):
+                 "reload/ReloadReader", "isolated/IsolatedReview",
+                 "late/HostedLateObservation", "late/LateReview", *scenes):
         folder = package.parent if name in scenes else package
         path = build / "clientSmoke/classes" / folder / f"{name}.class"
         require(path.is_file() and path.stat().st_size > 0,

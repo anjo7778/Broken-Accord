@@ -115,6 +115,11 @@ No cell contains block, chunk or visibility data.
   revision namespace per match. An empty path means unreachable. Main must independently
   verify every next step, cover position and assignment against the current world and orders.
   Never send an NPC controller the same order from two planners.
+- For a reachable objective the planner scores each reachable node once, retaining at
+  most one distinct position per member. Lower scores rank first, then lower node IDs.
+  Members receive positions in input list order. Keep that list stable. If there are
+  fewer reachable nodes than members, the remaining UUIDs have no entry. Look up
+  positions by UUID because the returned map has no iteration order guarantee.
 
 ## Infantry and battlefield boundary
 

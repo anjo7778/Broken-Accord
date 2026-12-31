@@ -22,7 +22,12 @@ public final class RoundTest {
         round.death(Side.NATO);
         check(round.tickets() == 7, "one ticket per attacker death");
         for (int i = 0; i < 11; i++) round.advance(1, 0);
-        check(round.index() == 1 && round.progress() == 0 && round.state().equals("Advance"), "next sector unlocked");
+        String next = "NATO took sector 1 (+5 tickets). Sector 2/2 at 12, 64, -4.";
+        check(round.index() == 1 && round.progress() == 0 && round.state().equals("Advance")
+                && round.advanceNotice(null, "12, 64, -4").equals(next)
+                && round.advanceNotice(Side.NATO, "12, 64, -4").equals(next + " Advance on foot or choose Redeploy in the battle menu.")
+                && round.advanceNotice(Side.EDC, "12, 64, -4").equals(next + " Fall back on foot or choose Redeploy in the battle menu."),
+                "next sector unlocked with instructions for each side and a neutral observer update");
         check(round.tickets() == 12 && round.seconds() == 60, "reinforcements and fresh clock");
         for (int i = 0; i < 4; i++) round.advance(3, 0);
         check(round.winner() == Side.NATO && round.progress() == Round.HOLD, "last point taken");

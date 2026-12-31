@@ -215,7 +215,8 @@ class EvidenceTests(unittest.TestCase):
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
                         "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
-                        "reload/ReloadReader", "isolated/IsolatedReview", "HostedShotScene", "HostedIsolatedScene")
+                        "reload/ReloadReader", "isolated/IsolatedReview",
+                        "late/HostedLateObservation", "late/LateReview", "HostedShotScene", "HostedIsolatedScene")
             for name in expected:
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene") else isolated
                 path = folder / f"{name}.class"
@@ -405,7 +406,7 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 438)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 461)
             fire = directory / "TEST-firelane.FireLaneGuardTest.xml"
             original = fire.read_text()
             # Six methods can share the same two labels. Preserve the class
@@ -427,6 +428,7 @@ class EvidenceTests(unittest.TestCase):
                         "wavesampling.WaveSamplerTest",
                         "cover.CoverSelectorTest", "spawnreview.SpawnReviewTest",
                         "coversampling.CoverSamplerTest", "firelane.FireLaneGuardTest",
+                        "squadcontroller.SquadControllerTest",
                         "client.BattleMapTest", "terrainsampling.SamplingPolicyTest", "villageadapter.VillageAdapterTest"):
                 suite = directory / f"TEST-{cls}.xml"
                 complete = suite.read_text()

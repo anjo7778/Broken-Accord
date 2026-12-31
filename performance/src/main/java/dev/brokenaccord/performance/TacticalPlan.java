@@ -73,15 +73,35 @@ public final class TacticalPlan {
         var route = new ArrayList<Integer>();
         for (int at = input.objective; at >= 0; at = previous[at]) route.add(at);
         Collections.reverse(route);
-        Node goal = nodes.get(input.objective);
-        var positions = new HashMap<UUID,Integer>();
-        var ordered = nodes.stream().filter(n -> Double.isFinite(costs[n.id]))
-                .sorted(Comparator.<Node>comparingDouble(n -> distance(n, goal) + costs[n.id] * .25
-                        + n.exposure * .2 - n.cover * .15).thenComparingInt(Node::id)).iterator();
-        for (UUID member : input.squad) {
-            if (!ordered.hasNext()) break;
-            positions.put(member, ordered.next().id);
+        return new Advice(input.revision, route, positions(input, costs));
+    }
+
+    private static Map<UUID,Integer> positions(Input input, double[] costs) {
+        Node goal = input.nodes.get(input.objective);
+        // Keep only one slot per member (at most 16). Input validates ascending
+        // node IDs, so inserting after equal scores preserves the ID tie break.
+        int limit = input.squad.size();
+        int[] ids = new int[limit];
+        double[] scores = new double[limit];
+        int size = 0;
+        for (Node node : input.nodes) {
+            if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+            if (!Double.isFinite(costs[node.id])) continue;
+            double score = distance(node, goal) + costs[node.id] * .25
+                    + node.exposure * .2 - node.cover * .15;
+            if (size == limit && Double.compare(score, scores[limit - 1]) >= 0) continue;
+            int at = Math.min(size, limit - 1);
+            while (at > 0 && Double.compare(score, scores[at - 1]) < 0) {
+                scores[at] = scores[at - 1];
+                ids[at] = ids[at - 1];
+                at--;
+            }
+            scores[at] = score;
+            ids[at] = node.id;
+            if (size < limit) size++;
         }
-        return new Advice(input.revision, route, positions);
+        var positions = new HashMap<UUID,Integer>();
+        for (int i = 0; i < size; i++) positions.put(input.squad.get(i), ids[i]);
+        return positions;
     }
 }

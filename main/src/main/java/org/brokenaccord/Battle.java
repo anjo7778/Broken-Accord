@@ -339,9 +339,11 @@ final class Battle {
                 rosterRestoredTick = 0;
                 release();
                 hold();
-                message("NATO secured the sector (+5 tickets). Next objective at " + front().center().toShortString()
-                        + ". Move on foot or use /ba deploy.");
+                String coordinates = front().center().toShortString();
                 for (ServerPlayer player : List.copyOf(level.players())) {
+                    if (!audience(player)) continue;
+                    Side fighter = player.isAlive() && !player.isSpectator() && !player.isCreative() ? team(player) : null;
+                    player.sendSystemMessage(Component.literal(round.advanceNotice(fighter, coordinates)));
                     if (player.getUUID().equals(following)) overview(player);
                 }
             }

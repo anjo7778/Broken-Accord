@@ -12,6 +12,7 @@ final class ScaleChecks {
         prunedNeighborhoods();
         indexed();
         planning();
+        positionRanking();
         passCadence();
         regions();
         visuals();
@@ -174,6 +175,50 @@ final class ScaleChecks {
                 require(engine.takePlan(key(1),tick,7).isEmpty(), "Advice replay after " + cause);
             }
         }
+    }
+
+    private static void positionRanking() {
+        var members = new ArrayList<UUID>();
+        for (int i = 0; i < 16; i++) members.add(key(16 - i).match());
+        // Directed trees give each node exactly one path, so the reference can
+        // compute travel costs without using the planner's shortest-path search.
+        for (boolean ties : List.of(false, true)) {
+            var random = new Random(9713);
+            var nodes = new ArrayList<TacticalPlan.Node>();
+            var cost = new double[256];
+            for (int id = 0; id < cost.length; id++) {
+                var links = new ArrayList<Integer>();
+                for (int child = 2 * id + 1; child <= 2 * id + 2 && child < cost.length; child++)
+                    links.add(child);
+                var node = ties ? new TacticalPlan.Node(id, 0, 0, 0, 0, links)
+                        : new TacticalPlan.Node(id, random.nextInt(100), random.nextInt(100),
+                                random.nextInt(101), random.nextInt(101), links);
+                nodes.add(node);
+                if (id == 0) continue;
+                var parent = nodes.get((id - 1) / 2);
+                cost[id] = cost[parent.id()] + Math.max(1, Math.hypot(parent.x() - node.x(),
+                        parent.z() - node.z())) + node.exposure() * .1;
+            }
+            var goal = nodes.get(255);
+            var sorted = nodes.stream().sorted(Comparator.comparingDouble((TacticalPlan.Node n) ->
+                    Math.hypot(n.x() - goal.x(), n.z() - goal.z()) + cost[n.id()] * .25
+                            + n.exposure() * .2 - n.cover() * .15).thenComparingInt(TacticalPlan.Node::id)).toList();
+            for (int count = 1; count <= members.size(); count++) {
+                var input = new TacticalPlan.Input(1, 0, goal.id(), nodes, members.subList(0, count));
+                var positions = TacticalPlan.compute(input).positions();
+                require(positions.size() == count, "Missing ranked position");
+                for (int i = 0; i < count; i++)
+                    require(Objects.equals(positions.get(members.get(i)), sorted.get(i).id()),
+                            "Position differs from full sort at rank " + i + " for " + count + " members");
+            }
+        }
+        var sparse = List.of(new TacticalPlan.Node(0, 0, 0, 0, 0, List.of(2)),
+                new TacticalPlan.Node(1, 1, 0, 100, 0, List.of()),
+                new TacticalPlan.Node(2, 1, 0, 0, 0, List.of()));
+        var few = TacticalPlan.compute(new TacticalPlan.Input(2, 0, 2, sparse, members));
+        require(few.positions().equals(Map.of(members.get(0), 2, members.get(1), 0)),
+                "Unreachable cover or duplicate slot assigned to a partial squad");
+        System.out.println("PASS tactical positions against full sort for 1-16 members and 256 nodes");
     }
 
     private static void passCadence() {

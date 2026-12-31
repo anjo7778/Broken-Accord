@@ -40,6 +40,7 @@ import org.brokenaccord.tacmap.TacticalMap;
 import org.brokenaccord.smoke.accessibility.HostedMenuChecks;
 import org.brokenaccord.smoke.editor.HostedEditorChecks;
 import org.brokenaccord.smoke.gunplay.HostedGunplayChecks;
+import org.brokenaccord.smoke.late.HostedLateObservation;
 import org.brokenaccord.smoke.player.HostedPlayerChecks;
 import org.brokenaccord.smoke.projectile.HostedProjectileChecks;
 import org.brokenaccord.smoke.ragdoll.HostedRagdollChecks;
@@ -89,6 +90,7 @@ public final class HostedClientSmoke {
             new java.util.concurrent.ArrayBlockingQueue<>(128);
     private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));
     private static final HostedIsolatedScene ISOLATED = new HostedIsolatedScene();
+    private static final HostedLateObservation LATE = new HostedLateObservation();
     private static final Settings DUEL = new Settings(1, 30, 30);
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
@@ -159,6 +161,11 @@ public final class HostedClientSmoke {
             }
             try {
                 ISOLATED.close();
+            } catch (RuntimeException | LinkageError cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            try {
+                LATE.close();
             } catch (RuntimeException | LinkageError cleanup) {
                 e.addSuppressed(cleanup);
             }
@@ -431,6 +438,7 @@ public final class HostedClientSmoke {
                 if (!verifiedRound(mc, Role.NONE, run < 2 ? 1 : 0)) return;
                 if (ISOLATED_MODE) {
                     ISOLATED.close();
+                    LATE.close();
                     require(previousMatch == 1 && mc.player != null && mc.player.isSpectator()
                             && view.freeSlots() == initialFree && !BattleClient.pending(), "Isolated teardown failed");
                     step = Step.DONE;
@@ -517,6 +525,7 @@ public final class HostedClientSmoke {
                     require(step == Step.CAMERA && Util.getMillis() - started < 5_000, "Isolated camera timeout");
                     if (!centered || Math.abs(mc.player.getXRot() - 38) > 0.25) return;
                     ISOLATED.begin(mc, view, 1L);
+                    LATE.begin(mc);
                     next(Step.ISOLATED_SAMPLE);
                     return;
                 }
@@ -544,7 +553,9 @@ public final class HostedClientSmoke {
             }
             case ISOLATED_SAMPLE -> {
                 if (ISOLATED.tick(mc)) return;
+                if (LATE.tick(mc, ISOLATED.captured())) return;
                 ISOLATED.close();
+                LATE.close();
                 KeyMapping.click(menu.getDefaultKey());
                 next(Step.MENU);
             }

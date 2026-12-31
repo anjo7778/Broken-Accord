@@ -42,10 +42,17 @@ limits. Each scheduled soldier can request at most 768 probes and three path che
 | Every tick | 2 | 1,536 | 6 |
 | Every five ticks | 8 | 6,144 | 24 |
 
-These are opportunities for optional work. Main has yet to connect the sampler
-or measure callback cost. Check actual probes, path calls and worst server tick
-at 8v8 before increasing size. Use only current, loaded terrain. Skip missing
-data without extending a claim or delaying an immediate safety check.
+These ceilings assume a staggered schedule. The separate SquadController prototype
+samples immediately on first eligibility and waits ten ticks after a survey. All
+16 eligible soldiers can therefore sample together, for up to 12,288 probes and
+48 path checks at 8v8 before any recovery work. The controller has no live adapter
+yet. Measure actual probes, path calls and worst server tick before increasing size.
+
+If testing staggered surveys, make the scheduling decision inside the controller
+before starting each optional survey. Preserve the full squad on every orders pass.
+Returning unknown terrain to simulate a skipped survey would consume a turn and
+could drop a claim. Keep each soldier's budget independent of other soldiers'
+work. Use only current, loaded terrain and never postpone a safety check.
 
 ## First hosted comparison
 
@@ -80,7 +87,7 @@ same roster and worker limit. Leave grid and adaptive splitting off for this com
 This variant deliberately vetoes the nearest target for one seeker per round and checks the
 next eligible candidate against an independent sort. The test rejects duplicate applications.
 At full scale expect 20 deliberate vetoes in the ranked fixture, zero in the default fixture
-and 3,202 total applied decisions in either case. The initial four validation pairs
+and 3,202 total applied decisions in either case. The initial four completed batches
 must account for one invalid seeker, one invalid target, two out-of-range pairs and
 two caller vetoes. At full scale the ranked run must end with 22 predicate vetoes,
 20 alternate applications and 26 invalidations. Keep the diagnostic out of the
@@ -96,6 +103,13 @@ validation failures in each case. This demonstrates fallback to a valid alternat
 on the server thread. The trials used different rejection workloads and runners.
 Use the [integrated comparison](INTEGRATED.md#ranked-diagnostic-follow-up) to
 measure the fraction of orders requiring a local scan.
+
+On `b760b28`, the [ordinary](https://github.com/anjo7778/Broken-Accord/actions/runs/52968134222/job/163997206131)
+and [ranked](https://github.com/anjo7778/Broken-Accord/actions/runs/52968134222/job/163997205941)
+checks passed with an empty shortlist and a removed seeker that had two ranked
+options. Each recorded one invalid seeker, 3,202 applications and zero mismatches.
+The ranked trial still used 20 alternates. The earlier integrated pair predates
+this change and cannot measure its effect on frame times.
 
 ## Client contract
 

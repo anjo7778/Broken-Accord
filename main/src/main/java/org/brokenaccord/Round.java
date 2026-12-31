@@ -3,6 +3,7 @@ package org.brokenaccord;
 /** Breakthrough scoring is independent of Minecraft. Advance once per server second. */
 final class Round {
     static final int HOLD = 12;
+    private static final int TRANSFER_TICKETS = 5;
     final int sectors;
     private final int timeLimit;
     private int index, tickets, seconds, progress;
@@ -39,7 +40,7 @@ final class Round {
                 index++;
                 progress = 0;
                 seconds = timeLimit;
-                tickets += 5;
+                tickets += TRANSFER_TICKETS;
                 state = "Advance";
             }
         } else if (seconds == 0) end(Side.EDC, "Time expired");
@@ -56,6 +57,15 @@ final class Round {
     int progress() { return progress; }
     int seconds() { return seconds; }
     Side winner() { return winner; }
+    /** Called immediately after a transfer. Only a living fighter can use Redeploy. */
+    String advanceNotice(Side fighter, String coordinates) {
+        String notice = "NATO took sector " + index + " (+" + TRANSFER_TICKETS + " tickets). Sector "
+                + (index + 1) + "/" + sectors + " at " + coordinates + ".";
+        if (fighter == null) return notice;
+        return notice + (fighter == Side.NATO ? " Advance" : " Fall back")
+                + " on foot or choose Redeploy in the battle menu.";
+    }
+
     String status() {
         return (winner == null ? "" : winner + " wins | ") + state + " | Sector " + (index+1)
                 + "/" + sectors + " | " + progress * 100 / HOLD + "% | NATO " + tickets + " tickets | " + seconds + "s";
