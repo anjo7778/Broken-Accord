@@ -28,7 +28,9 @@ PASS grid pruning against sorted oracle, 12 layouts and 1/2/3 candidates
 PASS redeployment timing, identity, continuity and world recovery
 PASS frozen timing boundary and first roster fault
 PASS casualty-only slot and world recovery
+BA_LOCAL_ORACLE maxRoster=2048 mismatches=0 fullDistances=24491072 fullPredicates=380361 local={distances=12245536, rosterEntries=24491072, searches=17836, blockedNearest=6077, resizes=8, selected=17835, predicates=75683}
 BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2
+[Server thread/INFO] BA_LOCAL_SIGHT open=true blocked=true restored=true {selected=2, searches=3, distances=3, predicates=3, rosterEntries=6, resizes=1, blockedNearest=1}
 BA_VISIBILITY PASS positiveLive=true negativeCached=true directed=true moved=true invalidated=true expired=true
 BA_VALIDATION passed {workers=2, candidates=1, grid=0, adaptive=0, completed=4, applied=2, invalidated=6, invalidSeeker=1, invalidTarget=1, outsideRange=2, predicateVeto=2, alternateApplied=0, pending=0, expired=0, failed=0}
 BA_SYNC rounds=20
@@ -354,6 +356,23 @@ class EvidenceTests(unittest.TestCase):
                             (LIVE.replace("BA_SYNC", "SKIPPED"), ACTIVE)):
             with self.assertRaises(ValueError):
                 verify.targeting(log, marker)
+
+    def test_local_search_requires_both_phases(self):
+        evidence = verify.targeting(LIVE, ACTIVE)
+        self.assertEqual(evidence["localSight"]["selected"], "2")
+        self.assertEqual(evidence["localOracle"]["maxRoster"], "2048")
+        for name in ("BA_LOCAL_SIGHT", "BA_LOCAL_ORACLE"):
+            row = next(line for line in LIVE.splitlines() if name in line)
+            for log in (LIVE.replace(row, ""), LIVE + row + "\n"):
+                with self.subTest(marker=name), self.assertRaises(ValueError):
+                    verify.targeting(log, ACTIVE)
+        for old, new in (("maxRoster=2048", "maxRoster=256"), ("mismatches=0 full", "mismatches=1 full"),
+                         ("distances=12245536", "distances=0"), ("blockedNearest=6077", "blockedNearest=0"),
+                         ("blocked=true", "blocked=false"), ("restored=true", "restored=false"),
+                         ("selected=2,", "selected=1,"), ("searches=3,", "searches=2,"),
+                         ("blockedNearest=1}", "blockedNearest=0}")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                verify.targeting(LIVE.replace(old, new), ACTIVE)
 
     def test_ranked_diagnostic_is_separate(self):
         intro, live = LIVE.replace("candidates=1", "candidates=3").split("BA_SYNC")

@@ -37,6 +37,8 @@ jobs:
         if: matrix.suite == 'downloads'
         run: |
           bash -n main/hosted-client.sh
+          bash -n main/hosted-crossing.sh
+          bash -n main/hosted-combat.sh
           bash -n main/hosted-isolated.sh
           bash -n main/hosted-lane.sh
           bash -n main/hosted-squad.sh

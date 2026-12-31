@@ -66,7 +66,7 @@ tasks.named('compileTestJava', JavaCompile) {
 test {
     dependsOn targetingCheck
     exclude '**/TargetingChecks*.class', '**/TargetingBenchmark*.class', '**/ScaleChecks*.class',
-            '**/RedeploymentChecks*.class', '**/RedeploymentTrace*.class'
+            '**/LocalSearchChecks*.class', '**/RedeploymentChecks*.class', '**/RedeploymentTrace*.class'
 }
 
 // Isolated development observer. It can run without the targeting provider in a client.

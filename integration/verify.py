@@ -390,7 +390,24 @@ def targeting(log, marker):
             and "PASS frozen timing boundary and first roster fault" in log
             and "PASS casualty-only slot and world recovery" in log,
             "Missing targetingCheck output")
-    return targeting_trial(log, marker, ranked=False)
+    # The plain Java oracle runs under targetingCheck, separately from the live
+    # GameTest. Neither a successful Gradle build nor one marker proves both ran.
+    oracle_rows = re.findall(r"\bBA_LOCAL_ORACLE\b[^\r\n]*", log)
+    sight_rows = re.findall(r"\bBA_LOCAL_SIGHT\b[^\r\n]*", log)
+    require(len(oracle_rows) == 1 and len(sight_rows) == 1,
+            "Expected one local search oracle and one live wall check")
+    oracle, sight = fields(oracle_rows[0]), fields(sight_rows[0])
+    expect(oracle, maxRoster=2048, mismatches=0)
+    require(number(oracle, "fullDistances") == number(oracle, "rosterEntries")
+            == 2 * number(oracle, "distances") > 0
+            and 0 < number(oracle, "predicates") < number(oracle, "fullPredicates")
+            and 0 < number(oracle, "blockedNearest") <= number(oracle, "searches")
+            and 0 < number(oracle, "selected") <= number(oracle, "searches"),
+            "Inconsistent local search oracle work")
+    # The same two actors are queried before, during and after a wall edit.
+    expect(sight, open="true", blocked="true", restored="true", searches=3,
+           selected=2, blockedNearest=1, distances=3, predicates=3, rosterEntries=6)
+    return targeting_trial(log, marker, ranked=False) | {"localOracle": oracle, "localSight": sight}
 
 
 def targeting_trial(log, marker, *, ranked):
