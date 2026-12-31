@@ -91,6 +91,7 @@ jobs:
           python3 -B soak/test_validate.py -v
           python3 -B packaged-soak/test_check.py -v
           python3 -B integration/test_gait.py -v
+          python3 -B integration/test_trauma_build.py -v
           python3 -B integration/test_match_pause.py -v
           python3 -B integration/test_player_movement.py -v
           PYTHONPATH=ci:integration python3 -B integration/test_cityworld.py -v
@@ -108,6 +109,9 @@ jobs:
             test -s "main/packaged/build/classes/java/main/org/brokenaccord/soak/$class.class"
           done
           echo "BA_SOAK_COMPILE PASS classes=5 launch=false"
+      - name: Build and inspect the separate Trauma companion against this Main jar
+        if: matrix.suite == 'main'
+        run: python3 -B integration/trauma_build.py
       - if: always()
         uses: actions/upload-artifact@v4
         with:

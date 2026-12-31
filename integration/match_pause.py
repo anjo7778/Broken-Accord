@@ -26,30 +26,49 @@ def client_sample(raw):
     return us, tick, (x, y, z), (vx, vy, vz), hp
 
 
-def resumed_state(base, before, resume, keys):
+def resumed_state(base, before, resume, keys, steps):
     expected = {**base, "tick": str(int(base["tick"]) + 1)}
     observed = dict(before)
     server_us = int(observed.pop("us"))
     order = observed.pop("order", None)
+    count = observed.pop("pairs", None)
+    pending = observed.pop("stepPending", None)
+    require(count == str(len(steps)) and len(steps) <= 8 and
+            (pending == "false" or pending == "true" and not steps and order == "EXACT"),
+            "incomplete client history")
+    require(order in ("EXACT", "CLIENT_FIRST"), "unknown resume ordering")
+    if steps:
+        require("client" in resume and keys.get("clientPre") == steps[0].get("pre")
+                and keys.get("clientPost") == steps[0].get("post"), "missing client samples")
+        previous = client_sample(resume["client"])
+        require(previous[0] <= int(resume["pressUs"]) and
+                client_sample(steps[0]["post"])[0] <= int(keys["us"]), "ambiguous first client tick")
+        frozen = tuple(float(base[k]) for k in ("x", "y", "z"))
+        if order == "CLIENT_FIRST":
+            require(previous[2] == frozen and previous[4] == float(base["hp"]), "changed client baseline")
+    for i, step in enumerate(steps, 1):
+        require(set(step) == {"index", "pre", "post", "preNeutral", "postNeutral", "cutX", "cutZ"}
+                and step["index"] == str(i) and step["preNeutral"] == step["postNeutral"] == "true",
+                "invalid client step")
+        pre, post = client_sample(step["pre"]), client_sample(step["post"])
+        require((int(resume["releaseUs"]) <= pre[0] if i == 1 else previous[0] < pre[0])
+                and pre[0] < post[0] < server_us and previous[1] == pre[1] == post[1] - 1,
+                "client step gap")
+        for axis, label in ((0, "cutX"), (2, "cutZ")):
+            p, v, q = pre[2][axis], pre[3][axis], post[2][axis]
+            cut = 0 < abs(v) < 0.003 and p == q and post[3][axis] == 0
+            require(step[label] == str(cut).lower(), "unobserved velocity cutoff")
+            if order == "CLIENT_FIRST":
+                require(cut or q == p + v, "unexplained horizontal motion")
+        if order == "CLIENT_FIRST":
+            require(pre[1:] == previous[1:] and post[4] == pre[4] and post[2][1] == pre[2][1],
+                    "discontinuous client position, health or motion")
+        previous = post
     if order == "EXACT":
         require(observed == expected, "changed at exact resume")
         return
-    require(order == "CLIENT_FIRST", "unknown resume ordering")
-    require("client" in resume and "clientPre" in keys and "clientPost" in keys, "missing client samples")
-    escape = client_sample(resume["client"])
-    pre = client_sample(keys["clientPre"])
-    post = client_sample(keys["clientPost"])
-    require(0 <= escape[0] <= int(resume["pressUs"]) <= int(resume["releaseUs"])
-            <= pre[0] < post[0] < server_us and post[0] <= int(keys["us"]),
-            "ambiguous first client tick")
-    frozen = tuple(float(base[k]) for k in ("x", "y", "z"))
-    require(escape[1:] == pre[1:] and pre[2] == frozen and pre[4] == float(base["hp"])
-            and post[1] == pre[1] + 1 and post[4] == pre[4], "changed client baseline")
-    x, y, z = frozen
-    dx, _, dz = pre[3]
-    require(post[2] == (x + dx, y, z + dz) and post[2] != frozen
-            and float(observed["x"]) == post[2][0] and float(observed["z"]) == post[2][2],
-            "unexplained first client motion")
+    require(steps and previous[2] != frozen and float(observed["x"]) == previous[2][0]
+            and float(observed["z"]) == previous[2][2], "unexplained final client motion")
     require(observed == {**expected, "x": observed["x"], "z": observed["z"]},
             "other change before first world tick")
 
@@ -74,7 +93,8 @@ def trace(lines, profile, role):
         logs[marker].append(row)
         order.append(marker)
     # Server ticks and input callbacks can interleave. Reconcile their own orders and clocks.
-    server = "START ROSTER COMBAT ACTORS FROZEN ACTORS FROZEN ACTORS FROZEN IN_PLACE FIRST FOLLOW SUMMARY".split()
+    server = ("START ROSTER COMBAT ACTORS FROZEN ACTORS FROZEN ACTORS FROZEN".split()
+              + ["STEP"] * len(logs["STEP"]) + "IN_PLACE FIRST FOLLOW SUMMARY".split())
     client = "HUD FRAME KEY KEY HUD FRAME KEY INPUT HUD FRAME STOP END CLOSED SERVER_STOPPED".split()
     require([m for m in order if m in server] == server and [m for m in order if m not in server] == client,
             "unexpected observation sequence")
@@ -141,7 +161,7 @@ def trace(lines, profile, role):
     before = logs["IN_PLACE"][0]
     first = logs["FIRST"][0]
     follow = logs["FOLLOW"][0]
-    resumed_state(base, before, resume, logs["INPUT"][0])
+    resumed_state(base, before, resume, logs["INPUT"][0], logs["STEP"])
     require(first["requestUs"] == resume["pressUs"]
             and int(first["requestUs"]) <= int(before["us"]) <= int(first["us"]), "changed before resume")
     for row, n in ((first, 1), (follow, int(follow["ticks"]))):
@@ -191,7 +211,7 @@ def trace(lines, profile, role):
             and end["complete"] == end["cleaned"] == end["summaryMatches"] == "true"
             and logs["CLOSED"][0] == dict(frames="3", inputsReleased="true"), "incomplete cleanup")
     return dict(seed=seed, pauseUs=clocks[2] - clocks[0], order=before["order"],
-                follow=follow, summary=summary, hud=logs["HUD"])
+                steps=logs["STEP"], stepPending=before["stepPending"], follow=follow, summary=summary, hud=logs["HUD"])
 
 
 

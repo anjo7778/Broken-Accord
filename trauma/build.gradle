@@ -1,0 +1,33 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.149'
+}
+
+version = '0.1.0'
+group = 'org.brokenaccord'
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+neoForge {
+    version = '21.1.262'
+    mods {
+        brokenaccord_trauma { sourceSet sourceSets.main }
+    }
+}
+
+def mainJar = file(providers.gradleProperty('mainJar').getOrElse('../main/build/libs/brokenaccord-0.1.0.jar'))
+repositories { mavenCentral() }
+dependencies {
+    compileOnly files(mainJar)
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+}
+tasks.named('compileJava') {
+    doFirst {
+        if (!mainJar.isFile()) throw new GradleException('Build the matching ordinary Main jar first or supply -PmainJar')
+    }
+}
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+tasks.named('test', Test) {
+    useJUnitPlatform()
+    testLogging { events 'passed', 'failed', 'skipped' }
+}

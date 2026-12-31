@@ -46,7 +46,7 @@ def fixture(role="NATO", profile="standalone", input_late=False):
     neutral = "first=true neutral=true forwardPress=1 forwardRelease=1"
     if not input_late:
         emit("INPUT", "us=5200200 " + neutral)
-    emit("IN_PLACE", snapshot(5210000, 2, 1, True) + " order=EXACT")
+    emit("IN_PLACE", snapshot(5210000, 2, 1, True) + " order=EXACT pairs=0 stepPending=false")
     emit("FIRST", "requestUs=5200000 " + snapshot(5220000, 3, 1))
     if input_late:
         emit("INPUT", "us=5230000 " + neutral)
@@ -77,14 +77,37 @@ class PauseChecks(unittest.TestCase):
         escape = "5199999,46,1.5,65.0,-4.0,-0.125,-0.078,0.25,20.0,0.0,0.0"
         pre = "5200120," + escape.split(",", 1)[1]
         post = "5200180,47,1.375,65.0,-3.75,-0.0625,-0.078,0.125,20.0,0.0,0.0"
+        marker = PREFIX + "IN_PLACE"
+        step = PREFIX + f"STEP role=EDC index=1 pre={pre} post={post} preNeutral=true postNeutral=true cutX=false cutZ=false\n"
         source = (fixture("EDC").replace("releaseUs=5200100", "releaseUs=5200100 client=" + escape)
                   .replace("forwardRelease=1", f"forwardRelease=1 clientPre={pre} clientPost={post}")
+                  .replace(marker, step + marker).replace("pairs=0", "pairs=1")
                   .replace("x=1.5 y=65.0 z=-4.0 reserve=32 order=EXACT",
                            "x=1.375 y=65.0 z=-3.75 reserve=32 order=CLIENT_FIRST"))
         self.assertEqual(trace(source.splitlines(), "standalone", "EDC")["order"], "CLIENT_FIRST")
-        direct = source.replace("x=1.375 y=65.0 z=-3.75 reserve=32 order=CLIENT_FIRST",
+        direct = source.replace(step, "").replace("pairs=1 stepPending=false", "pairs=0 stepPending=true")
+        direct = direct.replace("x=1.375 y=65.0 z=-3.75 reserve=32 order=CLIENT_FIRST",
                                 "x=1.5 y=65.0 z=-4.0 reserve=32 order=EXACT").replace("5210000", "5200150")
         self.assertEqual(trace(direct.splitlines(), "standalone", "EDC")["order"], "EXACT")
+        extended = source.replace("-0.0625", "-0.002")
+        second = step.replace("index=1", "index=2").replace(pre, post.replace("5200180", "5200250").replace("-0.0625", "-0.002"))
+        second = second.replace(post, "5200300,48,1.375,65.0,-3.625,0.0,-0.078,0.0625,20.0,0.0,0.0").replace("cutX=false", "cutX=true")
+        extended = extended.replace(marker, second + marker).replace("pairs=1", "pairs=2").replace("z=-3.75", "z=-3.625")
+        self.assertEqual(len(trace(extended.splitlines(), "standalone", "EDC")["steps"]), 2)
+        for old, new in (("pairs=2", "pairs=9"), ("stepPending=false", "stepPending=true"),
+                         ("index=2", "index=3"), ("preNeutral=true", "preNeutral=false"),
+                         ("cutX=true", "cutX=false"), ("-0.002", "-0.003"), ("5200250", "5200180"),
+                         ("-3.625,0.0", "-3.625,0.001"), ("5200250,47,1.375", "5200250,47,1.374"),
+                         ("5200250,47", "5200250,48"), ("z=-3.625", "z=-3.75"),
+                         ("5200250,47,1.375,65.0,-3.75,-0.002", "5200250,47,1.375,65.0,-3.75,-0.0021")):
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                self.assertIn(old, extended)
+                trace(extended.replace(old, new, 1).splitlines(), "standalone", "EDC")
+        with self.assertRaises(ValueError):
+            trace(extended.replace("-0.002", "-0.003").splitlines(), "standalone", "EDC")
+        with self.assertRaises(ValueError):
+            trace([line.replace("pending=0", "pending=1") if line.startswith(marker) else line
+                   for line in extended.splitlines()], "standalone", "EDC")
         for old, new in (("CLIENT_FIRST", "EXACT"), ("CLIENT_FIRST", "UNKNOWN"),
                          (" clientPre=" + pre, ""), (" order=CLIENT_FIRST", ""),
                          (escape, escape.replace("1.5", "1.6")), (pre, pre.replace("0.25", "0.5")),

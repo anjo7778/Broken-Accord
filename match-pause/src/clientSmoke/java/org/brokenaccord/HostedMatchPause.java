@@ -5,10 +5,12 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.PauseScreen;
@@ -48,6 +50,9 @@ public final class HostedMatchPause {
             Map<String, Long> counters, Body player, Kit kit, Map<UUID, Body> soldiers) {}
     private record Sample(long nanos, State state) {}
     private record Feet(long nanos, int tick, Vec3 position, Vec3 motion, float hp, float forward, float left) {}
+    private record Step(Feet pre, Feet post, boolean preNeutral, boolean postNeutral) {}
+    private record Trail(List<Step> steps, Feet pending, boolean neutral, String error) {}
+    private static final int MAX_STEPS = 8;
     private record Render(int number, long nanos, String tag, BattleMenu.Objective objective) {}
 
     private final long start = System.nanoTime();
@@ -75,6 +80,7 @@ public final class HostedMatchPause {
     private volatile boolean closed, ending, cleaned;
     private volatile long resumeRequest, resumeRelease;
     private volatile Feet atEscape, clientPre, clientPost;
+    private final AtomicReference<Trail> trail = new AtomicReference<>(new Trail(List.of(), null, true, null));
 
     // Client thread only.
     private Phase phase = Phase.DEPLOY;
@@ -222,8 +228,8 @@ public final class HostedMatchPause {
                 + " y=" + s.player.position.y + " z=" + s.player.position.z + " reserve=" + s.kit.reserve;
     }
 
-    // Record both ends of the first unpaused client tick. Server Pre can precede
-    // either callback. Never read LocalPlayer fields from the server thread.
+    // Publish complete immutable prefixes. Server Pre atomically ends observation.
+    // A racing client callback cannot append to a prefix already taken by the server.
     private Feet feet() {
         return new Feet(now(), local.tickCount, local.position(), local.getDeltaMovement(),
                 local.getHealth(), local.input.forwardImpulse, local.input.leftImpulse);
@@ -231,7 +237,29 @@ public final class HostedMatchPause {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void clientBefore(ClientTickEvent.Pre event) {
-        if (phase == Phase.RUN && !closed && !client.isPaused() && clientPre == null) clientPre = feet();
+        if (phase != Phase.RUN || closed || client.isPaused()) return;
+        Trail old = trail.get();
+        if (old == null && clientPre != null) return;
+        Feet pre = feet();
+        if (clientPre == null) clientPre = pre;
+        if (old == null || old.error != null) return;
+        String error = old.pending != null ? "missing Post" : old.steps.size() >= MAX_STEPS ? "overflow" : null;
+        trail.compareAndSet(old, new Trail(old.steps, pre, inputsNeutral(), error));
+    }
+
+    private void clientAfter() {
+        Trail old = trail.get();
+        if (old == null && clientPost != null) return;
+        Feet post = feet();
+        if (clientPost == null) clientPost = post;
+        if (old == null || old.error != null) return;
+        if (old.pending == null) {
+            trail.compareAndSet(old, new Trail(old.steps, null, false, "missing Pre"));
+            return;
+        }
+        var steps = new java.util.ArrayList<>(old.steps);
+        steps.add(new Step(old.pending, post, old.neutral, inputsNeutral()));
+        trail.compareAndSet(old, new Trail(List.copyOf(steps), null, true, null));
     }
 
     private static String xyz(Vec3 p) {
@@ -328,24 +356,64 @@ public final class HostedMatchPause {
                 && Double.isFinite(f.motion.y) && Double.isFinite(f.motion.z);
     }
 
-    // The first local tick can complete before the integrated server starts its
-    // first world update. Admit only the exact horizontal step already in motion
-    // on Escape. No rounding tolerance, height adjustment or inferred samples.
-    private boolean clientFirst(Body base, Body actual, Feet pre, Feet post, long at) {
-        Feet escape = atEscape;
-        long press = resumeRequest, release = resumeRelease;
-        if (escape == null || pre == null || post == null || press <= 0 || release < press
-                || escape.nanos > press || release > pre.nanos
-                || pre.nanos / 1000 >= post.nanos / 1000 || post.nanos / 1000 >= at / 1000) return false;
-        if (!neutralFeet(escape) || !neutralFeet(pre) || !neutralFeet(post)
-                || escape.tick != pre.tick || post.tick != pre.tick + 1 || !escape.motion.equals(pre.motion)
-                || !escape.position.equals(base.position) || !pre.position.equals(base.position)
+    // Minecraft 1.21.1 zeroes small velocity components independently. Require
+    // the observed stopped axis, never apply a tolerance to either coordinate.
+    private static boolean cutoff(double p, double v, double q, double after) {
+        return v != 0 && Math.abs(v) < 0.003 && q == p && after == 0;
+    }
+
+    private static boolean cutX(Step s) {
+        return cutoff(s.pre.position.x, s.pre.motion.x, s.post.position.x, s.post.motion.x);
+    }
+
+    private static boolean cutZ(Step s) {
+        return cutoff(s.pre.position.z, s.pre.motion.z, s.post.position.z, s.post.motion.z);
+    }
+
+    private void reportSteps(Trail seen) {
+        int i = 0;
+        for (Step s : seen.steps)
+            log("STEP", "index=" + (++i) + " pre=" + position(s.pre) + " post=" + position(s.post)
+                    + " preNeutral=" + s.preNeutral + " postNeutral=" + s.postNeutral
+                    + " cutX=" + cutX(s) + " cutZ=" + cutZ(s));
+    }
+
+    private void validateSteps(Trail seen, long at, boolean exact) {
+        check(seen.error == null, "client history " + seen.error);
+        check(seen.pending == null || (exact && seen.steps.isEmpty() && seen.neutral
+                && neutralFeet(seen.pending)), "incomplete client step");
+        Feet previous = atEscape;
+        int i = 0;
+        for (Step s : seen.steps) {
+            Feet pre = s.pre, post = s.post;
+            check(s.preNeutral && s.postNeutral && neutralFeet(pre) && neutralFeet(post), "non-neutral step");
+            check((i == 0 ? resumeRelease >= resumeRequest && resumeRelease <= pre.nanos
+                            : previous.nanos / 1000 < pre.nanos / 1000)
+                    && pre.nanos / 1000 < post.nanos / 1000 && post.nanos / 1000 < at / 1000
+                    && pre.tick == previous.tick && post.tick == pre.tick + 1, "client step gap " + (i + 1));
+            previous = post;
+            i++;
+        }
+    }
+
+    // Require the final observed Post, with an unbroken chain starting at Escape.
+    // No extrapolation from an earlier client position, even if velocity is known.
+    private boolean clientFirst(Body base, Body actual, Trail seen) {
+        Feet previous = atEscape;
+        if (seen.steps.isEmpty() || seen.pending != null || previous == null || !neutralFeet(previous)
+                || previous.nanos > resumeRequest || !previous.position.equals(base.position)
                 || base.id != actual.id || base.side != actual.side || base.health != actual.health
-                || escape.hp != base.health || pre.hp != base.health || post.hp != base.health) return false;
-        Vec3 p = pre.position, q = post.position;
-        return (q.x != p.x || q.z != p.z) && q.y == p.y
-                && q.x == p.x + pre.motion.x && q.z == p.z + pre.motion.z
-                && actual.position.equals(q);
+                || previous.hp != base.health || actual.position.equals(base.position)) return false;
+        for (Step s : seen.steps) {
+            Feet pre = s.pre, post = s.post;
+            Vec3 p = pre.position, q = post.position;
+            if (!p.equals(previous.position) || !pre.motion.equals(previous.motion)
+                    || pre.hp != base.health || post.hp != base.health || q.y != p.y
+                    || !(cutX(s) || q.x == p.x + pre.motion.x)
+                    || !(cutZ(s) || q.z == p.z + pre.motion.z)) return false;
+            previous = post;
+        }
+        return actual.position.equals(previous.position);
     }
 
     // NeoForge increments the server tick immediately before Pre. Compare the actual
@@ -353,16 +421,18 @@ public final class HostedMatchPause {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void before(ServerTickEvent.Pre e) {
         if (e.getServer() != server || closed || failure != null || frozen == null || inPlace) return;
-        Feet post = clientPost;
+        Trail seen = trail.getAndSet(null);
         long at = now();
-        Feet pre = clientPre;
+        Feet pre = clientPre, post = clientPost;
         try {
+            reportSteps(seen);
             check(resumeRequest > 0 && !server.isPaused(), "server advanced during pause");
             State s = state();
             State base = frozen.state;
             boolean exact = s.player.equals(base.player);
+            validateSteps(seen, at, exact);
             check(s.tick == base.tick + 1 && s.world == base.world && s.matchTick == base.matchTick
-                    && (exact || clientFirst(base.player, s.player, pre, post, at))
+                    && (exact || clientFirst(base.player, s.player, seen))
                     && s.soldiers.equals(base.soldiers) && s.kit.equals(base.kit)
                     && s.counters.equals(base.counters) && s.seconds == base.seconds && s.tickets == base.tickets
                     && s.sector == base.sector && s.progress == base.progress && s.status.equals(base.status)
@@ -370,9 +440,12 @@ public final class HostedMatchPause {
                     && s.replacements == base.replacements,
                     "changed before first resumed world tick");
             inPlace = true;
-            log("IN_PLACE", describe(new Sample(at, s)) + " order=" + (exact ? "EXACT" : "CLIENT_FIRST"));
+            log("IN_PLACE", describe(new Sample(at, s)) + " order=" + (exact ? "EXACT" : "CLIENT_FIRST")
+                    + " pairs=" + seen.steps.size() + " stepPending=" + (seen.pending != null));
         } catch (RuntimeException ex) {
             try {
+                log("PRE_HISTORY", "pairs=" + seen.steps.size() + " pending=" + position(seen.pending)
+                        + " pendingNeutral=" + seen.neutral);
                 explainPre(at, pre, post);
             } catch (RuntimeException diagnostic) {
                 ex.addSuppressed(diagnostic);
@@ -556,16 +629,19 @@ public final class HostedMatchPause {
                 + " client=" + position(input));
     }
 
-    private void neutral() {
+    private boolean inputsNeutral() {
         var k = client.options;
-        check(!k.keyUp.isDown() && !k.keyDown.isDown() && !k.keyLeft.isDown() && !k.keyRight.isDown()
+        return !k.keyUp.isDown() && !k.keyDown.isDown() && !k.keyLeft.isDown() && !k.keyRight.isDown()
                 && !k.keyJump.isDown() && !k.keySprint.isDown() && !k.keyShift.isDown()
                 && !k.keyAttack.isDown() && !k.keyUse.isDown() && !local.isUsingItem()
                 && local.input.forwardImpulse == 0 && local.input.leftImpulse == 0
                 && !local.input.jumping && !local.input.shiftKeyDown && !BattleClient.pending()
                 && Arrays.stream(k.keyMappings).noneMatch(key -> key.isDown()
-                && ("key.tacz.shoot.desc".equals(key.getName()) || "key.brokenaccord.battle_menu".equals(key.getName()))),
-                "input leaked in " + phase);
+                && ("key.tacz.shoot.desc".equals(key.getName()) || "key.brokenaccord.battle_menu".equals(key.getName())));
+    }
+
+    private void neutral() {
+        check(inputsNeutral(), "input leaked in " + phase);
     }
 
     private void hold() {
@@ -597,7 +673,7 @@ public final class HostedMatchPause {
     }
 
     public boolean tick(Minecraft mc) {
-        if (phase == Phase.RUN && !mc.isPaused() && clientPost == null) clientPost = feet();
+        if (phase == Phase.RUN && !mc.isPaused()) clientAfter();
         if (failure != null) {
             if (phase == Phase.RUN)
                 log("PRE_CLIENT", "escape=" + position(atEscape) + " clientPre=" + position(clientPre)

@@ -20,6 +20,7 @@ final class Battle {
     // Battles are constructed on the server thread. Never reuse an ID on replay.
     private static long nextMatchId;
     private final long matchId = ++nextMatchId;
+    long matchId() { return matchId; }
     final ServerLevel level;
     final Round round;
     final Weapons weapons;
