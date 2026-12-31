@@ -6,9 +6,12 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
+import sys
 import zlib
 
 PHASES = ("FIRST", "RECOVERY", "CONTROL")
+DIRECTIONS = {"north": (0, -1), "south": (0, 1), "east": (1, 0), "west": (-1, 0)}
 PASS = "BA_CLIENT CITYWORLD PASS identities=3 recovered=true cleaned=true"
 IDENTITY = re.compile(
     r"BA_CLIENT CITYWORLD phase=(?P<phase>FIRST|RECOVERY|CONTROL) preset=cityworld:city seed=2026123101 "
@@ -50,6 +53,22 @@ def export_digest(root):
         files += 1
     require(files, "empty settings export")
     return digest.hexdigest()
+
+
+def preserve_exports(folder, lines):
+    """Keep only validated settings tied to a server identity, even when later cameras fail."""
+    exports = folder / "exports"
+    exports.mkdir()
+    for line in lines:
+        match = IDENTITY.fullmatch(line)
+        if not match:
+            continue
+        phase = match["phase"].lower()
+        source = folder / "settings" / phase
+        require(match["export"] == phase and export_digest(source) == match["digest"],
+                "unverified settings export")
+        shutil.copytree(source, exports / phase)
+        print(f"BA_CITY_EXPORT phase={phase} digest={match['digest']}")
 
 
 def identities(folder):
@@ -187,9 +206,8 @@ def views(scan, group):
         require([s["sector"] for s in sectors] == ["1", "2"], "wrong sector sequence")
         a, b = (xyz(s["center"]) for s in sectors)
         forward = sectors[0]["facing"].lower()
-        directions = {"north": (0, -1), "south": (0, 1), "east": (1, 0), "west": (-1, 0)}
-        require(forward in directions and sectors[1]["facing"].lower() == forward, "wrong sector facing")
-        fx, fz = directions[forward]
+        require(forward in DIRECTIONS and sectors[1]["facing"].lower() == forward, "wrong sector facing")
+        fx, fz = DIRECTIONS[forward]
         require(b == (a[0] + 32 * fx, a[1], a[2] + 32 * fz), "unexpected sector displacement")
         middle = tuple((i + j + 1) // 2 for i, j in zip(a, b))
     yield "spawn", spawn, 0
@@ -267,6 +285,8 @@ def layout(scan, group):
                 and all(cell[k] in ("true", "false") for k in
                         ("proposedOccupied", "plannedOccupied", "proposedDuplicate", "proposedDrop")),
                 "invalid planned cell")
+        require(cell["proposedDuplicate"] == str(proposed in used[key[0]]).lower(),
+                "inconsistent prior reservation")
         used[key[0]].add(planned)
         if key[2] == "-1":
             starts = [p["feet"] for p in group["CITY_POINT"] if p["sector"] == key[0]
@@ -280,9 +300,22 @@ def layout(scan, group):
         require(sight["exposed"] == str("open" in rays).lower(), "incorrect sight classification")
         exposed |= "open" in rays
         # Occupancy varies between sessions. Keep it in the trace but outside the stable layout.
-        center = xyz(group["CITY_SECTOR"][int(key[0]) - 1]["center"])
+        sector = group["CITY_SECTOR"][int(key[0]) - 1]
+        center = xyz(sector["center"])
+        fx, fz = DIRECTIONS[sector["facing"].lower()]
+        dx, dz = planned[0] - center[0], planned[2] - center[2]
+        require(abs(dx * fx + dz * fz) <= 19 and abs(dz * fx - dx * fz) <= 8,
+                "planned pad outside surveyed search area")
+        # HostedCitySurvey.site assigns the owner the same proposal as slot 2.
+        slot = 2 if key[2] == "-1" else int(key[2])
+        along = (-1 if key[1] == "NATO" else 1) * (13 + 2 * (slot // 5))
+        across = (slot % 5 - 2) * 2
+        require(proposed == (center[0] + along * fx - across * fz, center[1],
+                             center[2] + along * fz + across * fx), "incorrect proposed pad")
+        require(max(abs(a - b) for a, b in zip(planned, proposed)) <= 4,
+                "planned pad outside relocation search")
         steps = int(cell["objectiveSteps"])
-        distance = abs(center[0] - planned[0]) + abs(center[2] - planned[2])
+        distance = abs(dx) + abs(dz)
         require(center[1] == planned[1] and 0 < steps < 39 * 17 and steps >= distance and (steps - distance) % 2 == 0,
                 "impossible level-ground route length")
         frozen.append((key, proposed, planned, cell["plannedSupport"], steps, rays))
@@ -411,13 +444,14 @@ if __name__ == "__main__":
     require((folder / "pins.txt").read_text().splitlines() == [f"{v}  {k}" for k, v in pins.items()],
             "unexpected CityWorld mod set")
     lines = (folder / "steps.log").read_text().splitlines()
+    if sys.argv[1:] == ["--exports"]:
+        preserve_exports(folder, lines)
+        sys.exit(0)
+    require(len(sys.argv) == 1, "unexpected discovery argument")
     require(lines[-2:] == ["BA_CITYWORLD_LAUNCH oom=0", "BA_CITYWORLD_EXIT code=0"], "unclean launch")
     report = review(folder)
-    # Only the three validated exports can enter the artifact. No game directory or raw launcher log.
-    exports = folder / "exports"
-    exports.mkdir()
-    for phase in PHASES:
-        (folder / "settings" / phase.lower()).rename(exports / phase.lower())
+    for row in report["identities"]:
+        require(export_digest(folder / "exports" / row["export"]) == row["digest"], "missing archive export")
     report.update({key: os.environ[key] for key in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")})
     (folder / "index.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"BA_CITYWORLD_INDEX status={report['staticStatus']} frames={len(report['images'])} "

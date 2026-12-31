@@ -8,7 +8,7 @@ import zlib
 from struct import pack
 
 from cityworld import (PASS, PHASES, camera, check_scan, expand_path, identities, layout,
-                       occupancy, records, review, separate, views)
+                       occupancy, preserve_exports, records, review, separate, views)
 from cityworld_driver import BRANCH, DECLARATION, insert
 
 
@@ -58,6 +58,21 @@ class CityIdentity(unittest.TestCase):
 
     def test_all_three_passes(self):
         self.assertEqual([row["phase"] for row in self.read(self.rows)], list(PHASES))
+
+    def test_camera_abort_keeps_only_verified_export(self):
+        lines = [self.rows[0], "BA_CLIENT CITYWORLD abort=CAMERA phase=FIRST screen=none type=IllegalStateException"]
+        preserve_exports(self.root, lines)
+        exports = self.root / "exports"
+        self.assertEqual([path.name for path in exports.iterdir()], ["first"])
+        self.assertEqual((exports / "first/a.json").read_bytes(), b"{}")
+        with self.assertRaises(ValueError):
+            self.read(lines)
+
+    def test_wrong_digest_never_published(self):
+        (self.root / "settings/first/a.json").write_bytes(b'{"different":true}')
+        with self.assertRaisesRegex(ValueError, "unverified settings"):
+            preserve_exports(self.root, self.rows)
+        self.assertFalse((self.root / "exports/first").exists())
 
     def test_full_no_route_capture(self):
         def chunk(kind, payload):
@@ -185,22 +200,40 @@ class CityIdentity(unittest.TestCase):
         for index in range(2):
             sector = str(index + 1)
             center = f"0,64,{index*32}"
-            group["CITY_SECTOR"].append(dict(center=center))
+            group["CITY_SECTOR"].append(dict(center=center, facing="south"))
             group["CITY_TRANSFER"].append(dict(route="modern-01", ordinal=str(index), mode="PLANNED", feet=center))
             for side, dz in (("NATO", -13), ("EDC", 13)):
                 for slot in range(-1, 8):
                     key = dict(sector=sector, side=side, slot=str(slot), route="modern-01")
-                    feet = f"{slot+1},64,{index*32+dz}"
-                    group["CITY_CELL"].append(dict(**key, proposed=feet, planned=feet, plannedSupport="minecraft:stone",
+                    start = 2 if slot == -1 else slot
+                    z = dz if start < 5 else (15 if dz > 0 else -15)
+                    x = (2 - start % 5) * 2
+                    proposed = f"{x},64,{index*32+z}"
+                    if slot == 2:
+                        x = 1
+                    feet = f"{x},64,{index*32+z}"
+                    group["CITY_CELL"].append(dict(**key, proposed=proposed, planned=feet, plannedSupport="minecraft:stone",
                         plannedHeadroom="true", plannedDrop="false", mode="PLANNED", proposedOccupied="false",
-                        proposedDuplicate="false", proposedDrop="false", plannedOccupied="false",
-                        objectiveSteps=str(slot + 14)))
+                        proposedDuplicate=str(slot == 2).lower(), proposedDrop="false", plannedOccupied="false",
+                        objectiveSteps=str(abs(x) + abs(z))))
                     if slot == -1:
                         for n in ("1", "2"):
                             group["CITY_POINT"].append(dict(**key, approach=n, ordinal="0", feet=feet))
                     group["CITY_SIGHT"].append(dict(**key, eye="1.62", objective="0,65,1", oppositeOwner="0,65,1",
                         oppositeBots="_".join(["0,65,1"] * 8), exposed="false"))
         reference = layout(scan, group)
+        pad = group["CITY_CELL"][1]
+        for bad, steps in (("9,64,-13", "22"), ("-9,64,-13", "22"), ("0,64,-20", "20")):
+            group["CITY_CELL"][1] = dict(pad, planned=bad, objectiveSteps=steps)
+            with self.subTest(planned=bad), self.assertRaisesRegex(ValueError, "outside surveyed search area"):
+                layout(scan, group)
+        for fields, reason in ((dict(planned="-1,64,-13", objectiveSteps="14"), "outside relocation"),
+                               (dict(proposed="5,64,-13"), "incorrect proposed"),
+                               (dict(proposedDuplicate="true"), "prior reservation")):
+            group["CITY_CELL"][1] = dict(pad, **fields)
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, reason):
+                layout(scan, group)
+        group["CITY_CELL"][1] = pad
         for invalid in ("0", "12", "14", "663"):
             group["CITY_CELL"][0]["objectiveSteps"] = invalid
             with self.assertRaises(ValueError):

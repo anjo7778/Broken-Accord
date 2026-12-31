@@ -72,7 +72,18 @@ rc=0
 printf 'BA_CITYWORLD_EXIT code=%d\n' "$rc" | tee -a "$out/steps.log"
 # Keep partial captures on failure. Accept only files within this session.
 for frame in "$BA_CLIENT_HOME"/frames/*.png; do
-  [[ -f "$frame" && "$(realpath "$frame")" == "$frame" && ${frame##*/} =~ ^[a-zA-Z0-9_-]+[.]png$ ]]
+  # The smoke driver's step remains TITLE in discovery. Its abort image is not a planned view.
+  if [[ ${frame##*/} == 0-TITLE.png ]]; then
+    [[ -f "$frame" && "$(realpath "$frame")" == "$frame" ]]
+    if grep -Eq '^BA_CLIENT CITYWORLD abort=CAMERA phase=(FIRST|RECOVERY|CONTROL) screen=none ' "$out/steps.log"; then
+      mkdir "$out/diagnostic"
+      cp -- "$frame" "$out/diagnostic/0-TITLE.png"
+    fi
+    continue
+  fi
+  if (( rc != 0 )) && [[ ${frame##*/} != city-* ]]; then continue; fi
+  [[ -f "$frame" && "$(realpath "$frame")" == "$frame" &&
+     ${frame##*/} =~ ^city-(FIRST|RECOVERY|CONTROL)-(spawn|overhead|s[12]-(objective|(NATO|EDC)-[12]-[0-5]))[.]png$ ]]
   cp -- "$frame" "$out/frames/"
 done
 for phase in first recovery control; do
@@ -82,6 +93,8 @@ for phase in first recovery control; do
   mkdir "$out/settings/$phase"
   (cd "$folder" && find . -type f -name '*.json' -exec cp --parents -- '{}' "$out/settings/$phase/" +)
 done
+java -Djava.awt.headless=true ci/CityViews.java
+python3 -B integration/cityworld.py --exports
 [[ $rc == 0 ]]
 grep -Fxq 'BA_CITYWORLD_LAUNCH oom=0' "$out/steps.log"
 ! grep -q '^BA_CLIENT FAIL ' "$out/steps.log" || exit 1

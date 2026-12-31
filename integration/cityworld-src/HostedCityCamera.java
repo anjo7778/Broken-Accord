@@ -77,21 +77,35 @@ public final class HostedCityCamera {
         Vec3 eye = Vec3.atBottomCenterOf(frame.feet()).add(0, frame.rise(), 0);
         if (ticks == 0) {
             camera.moveTo(eye.x, eye.y - camera.getEyeHeight(), eye.z, frame.yaw(), frame.pitch());
+            // Detached stand never ticks. Initialize both halves of every living-entity
+            // interpolation, especially getViewYRot's head samples on a change of direction.
             camera.xRotO = camera.getXRot();
             camera.yRotO = camera.getYRot();
-            camera.xo = camera.getX();
-            camera.yo = camera.getY();
-            camera.zo = camera.getZ();
+            camera.yHeadRotO = camera.yHeadRot = frame.yaw();
+            camera.yBodyRotO = camera.yBodyRot = frame.yaw();
+            camera.xOld = camera.xo = camera.getX();
+            camera.yOld = camera.yo = camera.getY();
+            camera.zOld = camera.zo = camera.getZ();
             renders = 0;
             mc.setCameraEntity(camera);
             mc.options.hideGui = true;
         }
         if (mc.getCameraEntity() != camera) throw new IllegalStateException("camera changed");
-        if (++ticks < 24 || renders < 8 || mc.getOverlay() != null) return false;
+        if (++ticks < 24) return false;
         var actual = mc.gameRenderer.getMainCamera();
-        if (actual.getPosition().distanceToSqr(eye) > 0.0001
-                || Math.abs(net.minecraft.util.Mth.wrapDegrees(actual.getYRot() - frame.yaw())) > 0.1
-                || Math.abs(actual.getXRot() - frame.pitch()) > 0.1) return false;
+        var at = actual.getPosition();
+        boolean aligned = at.distanceToSqr(eye) <= 0.0001
+                && Math.abs(net.minecraft.util.Mth.wrapDegrees(actual.getYRot() - frame.yaw())) <= 0.1
+                && Math.abs(actual.getXRot() - frame.pitch()) <= 0.1;
+        if (renders < 8 || mc.getOverlay() != null || !aligned) {
+            if (ticks == 24 || ticks == 60 || ticks >= 160)
+                BrokenAccord.LOG.info("BA_CLIENT CITYWORLD ui=viewWait phase={} label={} ticks={} renders={} overlay={} requested={},{},{} actual={},{},{} yaw={} pitch={} actualYaw={} actualPitch={} head={} oldHead={}",
+                        phase, frame.label(), ticks, renders, mc.getOverlay() != null,
+                        eye.x, eye.y, eye.z, at.x, at.y, at.z, frame.yaw(), frame.pitch(),
+                        actual.getYRot(), actual.getXRot(), camera.yHeadRot, camera.yHeadRotO);
+            if (ticks >= 160) throw new IllegalStateException("detached view did not settle");
+            return false;
+        }
         int x = frame.feet().getX() >> 4, z = frame.feet().getZ() >> 4;
         int unknown = 0;
         for (int cx = x - 2; cx <= x + 2; cx++)

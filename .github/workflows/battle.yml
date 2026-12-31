@@ -421,6 +421,7 @@ jobs:
             evidence/cityworld/steps.log
             evidence/cityworld/pins.txt
             evidence/cityworld/frames/*.png
+            evidence/cityworld/diagnostic/0-TITLE.png
             evidence/cityworld/exports/**/*.json
             evidence/cityworld/index.json
           retention-days: 14
