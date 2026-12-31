@@ -143,6 +143,28 @@ public final class HostedGait {
                 .withSuppressedOutput()) == 1, "gait command");
     }
 
+    // The pinned mod documents standard health as "locational". Accept only a real
+    // command in this disposable world. A successful command alone proves no damage ownership.
+    private void standardPillagerHealth() throws Exception {
+        var dispatcher = server.getCommands().getDispatcher();
+        var source = player.createCommandSourceStack().withSuppressedOutput();
+        for (String type : java.util.List.of("minecraft:pillager", "pillager")) {
+            var parsed = dispatcher.parse("ragdoll health " + type + " locational", source);
+            if (parsed.getReader().canRead() || parsed.getContext().getCommand() == null) {
+                BrokenAccord.LOG.info("BA_CLIENT GAIT HEALTH type={} parsed=false", type);
+                continue;
+            }
+            try {
+                int result = dispatcher.execute(parsed);
+                BrokenAccord.LOG.info("BA_CLIENT GAIT HEALTH type={} mode=locational result={}", type, result);
+                if (result > 0) return;
+            } catch (com.mojang.brigadier.exceptions.CommandSyntaxException rejected) {
+                BrokenAccord.LOG.info("BA_CLIENT GAIT HEALTH type={} rejected=true", type);
+            }
+        }
+        check(false, "gait pillager health command unavailable");
+    }
+
     private void start() throws Exception {
         player = server.getPlayerList().getPlayer(owner);
         check(server.isSingleplayer() && !server.isPublished() && server.getPlayerCount() == 1
@@ -151,6 +173,10 @@ public final class HostedGait {
                 && server.overworld().getChunkSource().getGenerator() instanceof FlatLevelSource
                 && "Broken Accord Demo".equals(server.getWorldData().getLevelName()), "gait demo");
         profileVerified = !FRESH || observeConfig("start");
+        if (FRESH) {
+            check(profileVerified && rifles, "gait isolated settings");
+            standardPillagerHealth();
+        }
         command("ba sector 3");
         command("ba start 1 30 120");
         battle = BrokenAccord.battle;
