@@ -64,7 +64,10 @@ final class Soldier extends Pillager {
         setYHeadRot(getYRot());
         setXRot((float)-Math.toDegrees(Math.atan2(aim.y, aim.horizontalDistance())));
         cooldown = rifle ? 10 : 25;
+        Battle.ShotProbe probe = battle.shotProbe;
+        if (probe != null) probe.before(this);
         weapons.fire(this, enemy);
+        if (probe != null) probe.after(this);
         return moving;
     }
 

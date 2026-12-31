@@ -252,7 +252,7 @@ class EvidenceTests(unittest.TestCase):
                 for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
                               "HostedCombatScene", "HostedPlayerCrossing", "HostedBotReload",
                               "HostedDeployment", "HostedCapacity", "HostedSquadDeployment",
-                              "HostedSquadTrial", "HostedLaneTrial"):
+                              "HostedSquadTrial", "HostedLaneTrial", "HostedLanePair"):
                     nested = leaked.parent / f"{scene}$Placement.class"
                     nested.touch()
                     with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):

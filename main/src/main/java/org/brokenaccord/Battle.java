@@ -44,6 +44,16 @@ final class Battle {
     // Only the opt-in lane trials install this for now. No cross-match state.
     Lanes lanes;
 
+    // Only a hosted comparison attaches an observer. No aiming or targeting authority.
+    interface ShotProbe {
+        void spawned(Soldier soldier, int slot, boolean replacement);
+        void before(Soldier shooter);
+        void sampled(Soldier shooter, Sampling sample, LaneDecision decision, long nanos);
+        void after(Soldier shooter);
+        void friendlyContact();
+    }
+    ShotProbe shotProbe;
+
     static final class Lanes {
         int waits, clears, rechecks, rifleChecks, bowChecks;
         final EnumMap<Sampling.Issue, Integer> refusals = new EnumMap<>(Sampling.Issue.class);
@@ -286,6 +296,7 @@ final class Battle {
             if (slot.side == Side.NATO) natoDeployed++;
             else edcDeployed++;
         }
+        if (shotProbe != null) shotProbe.spawned(bot, slot.number, slot.lastGeneration == generation);
         if (slot.lastGeneration == generation) {
             replacements++;
             if (slot.side == Side.EDC) edcReturns++;
@@ -338,6 +349,7 @@ final class Battle {
     // Read the entire same-side roster on the server thread. Resolve players anew after respawn.
     boolean holdFire(Soldier shooter, LivingEntity target, boolean rifle) {
         if (lanes == null) return false;
+        long start = shotProbe == null ? 0L : System.nanoTime();
         String side = shooter.side.name();
         List<UUID> members = new ArrayList<>();
         Map<UUID, AllySnapshot> snapshots = new HashMap<>();
@@ -359,6 +371,7 @@ final class Battle {
         if (rifle) lanes.rifleChecks++;
         else lanes.bowChecks++;
         lanes.last = sample.check(level.getGameTime());
+        if (shotProbe != null) shotProbe.sampled(shooter, sample, lanes.last, System.nanoTime() - start);
         switch (lanes.last.action()) {
             case CLEAR -> lanes.clears++;
             case WAIT -> lanes.waits++;
@@ -540,6 +553,7 @@ final class Battle {
         if (closed) return;
         closed = true;
         scoreObserver = null;
+        shotProbe = null;
         message(reason);
         try {
             if (squads != null) squads.close();

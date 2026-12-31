@@ -161,6 +161,7 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedSquadDeployment",
                                          "org/brokenaccord/HostedSquadTrial",
                                          "org/brokenaccord/HostedLaneTrial",
+                                         "org/brokenaccord/HostedLanePair",
                                          "org/brokenaccord/HostedBotReload",
                                          "org/brokenaccord/smoke/",
                                          "org/brokenaccord/locomotion/Drive",
@@ -472,7 +473,7 @@ def smoke_outputs(build):
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
         ordinary = build / "classes/java" / source_set / package
-        isolated = (*scenes, "HostedBotReload", "HostedSquadTrial", "HostedLaneTrial")
+        isolated = (*scenes, "HostedBotReload", "HostedSquadTrial", "HostedLaneTrial", "HostedLanePair")
         require(not ordinary.exists() and not any(path for scene in isolated
                                                   for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")

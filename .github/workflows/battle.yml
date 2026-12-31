@@ -499,6 +499,38 @@ jobs:
           path: evidence/lane-${{ matrix.variant }}/steps.log
           retention-days: 14
           if-no-files-found: error
+  lane-pair:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[lane-pair]') &&
+      !contains(github.event.head_commit.message, '[capacity]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [standalone, mods]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compare 8v8 fire with and without the friendly lane guard
+        run: |
+          bash main/hosted-lane.sh "${{ matrix.variant }}" pair
+          grep -Fx 'BA_LANE_PAIR PASS independent=true guarded=true cleaned=true' \
+            "evidence/lane-pair-${{ matrix.variant }}/steps.log"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-pair-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: evidence/lane-pair-${{ matrix.variant }}/steps.log
+          retention-days: 14
+          if-no-files-found: error
   squad-trial:
     # Run one opt-in size. Keep the smaller trial if both markers appear.
     if: >-

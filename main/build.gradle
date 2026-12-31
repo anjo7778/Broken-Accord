@@ -78,6 +78,8 @@ if (laneTrial) {
         }
     }
     sourceSets.main.java.srcDir 'src/laneTrial/java'
+    if (providers.gradleProperty('baLanePair').isPresent())
+        sourceSets.main.java.srcDir 'src/lanePair/java'
 }
 def squadHome = null
 if (squadSize != '0') {
@@ -301,7 +303,7 @@ tasks.named('jar') {
     exclude 'org/brokenaccord/HostedPlayerCrossing*.class'
     exclude 'org/brokenaccord/HostedSquadDeployment*.class', 'org/brokenaccord/HostedDeployment*.class'
     exclude 'org/brokenaccord/HostedCapacity*.class'
-    exclude 'org/brokenaccord/HostedLaneTrial*.class'
+    exclude 'org/brokenaccord/HostedLaneTrial*.class', 'org/brokenaccord/HostedLanePair*.class'
     exclude 'org/brokenaccord/BattleGameTest*.class', 'data/brokenaccord/structure/arena.nbt'
     exclude 'org/brokenaccord/HostedBotReload*.class', 'org/brokenaccord/HostedSquadTrial*.class'
     // Authoring diagnostics can inspect both deployment grids. Never distribute them with gameplay.

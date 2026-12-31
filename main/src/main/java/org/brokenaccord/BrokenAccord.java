@@ -96,8 +96,11 @@ public final class BrokenAccord {
         }
         if (battle == null) return;
         Side from = battle.team(actor), to = battle.team(victim);
-        if (from != null && from == to && actor != victim) event.setCanceled(true);
-        else if (actor instanceof Soldier && to != null && from != null) battle.hits++;
+        if (from != null && from == to && actor != victim) {
+            event.setCanceled(true);
+            if (battle.shotProbe != null && actor instanceof Soldier && victim instanceof Soldier)
+                battle.shotProbe.friendlyContact();
+        } else if (actor instanceof Soldier && to != null && from != null) battle.hits++;
     }
 
     private void death(LivingDeathEvent event) {
