@@ -60,6 +60,31 @@ class GaitEvidence(unittest.TestCase):
                         log.write_text(invalid)
                         review(folder)
 
+    def test_fresh_requires_both_config_observations(self):
+        start = ("BA_CLIENT GAIT CONFIG phase=start variant=fresh stored=always "
+                 "enabled=true physics=true pillager=true\n")
+        stop = start.replace("phase=start", "phase=stop")
+        sample = start + self.text.replace("BA_CLIENT GAIT PASS", stop + "BA_CLIENT GAIT PASS")
+        self.log.write_text(sample)
+        with self.assertRaisesRegex(ValueError, "configuration on control"):
+            review(self.folder)
+        folder = self.folder.rename(self.folder.with_name("gait-fresh"))
+        log = folder / "steps.log"
+        self.assertEqual(len(review(folder)["CROUCH"]), 6)
+        for invalid in (self.text, start + sample, sample.replace(stop, ""), sample + stop,
+                        stop + self.text.replace("BA_CLIENT GAIT PASS", start + "BA_CLIENT GAIT PASS"),
+                        start + stop + self.text, sample.replace("stored=always", "stored=auto", 1),
+                        sample.replace("variant=fresh", "variant=mods"),
+                        sample.replace("phase=stop", "phase=start"),
+                        sample.replace("enabled=true", "enabled=false"),
+                        sample.replace("physics=true", "physics=false"),
+                        sample.replace("pillager=true", "pillager=false"),
+                        sample.replace("mods=true", "mods=false", 1),
+                        sample.replace("cleaned=true ragdoll=true", "cleaned=true ragdoll=false")):
+            with self.subTest(config=invalid[:120]), self.assertRaises(ValueError):
+                log.write_text(invalid)
+                review(folder)
+
     def test_stale_or_reordered(self):
         for old, new in (("gait-1001-", "gait-1000-"), ("elapsedMs=33", "elapsedMs=90"),
                          (f"uuid={self.control}", f"uuid={self.actor}"), ("restored=6", "restored=5"),

@@ -18,10 +18,13 @@ def require(ok, message):
 
 def review(folder):
     records = {}
+    sequence = []
     for line in (folder / "steps.log").read_text(encoding="utf-8").splitlines():
         if line.startswith("BA_CLIENT GAIT "):
             _, _, event, *tokens = line.split()
-            if event in ("START", "STOP", "RESULT", "TRACE", "FRAME", "TRAVEL", "PASS"):
+            if event in ("CONFIG", "START", "STOP", "PASS"):
+                sequence.append(event)
+            if event in ("START", "STOP", "RESULT", "TRACE", "FRAME", "TRAVEL", "PASS", "CONFIG"):
                 fields = dict(token.split("=", 1) for token in tokens)
                 require(len(fields) == len(tokens), "duplicate field in " + event)
                 records.setdefault(event, []).append(fields)
@@ -29,10 +32,18 @@ def review(folder):
     start, = records["START"]
     stop, = records["STOP"]
     passed, = records["PASS"]
-    # Both armed profiles load TaCZ. Only the combined one may have the ragdoll mod.
+    # The fresh diagnostic keeps the combined mod set and changes one preference.
     profiles = {"gait-standalone": ("false", "false"), "gait-rifle": ("true", "false"),
-                "gait-mods": ("true", "true")}
+                "gait-mods": ("true", "true"), "gait-fresh": ("true", "true")}
     require(folder.name in profiles, "unknown variant")
+    if folder.name == "gait-fresh":
+        require(sequence == ["CONFIG", "START", "STOP", "CONFIG", "PASS"],
+                "missing or reordered fresh configuration")
+        expected = [dict(phase=phase, variant="fresh", stored="always", enabled="true",
+                         physics="true", pillager="true") for phase in ("start", "stop")]
+        require(records["CONFIG"] == expected, "unexpected fresh configuration")
+    else:
+        require("CONFIG" not in records, "unexpected configuration on control")
     for marker in (start, passed):
         require((marker.get("mods"), marker.get("ragdoll")) == profiles[folder.name],
                 "wrong or incomplete loaded mod set for " + folder.name)

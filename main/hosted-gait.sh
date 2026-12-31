@@ -2,8 +2,8 @@
 # One fresh single-player client per loadout on GitHub Actions.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
-variant=${1:?expected standalone, rifle or mods}
-[[ "$variant" == standalone || "$variant" == rifle || "$variant" == mods ]]
+variant=${1:?expected standalone, rifle, mods or fresh}
+[[ "$variant" == standalone || "$variant" == rifle || "$variant" == mods || "$variant" == fresh ]]
 export BA_GAIT_LOADOUT="$variant"
 export BA_CLIENT_HOME BA_GAIT=true BA_ISOLATED_SCENE=true BA_RAGDOLL_CONTROL=false BA_LATE_OBSERVATION=false
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
@@ -27,6 +27,14 @@ if [[ "$variant" != standalone ]]; then
     ragdoll=true
   fi
   args+=("-PcompatDir=$compat")
+fi
+# The diagnostic changes only a newly created GitHub client's animation preference.
+# Never edit a pre-existing config or include it in the evidence archive.
+if [[ "$variant" == fresh ]]; then
+  mkdir "$BA_CLIENT_HOME/config"
+  ( set -o noclobber
+    printf '%s\n' 'compat.freshAnimations=ALWAYS' > "$BA_CLIENT_HOME/config/activeragdoll-gore.properties"
+  )
 fi
 cat > "$BA_CLIENT_HOME/options.txt" <<'OPTIONS'
 version:3955
@@ -61,6 +69,11 @@ if ((rc != 0)) || grep -Eq '^BA_CLIENT (FAIL|DEATH|CROSS|COMBAT_OBS|CONTROL|ISOL
   exit 1
 fi
 grep -Fqx 'BA_GAIT_LAUNCH oom=0' "$out/steps.log"
+if [[ "$variant" == fresh ]]; then
+  for point in start stop; do
+    grep -Fxq "BA_CLIENT GAIT CONFIG phase=$point variant=fresh stored=always enabled=true physics=true pillager=true" "$out/steps.log"
+  done
+fi
 # In the TaCZ-only profile, the normal menu must tolerate absent ragdoll support
 # before we can start the soldier scene. A loaded rifle alone is insufficient.
 if [[ "$variant" == rifle ]]; then

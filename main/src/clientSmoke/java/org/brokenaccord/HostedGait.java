@@ -1,8 +1,12 @@
 package org.brokenaccord;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
@@ -24,6 +28,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
+import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.event.RenderLivingEvent;
 import net.neoforged.neoforge.common.NeoForge;
@@ -40,6 +45,7 @@ public final class HostedGait {
     private final MinecraftServer server;
     private final UUID owner;
     private final boolean rifles = Boolean.getBoolean("brokenaccord.expectCompat");
+    private static final boolean FRESH = "fresh".equals(System.getenv("BA_GAIT_LOADOUT"));
     private final boolean previousGui;
     private volatile Shot shot;
     private volatile Throwable failed;
@@ -51,7 +57,7 @@ public final class HostedGait {
     private Soldier subject, ally;
     private Pillager control;
     private int elapsed, dead, discharges, deathEvents;
-    private boolean returningFire, casualtyVerified;
+    private boolean returningFire, casualtyVerified, profileVerified;
     private BlockPos point;
     private Vec3 from;
 
@@ -75,9 +81,40 @@ public final class HostedGait {
 
     public static boolean expectsRagdoll(boolean armed) {
         String loadout = System.getenv("BA_GAIT_LOADOUT");
-        check(armed ? "mods".equals(loadout) || "rifle".equals(loadout) : "standalone".equals(loadout),
+        check(armed ? "mods".equals(loadout) || "rifle".equals(loadout) || FRESH : "standalone".equals(loadout),
                 "gait loadout selector");
-        return "mods".equals(loadout);
+        return "mods".equals(loadout) || FRESH;
+    }
+
+    private static Properties config(Path file) throws IOException {
+        var result = new Properties();
+        if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= 262144) {
+            try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) { result.load(input); }
+        }
+        return result;
+    }
+
+    // File evidence alone cannot establish which route rendered the actor.
+    private static boolean observeConfig(String phase) throws IOException {
+        var home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
+        var dir = FMLPaths.CONFIGDIR.get().toRealPath();
+        check(dir.equals(home.resolve("config")) && home.getFileName().toString().startsWith("ba-client-isolated-")
+                && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath()), "gait config home");
+        var gore = config(dir.resolve("activeragdoll-gore.properties"));
+        var actors = config(dir.resolve("activeragdoll.properties"));
+        var setting = gore.getProperty("compat.freshAnimations", "").strip().toLowerCase(java.util.Locale.ROOT);
+        String stored = switch (setting) {
+            case "always", "auto", "off" -> setting;
+            case "" -> "missing";
+            default -> "unknown";
+        };
+        boolean enabled = Boolean.parseBoolean(actors.getProperty("voxelMobs.enabled", "").strip());
+        boolean physics = Boolean.parseBoolean(actors.getProperty("voxelMobs.physics", "").strip());
+        boolean pillager = Arrays.stream(actors.getProperty("voxelMobs.types", "").split("[,;\\s]+"))
+                .anyMatch(type -> type.equals("minecraft:pillager") || type.equals("pillager"));
+        BrokenAccord.LOG.info("BA_CLIENT GAIT CONFIG phase={} variant=fresh stored={} enabled={} physics={} pillager={}",
+                phase, stored, enabled, physics, pillager);
+        return stored.equals("always") && enabled && physics && pillager;
     }
 
     public HostedGait(Minecraft mc) {
@@ -107,6 +144,7 @@ public final class HostedGait {
                 && server.isSingleplayerOwner(player.getGameProfile()) && BrokenAccord.battle == null
                 && server.overworld().getChunkSource().getGenerator() instanceof FlatLevelSource
                 && "Broken Accord Demo".equals(server.getWorldData().getLevelName()), "gait demo");
+        profileVerified = !FRESH || observeConfig("start");
         command("ba sector 3");
         command("ba start 1 30 120");
         battle = BrokenAccord.battle;
@@ -245,6 +283,7 @@ public final class HostedGait {
                 check(BrokenAccord.battle == null && BrokenAccord.lastRound(battle.level).isEmpty(), "gait reset");
                 BrokenAccord.LOG.info("BA_CLIENT GAIT STOP shots={} arrows={} kills={} control={} cleaned=true",
                         row.rifleShots(), row.arrowsFired(), battle.natoKills, control.getUUID());
+                if (FRESH) profileVerified &= observeConfig("stop");
                 done = true;
             }
         } catch (Exception | LinkageError error) {
@@ -422,6 +461,7 @@ public final class HostedGait {
             }
             if (phase == Phase.VANILLA) valid &= c.vanilla > 0 && c.applied == 0;
         }
+        check(profileVerified, "gait animation settings and ragdoll capability");
         check(casualtyVerified, "gait casualty");
         check(valid, "pose, identity or restore evidence");
         detach(mc);
