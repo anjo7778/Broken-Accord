@@ -214,7 +214,7 @@ class EvidenceTests(unittest.TestCase):
             isolated = build / "clientSmoke/classes" / package
             isolated.mkdir(parents=True)
             expected = ("HostedClientSmoke", "HostedMidRoundQuit", "smoke/HostedDeployment", "HostedAdvance",
-                        "HostedLaneMotion", "HostedBootTrace", "FrameReview",
+                        "HostedLaneMotion", "HostedBootTrace", "FrameReview", "GaitReview",
                         "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
@@ -225,12 +225,12 @@ class EvidenceTests(unittest.TestCase):
                         "control/HostedRagdollStatus", "control/HostedRagdollStatus$Sink",
                         "control/HostedCombatObservation", "control/CombatReview",
                         "HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
-                        "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedSquadDeployment")
+                        "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedSquadDeployment")
             for name in expected:
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene",
                                                      "HostedControlScene", "HostedCombatScene",
                                                      "HostedPlayerCrossing", "HostedDeployment",
-                                                     "HostedCapacity", "HostedSquadDeployment",
+                                                     "HostedCapacity", "HostedGait", "HostedSquadDeployment",
                                                      "smoke/HostedDeployment") else isolated
                 path = folder / f"{name}.class"
                 path.parent.mkdir(exist_ok=True)
@@ -251,7 +251,7 @@ class EvidenceTests(unittest.TestCase):
                 leaked.rmdir()
                 for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
                               "HostedCombatScene", "HostedPlayerCrossing", "HostedBotReload",
-                              "HostedDeployment", "HostedCapacity", "HostedSquadDeployment",
+                              "HostedDeployment", "HostedCapacity", "HostedGait", "HostedSquadDeployment",
                               "HostedSquadTrial", "HostedLaneTrial", "HostedLanePair"):
                     nested = leaked.parent / f"{scene}$Placement.class"
                     nested.touch()

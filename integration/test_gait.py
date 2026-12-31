@@ -1,0 +1,67 @@
+"""Hosted frame-index fixtures, independent of Minecraft gameplay acceptance."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import UUID
+
+from gait import PHASES, review
+
+
+class GaitEvidence(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name) / "gait-mods"
+        self.folder.mkdir()
+        self.log = self.folder / "steps.log"
+        self.actor, ally, self.control = (UUID(int=i) for i in range(1, 4))
+        rows = [f"START mods=true uuid={self.actor} ally={ally} side=EDC"]
+        seq = 1000
+        for phase in PHASES:
+            moving = phase in PHASES[:3]
+            count = 6 if moving else 1
+            if moving:
+                rows.append(f"TRAVEL phase={phase} blocks=6 shots=0 arrows=0")
+            actor = self.control if phase == "VANILLA" else self.actor
+            for age in range(count):
+                name = f"gait-{seq}-{phase}-{age}"
+                rows.append(f"FRAME file={name} uuid={actor} same=true elapsedMs={age*33}")
+                # Only the PNG header is consumed by the indexer. The launcher decodes previews.
+                (self.folder / (name + ".png")).write_bytes(
+                    bytes.fromhex("89504e470d0a1a0a0000000d4948445200000500000002d0"))
+                seq += 1
+            applied = 6 if moving else 0
+            rows.append(f"RESULT phase={phase} frames={count} spanMs={(count-1)*33} bad=0 "
+                        f"applied={applied} restored={applied} vanilla={int(phase == 'VANILLA')}")
+            rows.append(f"TRACE phase={phase} present={count} movingApplied={applied} post={count}")
+        rows += [f"STOP kills=1 control={self.control} cleaned=true", "PASS mods=true cleaned=true"]
+        self.text = "".join("BA_CLIENT GAIT " + row + "\n" for row in rows)
+        self.log.write_text(self.text)
+
+    def test_index(self):
+        frames = review(self.folder)
+        self.assertEqual(str(self.control), frames["VANILLA"][0]["uuid"])
+        self.assertEqual(len(frames["WALK"][0]["sha256"]), 64)
+
+    def test_stale_or_reordered(self):
+        for old, new in (("gait-1001-", "gait-1000-"), ("elapsedMs=33", "elapsedMs=90"),
+                         (f"uuid={self.control}", f"uuid={self.actor}"), ("restored=6", "restored=5"),
+                         ("TRACE phase=FIRE", "TRACE phase=WALK"), ("movingApplied=6", "movingApplied=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.log.write_text(self.text.replace(old, new, 1))
+                review(self.folder)
+
+    def test_missing_and_untracked(self):
+        original = self.folder / "gait-1000-WALK-0.png"
+        extra = self.folder / "gait-999-WALK-0.png"
+        extra.write_bytes(original.read_bytes())
+        with self.assertRaisesRegex(ValueError, "extra originals"):
+            review(self.folder)
+        original.unlink()
+        with self.assertRaisesRegex(ValueError, "missing original"):
+            review(self.folder)
+
+
+if __name__ == "__main__":
+    unittest.main()

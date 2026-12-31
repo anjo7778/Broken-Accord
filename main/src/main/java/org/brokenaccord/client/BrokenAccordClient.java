@@ -3,6 +3,7 @@ package org.brokenaccord.client;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
+import org.brokenaccord.SoldierRoster;
 import org.brokenaccord.client.ui.BattleUi;
 
 /** Physical client only. The common entry point also runs in the headless GameTest harness. */
@@ -10,5 +11,6 @@ import org.brokenaccord.client.ui.BattleUi;
 public final class BrokenAccordClient {
     public BrokenAccordClient(IEventBus modBus) {
         BattleUi.install(modBus);
+        if (SoldierRoster.ENABLED) modBus.addListener(RiflemanRenderer::register);
     }
 }

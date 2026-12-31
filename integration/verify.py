@@ -101,7 +101,8 @@ def inspect_jar(project):
     path = Path(project, "build/libs", filename)
     prefix = "org/brokenaccord/" if main else "dev/brokenaccord/performance/"
     classes = (("BrokenAccord", "Soldier", "Battle", "Weapons", "ShotPolicy", "Rifleman",
-                "BrokenAccord$RoundSummary",
+                "BrokenAccord$RoundSummary", "SoldierRoster", "SoldierRoster$Snapshot",
+                "client/RiflemanRenderer", "client/RiflemanRenderer$StrideModel",
                 "BattleMenu", "MenuController", "client/BattleClient", "client/ui/BattleUi",
                 "client/editor/BattlefieldEditorScreen", "client/editor/BattlefieldMap",
                 "client/editor/BattlefieldDraft", "client/editor/EditorGateway",
@@ -158,6 +159,7 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedPlayerCrossing",
                                          "org/brokenaccord/HostedDeployment",
                                          "org/brokenaccord/HostedCapacity",
+                                         "org/brokenaccord/HostedGait",
                                          "org/brokenaccord/HostedSquadDeployment",
                                          "org/brokenaccord/HostedSquadTrial",
                                          "org/brokenaccord/HostedLaneTrial",
@@ -469,7 +471,7 @@ def heavy(log):
 
 def smoke_outputs(build):
     scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
-              "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedSquadDeployment")
+              "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedSquadDeployment")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
         ordinary = build / "classes/java" / source_set / package
@@ -480,7 +482,7 @@ def smoke_outputs(build):
     outputs = {}
     # The mid-round quit helper and the deployment observer share a simple name.
     for name in ("HostedClientSmoke", "HostedMidRoundQuit", "smoke/HostedDeployment", "HostedAdvance",
-                 "HostedLaneMotion", "HostedBootTrace", "FrameReview",
+                 "HostedLaneMotion", "HostedBootTrace", "FrameReview", "GaitReview",
                  "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",

@@ -165,6 +165,7 @@ final class Battle {
     }
 
     private void release() {
+        if (SoldierRoster.ENABLED) SoldierRoster.clear(matchId);
         for (Slot slot : slots) {
             if (slot.soldier != null && slot.soldier.isAlive()) {
                 slot.soldier.discard();
@@ -331,6 +332,8 @@ final class Battle {
                 else edcAlive = true;
             }
         }
+        if (SoldierRoster.ENABLED && BrokenAccord.battle == this)
+            SoldierRoster.update(matchId, level, spawns, actors);
         // Record actual recovery even when terrain or failed spawns delay it past the deadline.
         if (lastAdvanceTick != 0 && rosterRestoredTick == 0 && natoAlive && edcAlive)
             rosterRestoredTick = ticks;

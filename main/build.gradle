@@ -141,6 +141,8 @@ neoForge {
                 systemProperty 'brokenaccord.clientSmoke', 'true'
                 if (System.getenv('BA_SQUAD_DEPLOY') == 'true')
                     systemProperty 'brokenaccord.squadOrders', 'true'
+                if (System.getenv('BA_GAIT') == 'true')
+                    systemProperty 'brokenaccord.gait', 'true'
                 systemProperty 'brokenaccord.gunplaySmoke', 'true'
                 systemProperty 'brokenaccord.projectileSmoke', 'true'
                 systemProperty 'brokenaccord.reloadSmoke', 'true'
@@ -302,7 +304,7 @@ tasks.named('jar') {
     exclude 'org/brokenaccord/HostedCombatScene*.class'
     exclude 'org/brokenaccord/HostedPlayerCrossing*.class'
     exclude 'org/brokenaccord/HostedSquadDeployment*.class', 'org/brokenaccord/HostedDeployment*.class'
-    exclude 'org/brokenaccord/HostedCapacity*.class'
+    exclude 'org/brokenaccord/HostedCapacity*.class', 'org/brokenaccord/HostedGait*.class'
     exclude 'org/brokenaccord/HostedLaneTrial*.class', 'org/brokenaccord/HostedLanePair*.class'
     exclude 'org/brokenaccord/BattleGameTest*.class', 'data/brokenaccord/structure/arena.nbt'
     exclude 'org/brokenaccord/HostedBotReload*.class', 'org/brokenaccord/HostedSquadTrial*.class'

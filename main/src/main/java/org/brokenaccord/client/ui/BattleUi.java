@@ -51,6 +51,9 @@ public final class BattleUi {
     /** For a scripted client check. Normal play uses {@link BattleGateway#LIVE}. */
     public static void connect(BattleGateway gateway) { BattleFeed.connect(gateway); }
 
+    /** Live presentation setting for the physical client's soldier renderer. */
+    public static boolean reducedMotion() { return BattleOptions.reducedMotion; }
+
     public static Screen title() { return new BattleTitleScreen(); }
     public static Screen setup(Screen parent) { return new BattleSetupScreen(parent); }
 

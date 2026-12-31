@@ -1,0 +1,373 @@
+package org.brokenaccord;
+
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.EnumMap;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.model.geom.ModelPart;
+import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import org.brokenaccord.client.RiflemanRenderer;
+import org.brokenaccord.locomotion.client.PillagerLocomotion.Outcome;
+import static org.brokenaccord.HostedDeployment.check;
+
+/** Single-player side view. Only the private trial stages starting positions and posture flags. */
+public final class HostedGait {
+    private enum Phase { WALK, SPRINT, CROUCH, FIRE, DEATH, VANILLA }
+    private record Shot(Phase phase, int age, UUID uuid, int id, double travel) {}
+    private final MinecraftServer server;
+    private final UUID owner;
+    private final boolean rifles = Boolean.getBoolean("brokenaccord.expectCompat");
+    private final boolean previousGui;
+    private volatile Shot shot;
+    private volatile Throwable failed;
+    private volatile boolean done;
+
+    // Server thread.
+    private Battle battle;
+    private ServerPlayer player;
+    private Soldier subject, ally;
+    private Pillager control;
+    private int elapsed, dead;
+    private boolean returningFire;
+    private BlockPos point;
+    private Vec3 from;
+
+    // Render thread.
+    private static final class Counts {
+        int applied, restored, changed, sprint, crouch, vanilla, frames, bad, draws;
+        int pre, post, canceled, present, movingApplied;
+        float sink;
+        double travel;
+        long first, last;
+    }
+    private final EnumMap<Phase, Counts> counts = new EnumMap<>(Phase.class);
+    private float[] before, arms;
+    private Counts active;
+    private Shot frame;
+    private final java.util.ArrayDeque<CompletableFuture<Void>> writes = new java.util.ArrayDeque<>();
+    private int sequence;
+
+    public HostedGait(Minecraft mc) {
+        server = mc.getSingleplayerServer();
+        check(server != null && mc.player != null && SoldierRoster.ENABLED
+                && Boolean.getBoolean("brokenaccord.clientSmoke") && "true".equals(System.getenv("BA_GAIT"))
+                && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                && "Linux".equals(System.getenv("RUNNER_OS")) && "true".equals(System.getenv("GITHUB_ACTIONS")),
+                "private gait client");
+        owner = mc.player.getUUID();
+        previousGui = mc.options.hideGui;
+        mc.options.hideGui = true;
+        for (var phase : Phase.values()) counts.put(phase, new Counts());
+        RiflemanRenderer.observe(this::sample);
+        NeoForge.EVENT_BUS.register(this);
+    }
+
+    private void command(String line) throws Exception {
+        check(server.getCommands().getDispatcher().execute(line, player.createCommandSourceStack()
+                .withSuppressedOutput()) == 1, "gait command");
+    }
+
+    private void start() throws Exception {
+        player = server.getPlayerList().getPlayer(owner);
+        check(server.isSingleplayer() && !server.isPublished() && server.getPlayerCount() == 1
+                && player != null && player.level() == server.overworld() && !player.isCreative() && !player.isSpectator()
+                && server.isSingleplayerOwner(player.getGameProfile()) && BrokenAccord.battle == null
+                && server.overworld().getChunkSource().getGenerator() instanceof FlatLevelSource
+                && "Broken Accord Demo".equals(server.getWorldData().getLevelName()), "gait demo");
+        command("ba sector 3");
+        command("ba start 1 30 120");
+        battle = BrokenAccord.battle;
+        check(battle != null && battle.squads == null && battle.lanes == null && battle.team(player) == null
+                && battle.weapons.available() == rifles && battle.weapons.ragdoll == rifles, "gait loadout");
+        var forward = battle.front().forward();
+        var across = forward.getClockWise();
+        point = battle.front().center().relative(across, -1);
+        var camera = Vec3.atBottomCenterOf(point.relative(forward, 10).relative(across, -8));
+        player.teleportTo(battle.level, camera.x, camera.y, camera.z, across.toYRot(), 5);
+    }
+
+    private void place(Pillager actor, int offset) {
+        var forward = battle.front().forward();
+        var pos = Vec3.atBottomCenterOf(point.relative(forward, offset));
+        actor.getNavigation().stop();
+        actor.setDeltaMovement(Vec3.ZERO);
+        actor.moveTo(pos.x, pos.y, pos.z, forward.getOpposite().toYRot(), 0);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void serverTick(ServerTickEvent.Post event) {
+        if (event.getServer() != server || failed != null || done) return;
+        try {
+            if (battle == null) {
+                start();
+                return;
+            }
+            check(!battle.closed && BrokenAccord.battle == battle && player.isAlive()
+                    && battle.weapons.fallbacks == 0 && battle.targeting.failures == 0, "gait round");
+            if (battle.spawns == 0) return;
+            if (subject == null) {
+                var soldiers = battle.level.getEntitiesOfClass(Soldier.class, new AABB(point).inflate(32),
+                        bot -> bot.battle == battle && bot.isAlive());
+                check(soldiers.size() == 2 && battle.ordersIssued == 2, "gait spawns");
+                for (var bot : soldiers) {
+                    check(bot.rifle == rifles && !bot.isNoAi(), "gait soldier");
+                    bot.cooldown = Integer.MAX_VALUE;
+                    if (bot.side == Side.EDC) subject = bot; else ally = bot;
+                }
+                place(ally, -32);
+                BrokenAccord.LOG.info("BA_CLIENT GAIT START mods={} uuid={} id={} ally={} side=EDC", rifles,
+                        subject.getUUID(), subject.getId(), ally.getUUID());
+            }
+            ally.getNavigation().stop();
+            check(ally.isAlive() && battle.spawns == 2, "gait identities");
+            int age = elapsed++;
+            if (age < 180) {
+                Phase phase = Phase.values()[age / 60];
+                int t = age % 60;
+                if (t == 0) {
+                    place(subject, 17);
+                    from = subject.position();
+                }
+                boolean sprint = phase == Phase.SPRINT;
+                if (subject.isSprinting() != sprint) subject.setSprinting(sprint);
+                subject.setShiftKeyDown(phase == Phase.CROUCH);
+                subject.setPose(phase == Phase.CROUCH ? Pose.CROUCHING : Pose.STANDING);
+                double travel = from.distanceTo(subject.position());
+                shot = new Shot(phase, t, subject.getUUID(), subject.getId(), travel);
+                if (t == 59) {
+                    BrokenAccord.LOG.info("BA_CLIENT GAIT TRAVEL phase={} blocks={} orders={} shots={} arrows={}",
+                            phase, travel, battle.ordersIssued, battle.weapons.shots, battle.weapons.arrows);
+                    check(travel > 3 && battle.weapons.shots + battle.weapons.arrows == 0, "gait travel");
+                }
+                return;
+            }
+            if (age == 180) {
+                // Allow one EDC shot, then resume normal NATO fire. No damage injection.
+                subject.setSprinting(false);
+                subject.setShiftKeyDown(false);
+                subject.setPose(Pose.STANDING);
+                place(subject, 10);
+                place(ally, -5);
+                subject.cooldown = 0;
+            }
+            if (subject.isAlive()) {
+                subject.getNavigation().stop();
+                if (!returningFire && battle.weapons.shots + battle.weapons.arrows == 1) {
+                    subject.cooldown = Integer.MAX_VALUE;
+                    ally.cooldown = 0;
+                    returningFire = true;
+                    BrokenAccord.LOG.info("BA_CLIENT GAIT OUTGOING age={} shots={} arrows={}", age,
+                            battle.weapons.shots, battle.weapons.arrows);
+                }
+                check(age < 1100, "gait casualty timeout");
+                shot = new Shot(Phase.FIRE, age - 180, subject.getUUID(), subject.getId(), 0);
+                return;
+            }
+            if (++dead <= 60) {
+                shot = new Shot(Phase.DEATH, dead, subject.getUUID(), subject.getId(), 0);
+                return;
+            }
+            if (control == null) {
+                check(returningFire && battle.natoKills == 1 && battle.deaths == 1 && battle.hits > 0 && subject.isRemoved(),
+                        "gait casualty");
+                control = new Pillager(EntityType.PILLAGER, battle.level);
+                control.setCustomName(Component.literal("EDC"));
+                control.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.GOLDEN_HELMET));
+                control.setNoAi(true);
+                place(control, 10);
+                check(battle.level.addFreshEntity(control), "gait control");
+            }
+            shot = new Shot(Phase.VANILLA, dead - 60, control.getUUID(), control.getId(), 0);
+            if (dead >= 110) {
+                control.discard();
+                command("ba stop");
+                var row = BrokenAccord.lastRound(battle.level).orElseThrow();
+                check(row.remainingSoldiers() == 0 && row.remainingArrows() == 0 && row.playerDeaths() == 0
+                        && (rifles ? row.rifleShots() > 0 : row.arrowsFired() > 0), "gait teardown");
+                command("ba reset");
+                check(BrokenAccord.battle == null && BrokenAccord.lastRound(battle.level).isEmpty(), "gait reset");
+                BrokenAccord.LOG.info("BA_CLIENT GAIT STOP shots={} arrows={} kills=1 control={} cleaned=true",
+                        row.rifleShots(), row.arrowsFired(), control.getUUID());
+                done = true;
+            }
+        } catch (Exception | LinkageError error) {
+            BrokenAccord.LOG.info("BA_CLIENT GAIT ABORT elapsed={} dead={} type={} shots={} arrows={} hits={}",
+                    elapsed, dead, error.getClass().getSimpleName(), battle == null ? 0 : battle.weapons.shots,
+                    battle == null ? 0 : battle.weapons.arrows, battle == null ? 0 : battle.hits);
+            failed = error;
+        }
+    }
+
+    private static float[] pair(ModelPart root, String name) {
+        var l = root.getChild("left_" + name);
+        var r = root.getChild("right_" + name);
+        return new float[] {l.xRot, l.yRot, l.zRot, r.xRot, r.yRot, r.zRot};
+    }
+
+    private static float[] pose(ModelPart root) {
+        var parts = Arrays.copyOf(pair(root, "leg"), 11);
+        parts[6] = root.getChild("head").y;
+        parts[7] = root.getChild("body").y;
+        parts[8] = root.getChild("arms").y;
+        parts[9] = root.getChild("left_arm").y;
+        parts[10] = root.getChild("right_arm").y;
+        return parts;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void pre(RenderLivingEvent.Pre<?, ?> event) {
+        Shot s = frame;
+        if (s == null || s.id != event.getEntity().getId() || !s.uuid.equals(event.getEntity().getUUID())) return;
+        var c = counts.get(s.phase);
+        if (++c.pre == 1) BrokenAccord.LOG.info("BA_CLIENT GAIT RENDER phase={} uuid={} renderer={}",
+                s.phase, s.uuid, event.getRenderer().getClass().getSimpleName());
+        if (event.isCanceled()) c.canceled++;
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void post(RenderLivingEvent.Post<?, ?> event) {
+        Shot s = frame;
+        if (s != null && s.id == event.getEntity().getId() && s.uuid.equals(event.getEntity().getUUID()))
+            counts.get(s.phase).post++;
+    }
+
+    private void sample(Pillager actor, ModelPart root, RiflemanRenderer.Stage stage, Outcome result, boolean reduced) {
+        Shot s = frame;
+        if (s == null || actor.getId() != s.id || !actor.getUUID().equals(s.uuid)) return;
+        Counts c = counts.get(s.phase);
+        switch (stage) {
+            case VANILLA -> {
+                c.vanilla++;
+                if (s.phase == Phase.VANILLA && (result != Outcome.NOT_SOLDIER || root.getChild("body").y != 0))
+                    c.bad++;
+            }
+            case BEFORE -> {
+                active = c;
+                before = pose(root);
+                arms = pair(root, "arm");
+            }
+            case AFTER -> {
+                if (active != c || before == null || !Arrays.equals(arms, pair(root, "arm"))) {
+                    c.bad++;
+                    return;
+                }
+                if (result != Outcome.APPLIED) return;
+                c.applied++;
+                if (s.age >= 12 && s.age <= 46
+                        && Math.hypot(actor.getX() - actor.xOld, actor.getZ() - actor.zOld) > 0.01) c.movingApplied++;
+                if (actor.isDeadOrDying() || s.phase == Phase.VANILLA) c.bad++;
+                if (actor.isSprinting()) c.sprint++;
+                if (actor.isCrouching()) c.crouch++;
+                float[] next = pose(root);
+                if (Math.abs(next[0] - before[0]) > 0.01 || Math.abs(next[3] - before[3]) > 0.01) c.changed++;
+                c.sink = Math.max(c.sink, next[7] - before[7]);
+                if (c.applied == 1 || c.applied % 15 == 0)
+                    BrokenAccord.LOG.info("BA_CLIENT GAIT POSE phase={} age={} uuid={} tick={} item={} left={} right={} sink={} reduced={} sprint={} crouch={}",
+                            s.phase, s.age, s.uuid, actor.tickCount, actor.getMainHandItem().getItem(),
+                            next[0], next[3], next[7] - before[7], reduced, actor.isSprinting(), actor.isCrouching());
+            }
+            case RESTORED -> {
+                c.draws++;
+                if (result == null) return; // A canceled renderer call never reached setupAnim.
+                if (active != c || !Arrays.equals(before, pose(root))) c.bad++;
+                else if (result == Outcome.APPLIED) c.restored++;
+                active = null;
+            }
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void capture(RenderLevelStageEvent event) {
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_SKY) frame = shot;
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL || failed != null || done) return;
+        Shot s = frame;
+        if (s == null) return;
+        var c = counts.get(s.phase);
+        boolean moving = s.phase == Phase.WALK || s.phase == Phase.SPRINT || s.phase == Phase.CROUCH;
+        if (moving ? s.age < 12 || s.age > 46 || c.frames >= 65 : s.phase == Phase.VANILLA ? s.age < 10 || c.frames >= 3
+                : s.phase == Phase.DEATH ? s.age < 1 + c.frames * 8 : s.age < 8 || c.frames >= 4) return;
+        var mc = Minecraft.getInstance();
+        String name = "gait-" + (1000 + sequence++) + "-" + s.phase + "-" + s.age;
+        try {
+            if (writes.size() >= 4) writes.removeFirst().join();
+            var image = Screenshot.takeScreenshot(mc.getMainRenderTarget());
+            writes.addLast(CompletableFuture.runAsync(() -> {
+                try (image) {
+                    image.writeToFile(Path.of(System.getenv("BA_CLIENT_HOME"), "frames", name + ".png"));
+                } catch (java.io.IOException error) { throw new java.io.UncheckedIOException(error); }
+            }));
+            c.travel = Math.max(c.travel, s.travel);
+            long time = System.nanoTime();
+            if (c.frames++ == 0) c.first = time;
+            c.last = time;
+            var entity = mc.level.getEntity(s.id);
+            boolean same = entity instanceof Pillager && s.uuid.equals(entity.getUUID());
+            if (same) c.present++;
+            BrokenAccord.LOG.info("BA_CLIENT GAIT FRAME file={} uuid={} same={} travel={} draws={} applied={} restored={} sprint={} crouch={} vanilla={} elapsedMs={}",
+                    name, s.uuid, same, s.travel, c.draws, c.applied, c.restored, c.sprint, c.crouch,
+                    c.vanilla, (time - c.first) / 1000000);
+        } catch (Exception error) { failed = error; }
+    }
+
+    private void detach(Minecraft mc) {
+        for (var write : writes) write.handle((unused, error) -> null).join();
+        RiflemanRenderer.observe(null);
+        mc.options.hideGui = previousGui;
+        NeoForge.EVENT_BUS.unregister(this);
+    }
+
+    public boolean finished(Minecraft mc) {
+        if (failed != null) throw new IllegalStateException("Gait scene", failed);
+        if (!done) return false;
+        for (var write : writes) write.join();
+        boolean valid = true;
+        for (var phase : Phase.values()) {
+            var c = counts.get(phase);
+            BrokenAccord.LOG.info("BA_CLIENT GAIT RESULT phase={} frames={} spanMs={} travel={} draws={} applied={} restored={} changed={} sink={} sprint={} crouch={} vanilla={} bad={}",
+                    phase, c.frames, (c.last - c.first) / 1000000, c.travel, c.draws, c.applied, c.restored,
+                    c.changed, c.sink, c.sprint, c.crouch, c.vanilla, c.bad);
+            BrokenAccord.LOG.info("BA_CLIENT GAIT TRACE phase={} pre={} post={} canceled={} present={} movingApplied={}",
+                    phase, c.pre, c.post, c.canceled, c.present, c.movingApplied);
+            valid &= c.bad == 0 && c.applied == c.restored && c.frames > 0;
+            if (phase.ordinal() <= Phase.CROUCH.ordinal()) {
+                valid &= c.travel > 2 && c.frames >= 6 && c.present >= 6 && c.movingApplied >= 3
+                        && c.applied >= 6 && c.changed >= 3 && c.pre >= 6 && c.post >= 6;
+                if (phase == Phase.SPRINT) valid &= c.sprint >= 3;
+                if (phase == Phase.CROUCH) valid &= c.crouch >= 3 && c.sink > 2;
+            }
+            if (phase == Phase.VANILLA) valid &= c.vanilla > 0 && c.applied == 0;
+        }
+        check(valid, "pose, identity or restore evidence");
+        detach(mc);
+        return true;
+    }
+
+    public CompletableFuture<Void> abort(Minecraft mc) {
+        detach(mc);
+        return server.submit(() -> {
+            if (control != null) control.discard();
+            if (battle != null && battle == BrokenAccord.battle && !battle.closed) battle.close("Gait trial aborted");
+        });
+    }
+}
