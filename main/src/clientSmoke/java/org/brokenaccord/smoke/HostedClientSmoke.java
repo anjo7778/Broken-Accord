@@ -494,7 +494,8 @@ public final class HostedClientSmoke {
             case PACING_STOP -> stopPacing(mc, role);
             case ACTIVE -> {
                 if (deployment != null) deployment.tick(mc);
-                if (!visible(mc, "", deployment != null || MOVEMENT_MODE ? 0 : 1000)
+                boolean rifleman = deployment == null && !MOVEMENT_MODE && (role == Role.NATO || role == Role.EDC);
+                if (!visible(mc, "", rifleman || deployment != null || MOVEMENT_MODE ? 0 : 1000)
                         || mc.isPaused() || mc.player == null) return;
                 View view = read();
                 if (view == null) return;
@@ -523,12 +524,15 @@ public final class HostedClientSmoke {
                     next(Step.DEPLOYMENT_HUD);
                     return;
                 }
+                if (rifleman && (activeFrameBody != mc.player || activeFrameRole != role)) return;
                 checkMap(mc, view);
                 if (run == 0) ACCESS.accepted();
                 LOG.info("BA_CLIENT role={} sector={} issuedSlots={} pausedSetup=true", role, view.objective().sector(), expected);
+                // Queue the original guarded task before PNG encoding. The target still holds the
+                // last completed live frame until this client tick yields to the renderer.
+                if (rifleman) PLAYER.begin(mc, view);
                 capture(mc);
-                if (role == Role.NATO || role == Role.EDC) {
-                    PLAYER.begin(mc, view);
+                if (rifleman) {
                     next(Step.PLAYER_CHECK);
                     return;
                 }
@@ -1580,6 +1584,25 @@ public final class HostedClientSmoke {
     }
     private static long pacingEnded;
     private static boolean pacingClosed;
+    private static net.minecraft.client.player.LocalPlayer activeFrameBody;
+    private static Role activeFrameRole;
+
+    @SubscribeEvent
+    public static void deployedFrame(net.neoforged.neoforge.client.event.RenderFrameEvent.Post event) {
+        activeFrameBody = null;
+        activeFrameRole = null;
+        if (step != Step.ACTIVE || run >= 2 || deployment != null || MOVEMENT_MODE || ISOLATED_MODE) return;
+        var mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || mc.screen != null || mc.getOverlay() != null
+                || mc.options.hideGui || mc.isPaused() || !mc.player.isAlive() || !kitVisible(mc)) return;
+        var shown = org.brokenaccord.client.ui.BattleUi.shownView();
+        if (shown.stage() == Stage.ACTIVE && shown.objective() != null && shown.role() == ROLES[run]
+                && mc.level.dimension().location().toString().equals(shown.dimension())) {
+            activeFrameBody = mc.player;
+            activeFrameRole = shown.role();
+        }
+    }
+
     private static int pacingRenders, controlRender;
     private static net.minecraft.client.player.LocalPlayer controlBody;
     private static boolean guidanceRendered;

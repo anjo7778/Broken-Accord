@@ -29,7 +29,7 @@ rc=0
   timeout -k 30s 14m bash gradlew --no-daemon --console=plain --max-workers=2 "${args[@]}" runGameTestServer
 ) 2>&1 | tee "$BA_LANE_HOME/launch.log" | awk '
   match($0, /BA_LANE (START|HOLD|PASS|INCOMPLETE) [A-Za-z0-9_=. ]+$/) {print substr($0,RSTART); fflush()}
-  match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|CONTACT|UNKNOWN|AUDIT|NEAR|NEAR_DAMAGE|NEAR_END|NEAR_IMPACT|OVERLAP|HISTORY|HISTORY_END|HISTORIES) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
+  match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|CONTACT|UNKNOWN|AUDIT|NEAR|NEAR_DAMAGE|NEAR_END|NEAR_IMPACT|OVERLAP|HISTORY|HISTORY_END|HISTORIES|LIFETIME|LATER) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   match($0, /BA_BOW (START|HOLD|DECISION|RAY|IMPACT|FRAME|CONTACT|SHOT|PASS) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   /All 6 required tests passed/ {print "BA_LANE TESTS count=6"}
   /All 7 required tests passed/ {print "BA_LANE TESTS count=7"}
@@ -403,6 +403,62 @@ if pair:
             closed = {end["projectile"]: end for end in endings}
             if closed.keys() != by_id.keys():
                 raise SystemExit("Unlinked history release")
+            lifetime, extra = take("LIFETIME"), take("LATER")
+            life = {e["projectile"]: e for e in lifetime}
+            if len(lifetime) != len(first) or life.keys() != first.keys():
+                raise SystemExit("Missing or duplicate guarded lifetime")
+            by_arrow = {key: [] for key in first}
+            for e in extra:
+                by_arrow[e["projectile"]].append(e)
+            grouped = {key: [] for key in first}
+            for hit in contacts:
+                grouped[hit["projectile"]].append(hit)
+            def longest(values):
+                run = best = 0
+                previous = -2
+                for tick in sorted(set(values)):
+                    run = run + 1 if tick == previous + 1 else 1
+                    best = max(best, run)
+                    previous = tick
+                return best
+            for key, first_hit in first.items():
+                obs, finish = life[key], closed[key]
+                hits, damage = grouped[key], by_arrow[key]
+                ticks = [int(h["tick"]) for h in hits]
+                victims = {}
+                for hit in hits:
+                    if any(hit[k] != first_hit[k] for k in ("launch", "shooter", "target", "seq")):
+                        raise SystemExit("Guarded arrow identity changed")
+                    victims.setdefault(hit["victim"], []).append(int(hit["tick"]))
+                stop, age = int(finish["tick"]), int(obs["actorAge"])
+                if not (ticks == sorted(ticks) and ticks[-1] <= stop and obs["seq"] == first_hit["seq"]
+                        and obs["cause"] == finish["cause"] and obs["stop"] == finish["tick"]
+                        and 0 <= int(obs["firstActorAge"]) <= int(obs["lastActorAge"]) <= age
+                        and int(obs["first"]) == ticks[0] and int(obs["last"]) == ticks[-1]
+                        and int(obs["events"]) == len(hits) <= 5000 and int(obs["ticks"]) == len(set(ticks))
+                        and int(obs["victims"]) == len(victims) <= 32 and int(obs["streak"]) == longest(ticks)
+                        and int(obs["sameVictim"]) == max(map(longest, victims.values()))
+                        and obs["closed"] in ("true", "false") and obs["removed"] in ("true", "false")
+                        and (obs["removed"] == "false") == (obs["reason"] == "NONE")
+                        and obs["path"] in ("AUDIT_END", "UNKNOWN", "ARROW_ENTITY", "BATTLE_EXPIRY", "BATTLE_RELEASE")
+                        and (obs["path"] == "AUDIT_END") == (finish["cause"] == "END")
+                        and (obs["path"] != "BATTLE_EXPIRY" or age > 100)
+                        and int(obs["later"]) == len(damage) <= 16):
+                    raise SystemExit("Guarded arrow lifetime mismatch")
+                last_event, last_age, last_contact = ticks[0], int(obs["firstActorAge"]), 1
+                for i, d in enumerate(damage, 1):
+                    tick, actor_age, seen = int(d["tick"]), int(d["actorAge"]), int(d["contacts"])
+                    if not (d["seq"] == obs["seq"] and int(d["index"]) == i and last_event <= tick <= stop
+                            and last_age <= actor_age <= age and last_contact <= seen <= len(ticks)
+                            and ticks[seen - 1] <= tick and (seen == len(ticks) or tick <= ticks[seen])
+                            and d["victim"] not in victims and d["victim"] != first_hit["shooter"]
+                            and d["intended"] == str(d["victim"] == first_hit["target"]).lower()
+                            and d["sourceMatches"] in ("true", "false") and int(d["milli"]) >= 0):
+                        raise SystemExit("Invalid damage after guarded cancellation")
+                    last_event, last_age, last_contact = tick, actor_age, seen
+                if (sum(int(d["milli"]) for d in damage) != int(obs["milli"])
+                        or sum(d["intended"] == "true" for d in damage) != int(obs["intended"])):
+                    raise SystemExit("Missing post-cancel enemy damage")
             for key, events in by_id.items():
                 hit, end = first[key], closed[key]
                 origin, stop = int(hit["launch"]), int(end["tick"])
@@ -482,7 +538,7 @@ if pair:
                       "orderedWindow=" + ("OBSERVED" if ordered else "UNKNOWN"),
                       "direction=" + direction, "speedRatioMilli=" + ratio,
                       "observedPositiveBefore=" + str(len(positive)))
-        elif histories or endings or totals:
+        elif histories or endings or totals or take("LIFETIME") or take("LATER"):
             raise SystemExit("Unexpected arrow history in control or rifle arm")
         # Expand each consecutive wait run. A weapon can clear the lane but still be on cooldown.
         to_clear, to_shot, terminal = [], [], []
@@ -615,7 +671,7 @@ if pair:
               "noShotP95Ticks=" + str(p95(terminal)), "linkedContacts=" + str(len(contacts)),
               "uniqueProjectiles=" + str(len(unique)), "unknown=" + str(len(unknown)))
     active = {r["match"] for r in results[1:]} if not rifle else set()
-    for kind in ("HISTORY", "HISTORY_END", "HISTORIES"):
+    for kind in ("HISTORY", "HISTORY_END", "HISTORIES", "LIFETIME", "LATER"):
         if any(e["match"] not in active for e in records(kind)):
             raise SystemExit("Foreign arrow history")
     if len(records("AUDIT")) != len(arms) or len(records("OVERLAP")) != len(arms):

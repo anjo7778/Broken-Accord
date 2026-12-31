@@ -57,6 +57,7 @@ public final class HostedPlayerChecks {
         trial = new Trial(server, original.getUUID(), active);
         phase = Phase.DAMAGE;
         LOG.info("BA_CLIENT PLAYER begin role={} scripted=true keepInventory={}", active.role(), trial.keep);
+        pending = server.submit(trial::damage);
     }
 
     /** Return true while the driver must leave the screen and inputs to this helper. */
@@ -138,6 +139,7 @@ public final class HostedPlayerChecks {
         private ServerPlayer replacement;
         private int attachedTick;
         private boolean ruleChanged, observingPickups;
+        private int attempts;
 
         @SubscribeEvent
         public void pickup(ItemEntityPickupEvent.Post event) {
@@ -200,14 +202,18 @@ public final class HostedPlayerChecks {
         boolean damage() {
             View before = read();
             ServerPlayer player = server.getPlayerList().getPlayer(owner);
+            require(player != null, "Missing deployed owner");
+            Pillager ally = soldier(player, role);
+            Pillager enemy = soldier(player, keep ? Role.NATO : Role.EDC);
+            boolean waiting = player.tickCount < 65 || player.invulnerableTime > 0 || ally == null || enemy == null;
+            LOG.info("BA_CLIENT PLAYER_ATTEMPT role={} attempt={} tick={} age={} hp={} cooldown={} ally={} enemy={} living={} deferred={}",
+                    role, ++attempts, server.getTickCount(), player.tickCount, player.getHealth(), player.invulnerableTime,
+                    ally != null, enemy != null, player.isAlive(), waiting && player.isAlive());
             require(before.revision().equals(deployment.revision()) && player.isAlive()
                     && before.allows(Action.REDEPLOY) && !player.isCreative() && !player.isSpectator(),
                     "Expected living deployed player");
             // Let ordinary spawn protection and hurt cooldown expire without editing either.
-            if (player.tickCount < 65 || player.invulnerableTime > 0) return false;
-            Pillager ally = soldier(player, role);
-            Pillager enemy = soldier(player, keep ? Role.NATO : Role.EDC);
-            if (ally == null || enemy == null) return false;
+            if (waiting) return false;
             require(ally.isAlliedTo(player) && !enemy.isAlliedTo(player), "Incorrect faction recognition");
             auditKit("before", player, keep ? 2 : 1, before);
             require(kitMatches(player, keep ? 2 : 1), "Unexpected pre-death inventory");
