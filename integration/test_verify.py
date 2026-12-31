@@ -210,7 +210,7 @@ class EvidenceTests(unittest.TestCase):
             isolated = build / "clientSmoke/classes" / package
             isolated.mkdir(parents=True)
             expected = ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedAdvance",
-                        "HostedBootTrace", "FrameReview",
+                        "HostedLaneMotion", "HostedBootTrace", "FrameReview",
                         "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
@@ -385,18 +385,34 @@ class EvidenceTests(unittest.TestCase):
             rows.extend(f"FireLaneGuardTest > {method}(int) > [{i}] sample PASSED" for i in range(count))
         self.assertEqual(len(rows), 45)
         labels = [row.removesuffix(" PASSED").split(" > ")[-1] for row in rows]
-        self.assertEqual(len(verify.fire_lane_cases(labels, "\n".join(rows))), 45)
+        cls = "firelane.FireLaneGuardTest"
+        self.assertEqual(len(verify.qualified_cases(cls, labels, "\n".join(rows))), 45)
         for events in (rows[:-1], rows + [rows[-1]], rows[:-1] + [rows[-2]]):
             with self.assertRaisesRegex(ValueError, "FireLaneGuardTest"):
-                verify.fire_lane_cases(labels, "\n".join(events))
+                verify.qualified_cases(cls, labels, "\n".join(events))
         with self.assertRaisesRegex(ValueError, "FireLaneGuardTest"):
-            verify.fire_lane_cases(labels[:-1] + [labels[-2]], "\n".join(rows))
+            verify.qualified_cases(cls, labels[:-1] + [labels[-2]], "\n".join(rows))
         self.assertEqual(verify.distinct_methods("\n".join(rows), "FireLaneGuardTest", 25, verify.FIRE_LANE_SERIES), 25)
         for index in (1, 15, 31, 44):
             changed = rows.copy()
             changed[index] = changed[index - 1]
             with self.assertRaisesRegex(ValueError, "FireLaneGuardTest"):
                 verify.distinct_methods("\n".join(changed), "FireLaneGuardTest", 25, verify.FIRE_LANE_SERIES)
+
+    def test_lane_sampling_methods(self):
+        suite = "FriendlyLaneSamplerTest"
+        rows = [f"{suite} > ordinary{i}() PASSED" for i in range(23)]
+        for method, count in verify.LANE_SAMPLING_SERIES.items():
+            rows.extend(f"{suite} > {method}(String, Kind) > [{i}] sample PASSED" for i in range(count))
+        self.assertEqual(len(rows), 53)
+        labels = [row.removesuffix(" PASSED").split(" > ")[-1] for row in rows]
+        log = "\n".join(rows + ["FireLaneGuardTest > ordinary0() PASSED"])
+        self.assertEqual(len(verify.qualified_cases(suite, labels, log)), 53)
+        self.assertEqual(verify.distinct_methods(log, suite, 32, verify.LANE_SAMPLING_SERIES), 32)
+        for method in verify.LANE_SAMPLING_SERIES:
+            short = [row for row in rows if not row.startswith(f"{suite} > {method}(String, Kind) > [0]")]
+            with self.assertRaisesRegex(ValueError, method):
+                verify.distinct_methods("\n".join(short), suite, 32, verify.LANE_SAMPLING_SERIES)
 
     def test_junit_classes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -406,7 +422,7 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 461)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 541)
             fire = directory / "TEST-firelane.FireLaneGuardTest.xml"
             original = fire.read_text()
             # Six methods can share the same two labels. Preserve the class
@@ -418,10 +434,26 @@ class EvidenceTests(unittest.TestCase):
             cases = "".join(f'<testcase name="{label}" classname="org.brokenaccord.firelane.FireLaneGuardTest"/>'
                             for label in labels)
             fire.write_text(f'<testsuite tests="45" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertEqual(verify.junit(directory, "\n".join(rows))["org.brokenaccord.firelane.FireLaneGuardTest"], 45)
-            for events in ("", "\n".join(rows[1:]), "\n".join(rows + [rows[0]])):
+            sampler = directory / "TEST-lanesampling.FriendlyLaneSamplerTest.xml"
+            initial = sampler.read_text()
+            lane = "org.brokenaccord.lanesampling.FriendlyLaneSamplerTest"
+            lane_labels = labels + [f"extra{i}()" for i in range(8)]
+            cases = "".join(f'<testcase name="{label}" classname="{lane}"/>' for label in lane_labels)
+            sampler.write_text(f'<testsuite tests="53" failures="0" errors="0" skipped="0">{cases}</testsuite>')
+            lane_rows = [row.replace("FireLaneGuardTest", "FriendlyLaneSamplerTest") for row in rows]
+            lane_rows.extend(f"FriendlyLaneSamplerTest > {label} PASSED" for label in lane_labels[45:])
+            result = verify.junit(directory, "\n".join(rows + lane_rows))
+            self.assertEqual(result["org.brokenaccord.firelane.FireLaneGuardTest"], 45)
+            self.assertEqual(result[lane], 53)
+            for events in (lane_rows[:-1], lane_rows + [lane_rows[-1]]):
+                with self.assertRaisesRegex(ValueError, r"lanesampling\.FriendlyLaneSamplerTest"):
+                    verify.junit(directory, "\n".join(rows + events))
+            for events in ([], rows[1:], rows + [rows[0]]):
                 with self.assertRaisesRegex(ValueError, r"firelane\.FireLaneGuardTest"):
-                    verify.junit(directory, events)
+                    verify.junit(directory, "\n".join(events + lane_rows))
+            sampler.write_text(initial)
+            with self.assertRaisesRegex(ValueError, r"firelane\.FireLaneGuardTest"):
+                verify.junit(directory)
             fire.write_text(original)
             for cls in ("pathrecovery.PathRecoveryTest", "editorpreview.EditorPreviewServiceTest",
                         "editorgateway.EditorSessionGatewayTest", "griddeployment.GridDeploymentTest",
@@ -429,6 +461,8 @@ class EvidenceTests(unittest.TestCase):
                         "cover.CoverSelectorTest", "spawnreview.SpawnReviewTest",
                         "coversampling.CoverSamplerTest", "firelane.FireLaneGuardTest",
                         "squadcontroller.SquadControllerTest",
+                        "lanesampling.FriendlyLaneSamplerTest", "locomotion.KinematicsTest",
+                        "locomotion.LocomotionTest", "locomotion.RigidPoseTest",
                         "client.BattleMapTest", "terrainsampling.SamplingPolicyTest", "villageadapter.VillageAdapterTest"):
                 suite = directory / f"TEST-{cls}.xml"
                 complete = suite.read_text()

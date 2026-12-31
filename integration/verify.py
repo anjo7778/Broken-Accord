@@ -37,6 +37,8 @@ JUNIT_MINIMUMS = {
     "pathrecovery.PathRecoveryTest": 21,
     "cover.CoverSelectorTest": 27, "spawnreview.SpawnReviewTest": 24,
     "coversampling.CoverSamplerTest": 23, "firelane.FireLaneGuardTest": 45,
+    "lanesampling.FriendlyLaneSamplerTest": 53,
+    "locomotion.KinematicsTest": 7, "locomotion.LocomotionTest": 16, "locomotion.RigidPoseTest": 4,
     "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
     "tacmap.TacticalMapTest": 14, "tacmap.SectorCuesTest": 10, "tacmap.RegroupTest": 7,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
@@ -119,6 +121,11 @@ def inspect_jar(project):
                 "coversampling/CoverSampler", "coversampling/CoverSampler$TerrainSnapshot",
                 "firelane/FireLaneGuard", "firelane/FriendlyBody", "firelane/LaneDecision",
                 "firelane/LaneSample", "firelane/Point3", "firelane/ShotSegment",
+                "lanesampling/AllyMotion", "lanesampling/AllySnapshot", "lanesampling/EntitySnapshots",
+                "lanesampling/FriendlyLaneSampler", "lanesampling/LaneRoster", "lanesampling/Sampling",
+                "locomotion/Curves", "locomotion/Joint", "locomotion/Kinematics", "locomotion/Locomotion",
+                "locomotion/Motion", "locomotion/Point", "locomotion/Pose", "locomotion/Rig",
+                "locomotion/RigidPose", "locomotion/Rotation", "locomotion/UpperBody",
                 "tacmap/TacticalMap", "tacmap/SectorCues", "tacmap/Regroup",
                 "client/mapview/MapLayout", "client/mapview/MapState", "client/mapview/TacticalMapPanel",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
@@ -142,6 +149,11 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedIsolatedScene",
                                          "org/brokenaccord/HostedBotReload",
                                          "org/brokenaccord/smoke/",
+                                         "org/brokenaccord/locomotion/Drive",
+                                         "org/brokenaccord/locomotion/KinematicsTest",
+                                         "org/brokenaccord/locomotion/LocomotionTest",
+                                         "org/brokenaccord/locomotion/RigidPoseTest",
+                                         "org/brokenaccord/lanesampling/FriendlyLaneSamplerTest",
                                          "org/brokenaccord/spawnreview/",
                                          "org/brokenaccord/soak/",
                                          "org/brokenaccord/integration/",
@@ -158,21 +170,22 @@ def inspect_jar(project):
     return {filename: digest(path)}
 
 
-def fire_lane_cases(labels, log):
+def qualified_cases(cls, labels, log):
     # Gradle's XML can reuse a display name such as "[1] 1" in six methods.
     # Match the entire multiset against the method-qualified events before counting.
     cases = set()
-    pattern = re.compile(r"^FireLaneGuardTest > (\w+\([^)]*\))(?: > (.+))? PASSED$")
+    suite = cls.rsplit(".", 1)[-1]
+    pattern = re.compile(rf"^{re.escape(suite)} > (\w+\([^)]*\))(?: > (.+))? PASSED$")
     for line in log.splitlines():
         event = pattern.fullmatch(line.strip())
         if not event:
             continue
         key = (event[1], event[2] or event[1])
-        require(key not in cases, "Duplicate firelane.FireLaneGuardTest event")
+        require(key not in cases, f"Duplicate {cls} event")
         cases.add(key)
     xml = Counter(labels)
     passed = Counter(label for _, label in cases)
-    require(xml == passed, "firelane.FireLaneGuardTest XML labels differ from method-qualified passes "
+    require(xml == passed, f"{cls} XML labels differ from method-qualified passes "
             f"(XML {len(labels)}, passes {len(cases)}, unmatched XML {sum((xml - passed).values())}, "
             f"unmatched passes {sum((passed - xml).values())})")
     return cases
@@ -193,8 +206,9 @@ def junit(directory, log=""):
             counts.setdefault(name, []).append(case.attrib["name"])
     for name, labels in counts.items():
         distinct = set(labels)
-        if name == "org.brokenaccord.firelane.FireLaneGuardTest" and (log or len(distinct) != len(labels)):
-            distinct = fire_lane_cases(labels, log)
+        if name in ("org.brokenaccord.firelane.FireLaneGuardTest",
+                    "org.brokenaccord.lanesampling.FriendlyLaneSamplerTest") and (log or len(distinct) != len(labels)):
+            distinct = qualified_cases(name, labels, log)
         counts[name] = distinct
     for cls, minimum in JUNIT_MINIMUMS.items():
         found = len(counts.get("org.brokenaccord." + cls, ()))
@@ -230,6 +244,15 @@ FIRE_LANE_SERIES = {
     "allyTouchingTheAimPointWaits": 2, "allyRunningBackPastTheTargetWaits": 2,
     "allyBehindTheShooterIsClear": 2, "rifleCanFireShoulderToShoulder": 2,
     "sampleFromAnotherTickRechecks": 3,
+}
+
+
+LANE_SAMPLING_SERIES = {
+    "allyInLaneHoldsBothWeapons": 4, "allyBesideLaneAllowsBothWeapons": 4,
+    "crossingAllyHoldsBowButNotRifle": 4, "impossibleMotionIsRefused": 6,
+    "missingMotionIsRefused": 2, "terminalFallIsOrdinaryMotion": 2,
+    "absentPlayerIsLeftOut": 3, "inactiveShooterIsRefused": 3,
+    "snapshotFromAnotherTickIsRefusedEvenIfDead": 2,
 }
 
 
@@ -419,7 +442,7 @@ def smoke_outputs(build):
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
     for name in ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedAdvance",
-                 "HostedBootTrace", "FrameReview",
+                 "HostedLaneMotion", "HostedBootTrace", "FrameReview",
                  "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
@@ -511,6 +534,7 @@ def review(suite, compat, record):
         record["junit"] = junit(Path("main/build/test-results/test"), log)
         record["spawn_review_methods"] = spawn_review_methods(log)
         record["fire_lane_methods"] = distinct_methods(log, "FireLaneGuardTest", 25, FIRE_LANE_SERIES)
+        record["lane_sampling_methods"] = distinct_methods(log, "FriendlyLaneSamplerTest", 32, LANE_SAMPLING_SERIES)
         record["client_smoke_classes"] = smoke_outputs(Path("main/build"))
         require(log.count("BA_VILLAGE_REGISTRY PASS materials=12") == 1,
                 "Expected one live registry check for the 12 village block IDs")

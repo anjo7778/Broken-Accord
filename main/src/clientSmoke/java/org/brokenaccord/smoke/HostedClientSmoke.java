@@ -8,6 +8,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Properties;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.Util;
 import net.minecraft.client.KeyMapping;
@@ -27,6 +28,7 @@ import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RenderLivingEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import org.brokenaccord.BattleMenu.*;
 import org.brokenaccord.BrokenAccord;
@@ -85,7 +87,8 @@ public final class HostedClientSmoke {
     private static HostedAdvance walk;
     private static final HostedRagdollChecks RAGDOLL = new HostedRagdollChecks();
     private static NativeImage replayOpening;
-    private record Range(int id, int tick, long horizontalCm, long distanceCm) {}
+    private record Range(UUID uuid, int id, int tick, boolean soldier, long horizontalCm, long distanceCm) {}
+    private static final java.util.Map<UUID, RenderTrace> renderTraces = new java.util.HashMap<>();
     private static final java.util.concurrent.ArrayBlockingQueue<Range> ranges =
             new java.util.concurrent.ArrayBlockingQueue<>(128);
     private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));
@@ -742,6 +745,58 @@ public final class HostedClientSmoke {
             LOG.info("BA_CLIENT DEATH tick={} cause={}", server.getTickCount(), event.getSource().getMsgId());
     }
 
+    // A server-side Soldier may appear as a vanilla Pillager on the client. Count the
+    // public render events without changing them or identifying any mod as their cause.
+    private static final class RenderTrace {
+        final int id;
+        final boolean exactPillager, pillagerType;
+        final String renderer;
+        int livePre, liveCanceled, livePost, deadPre, deadCanceled, deadPost;
+        boolean changed;
+
+        RenderTrace(RenderLivingEvent<?, ?> event) {
+            var actor = event.getEntity();
+            id = actor.getId();
+            exactPillager = actor.getClass() == net.minecraft.world.entity.monster.Pillager.class;
+            pillagerType = actor.getType() == net.minecraft.world.entity.EntityType.PILLAGER;
+            String name = event.getRenderer().getClass().getSimpleName();
+            renderer = name.matches("[A-Za-z0-9_$]{1,96}") ? name : "unknown";
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public static void beforeRender(RenderLivingEvent.Pre<?, ?> event) {
+        renderTrace(event, true, event.isCanceled());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void afterRender(RenderLivingEvent.Post<?, ?> event) {
+        renderTrace(event, false, false);
+    }
+
+    private static void renderTrace(RenderLivingEvent<?, ?> event, boolean pre, boolean canceled) {
+        if (!MODS || (step != Step.REPLAY_RESULT && step != Step.ISOLATED_SAMPLE)
+                || !(event.getEntity() instanceof net.minecraft.world.entity.monster.Pillager actor)) return;
+        UUID id = actor.getUUID();
+        RenderTrace trace = renderTraces.get(id);
+        if (trace == null) {
+            if (renderTraces.size() >= 128) return;
+            trace = new RenderTrace(event);
+            renderTraces.put(id, trace);
+        }
+        if (trace.id != actor.getId() || !trace.renderer.equals(event.getRenderer().getClass().getSimpleName()))
+            trace.changed = true;
+        if (actor.isAlive()) {
+            if (pre) trace.livePre++;
+            else trace.livePost++;
+            if (canceled) trace.liveCanceled++;
+        } else {
+            if (pre) trace.deadPre++;
+            else trace.deadPost++;
+            if (canceled) trace.deadCanceled++;
+        }
+    }
+
     // Match this server observation by entity id and death tick to a sampled
     // subject. The range is context only, not evidence of physics activation.
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -757,7 +812,8 @@ public final class HostedClientSmoke {
         if (!spectator.isSpectator()) return;
         var offset = victim.position().subtract(spectator.position());
         // Do no log I/O in the death callback ahead of the sampler's timestamp.
-        ranges.offer(new Range(victim.getId(), server.getTickCount(),
+        ranges.offer(new Range(victim.getUUID(), victim.getId(), server.getTickCount(),
+                victim.getClass().getName().equals("org.brokenaccord.Soldier"),
                 Math.round(100 * Math.sqrt(offset.horizontalDistanceSqr())), Math.round(100 * offset.length())));
     }
 
@@ -768,7 +824,15 @@ public final class HostedClientSmoke {
         while ((sample = ranges.poll()) != null) {
             LOG.info("BA_CLIENT VISUAL_RANGE id={} tick={} horizontalCm={} distanceCm={}",
                     sample.id(), sample.tick(), sample.horizontalCm(), sample.distanceCm());
+            RenderTrace trace = renderTraces.get(sample.uuid());
+            if (trace != null && trace.id == sample.id()) {
+                LOG.info("BA_CLIENT VISUAL_RENDER id={} tick={} serverSoldier={} exactPillager={} pillagerType={} renderer={} changed={} "
+                                + "livePre={} liveCanceled={} livePost={} deadPre={} deadCanceled={} deadPost={}",
+                        sample.id(), sample.tick(), sample.soldier(), trace.exactPillager, trace.pillagerType, trace.renderer,
+                        trace.changed, trace.livePre, trace.liveCanceled, trace.livePost, trace.deadPre, trace.deadCanceled, trace.deadPost);
+            }
         }
+        renderTraces.clear();
         Path file = preferences(mc).resolveSibling("activeragdoll.properties");
         try {
             if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 262144) {

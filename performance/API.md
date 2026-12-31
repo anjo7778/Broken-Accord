@@ -163,6 +163,30 @@ Reset cached observations and the turn on redeployment or a change of scope.
 Never refresh an old timestamp when a pass is skipped. Validate movement, targets,
 the fire lane and damage on the simulation thread whenever the action occurs.
 
+## Optional render-thread helpers
+
+The client can construct one `dev.brokenaccord.performance.CosmeticBudget.configured()`
+per renderer. Resolve independently of targeting. If absent, keep the ordinary renderer.
+
+```java
+void beginFrame(long nowNanos, int frameLimit)
+boolean animationDue(int entityId, double distance, boolean inFrustum, boolean important)
+```
+
+Call `beginFrame` once at the start of each rendered frame with a monotonic clock.
+Supply the current effective FPS limit, or zero if unknown or uncapped. The original
+one-argument method is equivalent to zero. This hint only affects optional work.
+
+For secondary layers, use the stable runtime entity ID and camera distance in blocks.
+The same inputs give the same decision in extra passes during the frame. Compute each
+due update once and reuse its result. At a fixed interval of 2, 4 or 8 frames, the ID
+selects one frame in each period. Important layers are always due. The caller owns
+any cached visual result and clears it on removal or identity change.
+
+Keep locomotion, equipment alignment, TaCZ poses and death transitions independent
+of this schedule. It never controls entity visibility, base pose timing, hitboxes,
+server ticks or authoritative effects. No renderer or third-party hook is installed.
+
 ## Requested M3 observer bridge in Main
 
 Main supplies this read-only method on `org.brokenaccord.BrokenAccord`. The

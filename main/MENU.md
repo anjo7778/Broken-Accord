@@ -131,6 +131,14 @@ From the deployment point 13 blocks behind the first objective, only the simulat
 
 Four `BA_WALK` previews cover first capture, the new objective, second capture and the result screen. Check the HUD and ticket counts visually. The trial requires a NATO win, both sectors taken, at least 24 NATO player seconds, no bot deployments or player deaths, a clean summary and a return to title. Require one `BA_CLIENT WALK PASS` between the mid-round and final client pass markers. This is a separate scripted result outside the five main summaries. It does not establish player movement under enemy fire, physical input or combat balance.
 
+### Passive motion checks for 0.3
+
+Both regular clients use [HostedLaneMotion](src/clientSmoke/java/org/brokenaccord/smoke/HostedLaneMotion.java) to read the lane sampler's raw motion inputs on the integrated server. No fire guard is active. No extra worlds, commands or input are involved.
+
+- Count up to 64 newly spawned NATO soldier projectiles during the first NATO deployment and 64 EDC soldier projectiles during the second, EDC deployment. Exclude player shots, loaded projectiles and the wrong weapon type. At projectile creation, count horizontal shooter steps above 0.02 and up to 1 block since the previous position. Report nonfinite or over-5 steps separately. When a living, unmounted allied player is present, read that player's reported horizontal motion by UUID. This can include stale motion after a teleport.
+- During the zero-bot southbound walk, compare the server's one-tick change in Z with reported Z movement every fifth battle tick. Compare movement above 0.02 and up to 1 block. After movement, count stops only after 20 consecutive ticks with at most 0.001 block of Z drift per tick. A quiet report has at most 0.001 block of horizontal motion.
+- Require one `BA_CLIENT MOTION` entry for each faction with at least one shot and one walk entry with movement and stop observations. Inspect the actual reported counts separately, including any zeros. These checks do not establish simultaneous walking under fire, a safe firing lane, mounted behavior or a performance benefit.
+
 ### Spectator flight and replay
 
 After the three manual stops the hosted driver uses the demo world's command permission to switch its own player to Spectator mode. The gameplay menus never change modes. The driver types 10 seconds per sector in setup, deploys as a spectator and checks its first camera position against the actual sector center. It holds the Jump binding until the camera rises at least one block. Both battles run to a natural result with the same route and settings. Replay requires another deployment confirmation and a fresh server revision. Returning to the world must leave the spectator mode intact.

@@ -45,6 +45,7 @@ final class HostedAdvance {
         var counts = BrokenAccord.profileCounters(level);
         check(counts.getOrDefault("matchId", -1L) == expected && counts.get("botsPerSide") == 0
                 && p.blockPosition().equals(lane.north(13)), "deployment");
+        HostedLaneMotion.begin(p, expected);
         LogUtils.getLogger().info("BA_CLIENT WALK begin match={} role=NATO botsPerSide=0 tickets=31 spacing=32", expected);
         return true;
     }
@@ -189,6 +190,7 @@ final class HostedAdvance {
                 && result.playerDeaths() == 0 && result.natoDeployed() == 0 && result.edcDeployed() == 0
                 && result.remainingSoldiers() == 0 && result.remainingArrows() == 0
                 && BrokenAccord.profileCounters(level).isEmpty(), "summary");
+        HostedLaneMotion.finish(expected);
         return true;
     }
 

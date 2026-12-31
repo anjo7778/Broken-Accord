@@ -207,6 +207,15 @@ awk '
   END {exit !(starts==1 && visits==2 && changes==1 && captures==1 && idle>0 && idle<start &&
               start<first && first<advance && advance<second && second<captured && captured<pass && pass<done)}
 ' "$output/steps.log" || { echo "::error::Missing or out-of-order on-foot evidence"; exit 1; }
+# Gate the existence of both sensor traces. The reported movement rates are diagnostic.
+motion_weapon=bow
+if [[ "$variant" == mods ]]; then motion_weapon=tacz; fi
+for side in NATO EDC; do
+  [[ $(grep -Ec "BA_CLIENT MOTION shooter=${side} weapon=${motion_weapon} samples=[1-9][0-9]* moving=[0-9]+ outliers=[0-9]+ withPlayer=[0-9]+ playerMotion=[0-9]+[[:space:]]*$" "$output/steps.log") == 1 ]] ||
+    { echo "::error::Missing $side projectile motion observations"; exit 1; }
+done
+[[ $(grep -Ec 'BA_CLIENT MOTION walk=7 moving=[1-9][0-9]* reportedForward=[0-9]+ stopped=[1-9][0-9]* reportedQuiet=[0-9]+ guard=false[[:space:]]*$' "$output/steps.log") == 1 ]] ||
+  { echo "::error::Missing on-foot motion observations"; exit 1; }
 echo "::group::Controlled NATO capture and advance"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java \
   --walk "$output"/3-WALK_{FIRST,ADVANCE,SECOND,RESULT}.png

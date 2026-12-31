@@ -16,6 +16,7 @@ final class ScaleChecks {
         passCadence();
         regions();
         visuals();
+        visualCadence();
         System.out.println("PASS indexed ranking, pressure, tactical paths, regional ownership and cosmetic budgets");
     }
 
@@ -311,5 +312,47 @@ final class ScaleChecks {
         require(!budget.admit(CosmeticBudget.Effect.DEBRIS, 1, false), "Frustum");
         for (int i = 0; i < 4; i++) require(budget.admit(CosmeticBudget.Effect.RAGDOLL, 10, true), "Budget");
         require(!budget.admit(CosmeticBudget.Effect.RAGDOLL, 10, true), "Pressure cap");
+    }
+
+    private static void visualCadence() {
+        for (int hz : new int[] {60, 164}) {
+            var budget = new CosmeticBudget(hz, 8, 32);
+            long now = 0;
+            for (int i = 0; i < 16; i++) {
+                budget.beginFrame(now, 30);
+                now += 33_333_333L;
+            }
+            require(budget.animationInterval(60, true, false) == 2, "Cap mistaken for frame pressure");
+            // Start a new timing streak. The interval across the change must not
+            // contribute, even though it is too slow for the uncapped target.
+            budget.beginFrame(now, 0);
+            for (int i = 0; i < 7; i++) budget.beginFrame(now += 25_000_000L);
+            require(budget.animationInterval(60, true, false) == 2, "Counted cap transition");
+            budget.beginFrame(now += 500_000_000L);
+            for (int i = 0; i < 7; i++) budget.beginFrame(now += 25_000_000L);
+            require(budget.animationInterval(60, true, false) == 2, "Pause joined two slow streaks");
+            budget.beginFrame(now += 25_000_000L);
+            require(budget.animationInterval(60, true, false) == 4, "Missing pressure after eight slow frames");
+            int[] visits = new int[16];
+            for (int i = 1; i <= 119; i++) {
+                budget.beginFrame(now += 1_000_000_000L / hz, 360);
+                if (i > 8) continue;
+                int work = 0;
+                for (int id = -8; id < 8; id++) {
+                    boolean due = budget.animationDue(id, 100, true, false);
+                    require(due == budget.animationDue(id, 100, true, false), "Changed within one frame");
+                    require(budget.animationDue(id, 150, false, true), "Important layer skipped");
+                    require(!budget.animationDue(id, 10, false, false)
+                            && !budget.animationDue(id, -1, true, false), "Invalid decorative update");
+                    if (due) { visits[id + 8]++; work++; }
+                }
+                require(work == 2, "Secondary updates bunched together");
+            }
+            for (int count : visits) require(count == 1, "Skipped or repeated animation phase");
+            require(budget.animationInterval(60, true, false) == 4, "Recovered early");
+            budget.beginFrame(now + 1_000_000_000L / hz);
+            require(budget.animationInterval(60, true, false) == 2, "Missing recovery at 120 healthy frames");
+        }
+        System.out.println("PASS capped cosmetic pacing and staggered secondary layers at 60 and 164 Hz");
     }
 }
