@@ -989,6 +989,7 @@ public final class HostedClientSmoke {
         final boolean exactPillager, pillagerType;
         final String renderer;
         int livePre, liveCanceled, livePost, deadPre, deadCanceled, deadPost;
+        int setupPre, setupPost, samplePre, samplePost;
         boolean changed;
 
         RenderTrace(RenderLivingEvent<?, ?> event) {
@@ -1012,7 +1013,11 @@ public final class HostedClientSmoke {
     }
 
     private static void renderTrace(RenderLivingEvent<?, ?> event, boolean pre, boolean canceled) {
-        if (!MODS || (step != Step.REPLAY_RESULT && step != Step.ISOLATED_SAMPLE && step != Step.CONTROL_SAMPLE && step != Step.COMBAT_SAMPLE)
+        // The real roster is spawned during setup. The two off-roster controls don't
+        // exist until COMBAT_SAMPLE. Count the first draws without changing the renderer.
+        boolean rosterSetup = ROSTER_COMBAT && step == Step.COMBAT_SETUP;
+        if (!MODS || (!rosterSetup && step != Step.REPLAY_RESULT && step != Step.ISOLATED_SAMPLE
+                && step != Step.CONTROL_SAMPLE && step != Step.COMBAT_SAMPLE)
                 || !(event.getEntity() instanceof net.minecraft.world.entity.monster.Pillager actor)) return;
         UUID id = actor.getUUID();
         RenderTrace trace = renderTraces.get(id);
@@ -1023,6 +1028,11 @@ public final class HostedClientSmoke {
         }
         if (trace.id != actor.getId() || !trace.renderer.equals(event.getRenderer().getClass().getSimpleName()))
             trace.changed = true;
+        if (rosterSetup) {
+            if (pre) trace.setupPre++; else trace.setupPost++;
+        } else if (step == Step.COMBAT_SAMPLE) {
+            if (pre) trace.samplePre++; else trace.samplePost++;
+        }
         if (actor.isAlive()) {
             if (pre) trace.livePre++;
             else trace.livePost++;
@@ -1090,6 +1100,15 @@ public final class HostedClientSmoke {
             LOG.info("BA_CLIENT VISUAL_RANGE id={} tick={} horizontalCm={} distanceCm={}",
                     sample.id(), sample.tick(), sample.horizontalCm(), sample.distanceCm());
             RenderTrace trace = renderTraces.get(sample.uuid());
+            if (ROSTER_COMBAT) {
+                int id = sample.id();
+                LOG.info("BA_CLIENT COMBAT_IDENTITY uuid={} id={} tick={} traces={} idMatches={} uuidMatch={} traceId={} setupPre={} setupPost={} samplePre={} samplePost={}",
+                        sample.uuid(), id, sample.tick(), renderTraces.size(),
+                        renderTraces.values().stream().filter(t -> t.id == id).count(), trace != null,
+                        trace == null ? -1 : trace.id, trace == null ? 0 : trace.setupPre,
+                        trace == null ? 0 : trace.setupPost, trace == null ? 0 : trace.samplePre,
+                        trace == null ? 0 : trace.samplePost);
+            }
             if (trace != null && trace.id == sample.id()) {
                 LOG.info("BA_CLIENT VISUAL_RENDER id={} tick={} serverSoldier={} exactPillager={} pillagerType={} renderer={} changed={} "
                                 + "livePre={} liveCanceled={} livePost={} deadPre={} deadCanceled={} deadPost={}",
