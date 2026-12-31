@@ -9,12 +9,40 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
 def battleEvidence = layout.buildDirectory.file('reports/brokenaccord/battle.txt')
 def lifecycleEvidence = layout.buildDirectory.file('reports/brokenaccord/lifecycle.txt')
+// The smoke driver is type-checked by check and never packaged. Only the isolated
+// Actions client run needs it on the mod classpath for event discovery.
+def smoke = providers.gradleProperty('baClientSmoke').isPresent()
+def smokeHome = null
+if (smoke) {
+    def root = System.getenv('RUNNER_TEMP')
+    def folder = System.getenv('BA_CLIENT_HOME')
+    if (System.getenv('GITHUB_ACTIONS') != 'true' || !root || !folder) {
+        throw new GradleException('The graphical check requires an isolated GitHub Actions workspace')
+    }
+    smokeHome = file(folder).canonicalFile
+    if (smokeHome.parentFile != file(root).canonicalFile || !smokeHome.name.startsWith('ba-client-') ||
+            new File(smokeHome, 'saves').exists()) {
+        throw new GradleException('Expected a fresh client directory in runner temporary storage')
+    }
+    sourceSets.main.java.srcDir 'src/clientSmoke/java'
+} else {
+    sourceSets.test.java.srcDir 'src/clientSmoke/java'
+}
+
 def compatDir = providers.gradleProperty('compatDir')
 def expectParallel = providers.gradleProperty('expectPerformance').getOrElse('false')
 neoForge {
     version = '21.1.262'
     runs {
-        client { client() }
+        client {
+            client()
+            if (smoke) {
+                gameDirectory = smokeHome
+                programArguments = ['--width', '1280', '--height', '720']
+                systemProperty 'brokenaccord.clientSmoke', 'true'
+                systemProperty 'brokenaccord.expectCompat', compatDir.isPresent().toString()
+            }
+        }
         // Headless internal regression check for the single-player simulation.
         gameTestServer {
             type = 'gameTestServer'
@@ -127,5 +155,6 @@ tasks.named('processResources') {
     from(gameResources)
 }
 tasks.named('jar') {
+    exclude 'org/brokenaccord/smoke/**'
     exclude 'org/brokenaccord/BattleGameTest.class', 'data/brokenaccord/structure/arena.nbt'
 }

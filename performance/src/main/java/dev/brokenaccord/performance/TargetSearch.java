@@ -22,13 +22,37 @@ final class TargetSearch {
         count = candidates;
     }
 
+    private int coordinate(double value) {
+        return (int)Math.floor(value / width);
+    }
+
     private Cell cell(Soldier s) {
-        return new Cell((int)Math.floor(s.x()/width), (int)Math.floor(s.z()/width));
+        return new Cell(coordinate(s.x()), coordinate(s.z()));
+    }
+
+    // If the occupied cells fit in a 2x2 square, every seeker would scan every
+    // soldier through its 3x3 neighborhood. Avoid building buckets in that case.
+    boolean singleNeighborhood() {
+        int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+        for (var soldier : soldiers) {
+            int x = coordinate(soldier.x()), z = coordinate(soldier.z());
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            minZ = Math.min(minZ, z);
+            maxZ = Math.max(maxZ, z);
+            if ((long)maxX - minX > 1 || (long)maxZ - minZ > 1) return false;
+        }
+        return true;
     }
 
     private Map<Cell,List<Soldier>> index() {
         if (cells == null) synchronized (this) {
             if (cells == null) {
+                if (singleNeighborhood()) {
+                    cells = Map.of();
+                    return cells;
+                }
                 var result = new HashMap<Cell,List<Soldier>>();
                 for (var s : soldiers) result.computeIfAbsent(cell(s), k -> new ArrayList<>()).add(s);
                 // The private buckets are never mutated after volatile publication.
@@ -39,8 +63,9 @@ final class TargetSearch {
     }
 
     List<Decision> slice(int begin, int end) {
-        if (!useGrid && count == 1) return search(soldiers, begin, end, radiusSquared);
         var grid = useGrid ? index() : null;
+        if (grid != null && grid.isEmpty()) grid = null;
+        if (grid == null && count == 1) return search(soldiers, begin, end, radiusSquared);
         var found = new ArrayList<Decision>((end - begin) * count);
         var best = new Soldier[count];
         var distances = new double[count];

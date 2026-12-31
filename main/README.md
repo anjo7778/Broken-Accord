@@ -1,10 +1,10 @@
 # Broken Accord • Breakthrough
 
-**Single-player only.** Minecraft Java 1.21.1, NeoForge 21.1.262 and Java 21. The main project has no required gameplay dependencies. Use a private single-player world. The rifleman start works without cheats. Custom sector setup, the `/ba demo` command and repeatable kit commands require cheats. Commands are limited to the world owner in a private world. Opening to LAN stops the battle. See [the handoff](HANDOFF.md) for exact optional files and the CI matrix.
+**Single-player only.** Minecraft Java 1.21.1, NeoForge 21.1.262 and Java 21. The main project has no required gameplay dependencies. Use a private single-player world. The rifleman start works without cheats. Custom sector setup, the `/ba demo` command and repeatable kit commands require cheats. Commands are limited to the world owner in a private world. Opening to LAN stops the battle. See the [optional file pins and checksums](../ci/mods.sh) and [Battle CI matrix](../.github/workflows/battle.yml).
 
 ## Start from the menu
 
-The [client interface](MENU.md) is wired in source and awaits hosted compilation and graphical playtesting. Commands remain available.
+The [client interface](MENU.md) compiled in [hosted CI](https://github.com/anjo7778/Broken-Accord/actions/runs/52916485570/job/163826120689). Graphical playtesting is pending. Commands remain available.
 
 1. Select **Play Broken Accord** and choose **Quick demo world** for a new flat Survival save with commands enabled. You can also select or create a Minecraft world. Back up existing saves before playing. Deployment moves your character and combat can change your inventory and world.
 2. Confirm the battle settings with **Choose side**. Keep **NATO rifleman** for the first match and press **Deploy**. Before deployment you can back out, move to clearer terrain and reopen setup with **B**.
@@ -60,7 +60,7 @@ NATO must capture every sector in order. Each second, up to three uncontested NA
 
 ### Optional mods
 
-[Dochi’s Warfare evaluation](DOCHI.md) covers a potential NPC provider. The current build uses its own soldiers. No Dochi mod is required or wired into the round.
+The [infantry review](../INFANTRY.md) covers a potential NPC provider. The current build uses its own soldiers. No Dochi mod is required or wired into the round.
 
 * With the official TaCZ default pack, the adapter requests an M4A1 and 5.56×45 ammunition for NATO, an AK-47 and 7.62×39 for EDC. Soldiers use the TaCZ operator API. An empty bot weapon is replaced after depletion with a firing delay. Native reload animation and ammo consumption still need verification. Drawing, cooldown and reload states wait for the operator. A soldier with repeated unrecognized firing failures switches to a bow. Missing or incompatible API methods trigger a logged battle-wide bow fallback. A third-party mod failing during loader startup can still prevent a launch.
 * Gore Ragdoll handles ordinary pillager deaths itself. The battle does not create replacement corpses or suppress death events. The server test checks casualties with the mod loaded. Client physics and visuals need separate evidence.
@@ -70,4 +70,4 @@ NATO must capture every sector in order. Each second, up to three uncontested NA
 
 One in-memory battle and sector plan in the current single-player world. No terrain building, saved matches, loadout rollback or automatic return to the original location. Removal at a sector change is a redeployment, not a casualty. Friendly damage is canceled for attacks attributed to participants. Environmental damage, unrelated mobs, delayed projectiles, loot and other mods may still affect the world. Use an isolated arena. Opening to LAN and dedicated-server play are outside this release.
 
-All verification belongs on GitHub Actions. See [HANDOFF.md](HANDOFF.md) for evidence requirements.
+All verification belongs on GitHub Actions. See the [integration policy](../INTEGRATION.md) for evidence requirements and the [menu checklist](MENU.md) for player checks.

@@ -8,11 +8,35 @@ import static dev.brokenaccord.performance.TargetingChecks.*;
 
 final class ScaleChecks {
     static void run() {
+        denseNeighborhood();
         indexed();
         planning();
         regions();
         visuals();
         System.out.println("PASS indexed ranking, pressure, tactical paths, regional ownership and cosmetic budgets");
+    }
+
+    private static void denseNeighborhood() {
+        // Radius 32 uses cells of width 64. Touch all four cells across the origin.
+        var compact = List.of(soldier(0, 0, 0, 0, 0), soldier(1, 1, 32, 0, 0),
+                soldier(2, 1, -32, 0, 0), soldier(3, 1, 0, 0, -32),
+                soldier(4, 1, -1, 33, -1), soldier(5, 0, -64, 0, -64));
+        var single = new TargetSearch(compact, 32, true, 1);
+        require(single.singleNeighborhood(), "Adjacent negative cells should bypass the index");
+        require(single.slice(0, compact.size()).equals(search(compact, 0, compact.size(), 1024)),
+                "Compact roster nearest mismatch");
+        var ranked = new TargetSearch(compact, 32, true, 3);
+        var nearest = ranked.slice(0, 1).stream().map(Decision::target).toList();
+        require(nearest.equals(compact.subList(1, 4)), "Boundary tie or height mismatch");
+        for (var outside : List.of(soldier(6, 0, 64, 0, 0), soldier(6, 0, 0, 0, 64))) {
+            var expanded = new ArrayList<>(compact);
+            expanded.add(outside);
+            var roster = List.copyOf(expanded);
+            var indexed = new TargetSearch(roster, 32, true, 1);
+            require(!indexed.singleNeighborhood(), "Third occupied axis cell must retain pruning");
+            require(indexed.slice(0, roster.size()).equals(search(roster, 0, roster.size(), 1024)),
+                    "Expanded roster nearest mismatch");
+        }
     }
 
     private static void indexed() {

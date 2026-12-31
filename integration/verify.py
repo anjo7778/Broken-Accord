@@ -87,6 +87,7 @@ def inspect_jar(project):
             require(entries.count(prefix + cls + ".class") == 1, f"Missing or duplicate {cls}")
         for name in entries:
             require(not name.startswith(("org/brokenaccord/BattleGameTest",
+                                         "org/brokenaccord/smoke/",
                                          "dev/brokenaccord/performance/TargetingGameTests",
                                          "dev/brokenaccord/profile/",
                                          "dev/brokenaccord/" if main else "org/brokenaccord/"))

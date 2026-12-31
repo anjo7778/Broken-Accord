@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Run from the repository root, one disposable GitHub-hosted Ubuntu job per variant.
+set -euo pipefail
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && -n "${RUNNER_TEMP:-}" ]]
+variant=${1:?expected standalone or mods}
+args=()
+case "$variant" in
+  standalone) compat=false ;;
+  mods)
+    compat=true
+    bash ci/mods.sh
+    args+=("-PcompatDir=$RUNNER_TEMP/compat")
+    ;;
+  *) exit 2 ;;
+esac
+export BA_CLIENT_HOME
+BA_CLIENT_HOME=$(mktemp -d "$RUNNER_TEMP/ba-client-XXXXXXXX")
+export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
+output="$PWD/evidence/client-$variant"
+mkdir -p "$BA_CLIENT_HOME/frames" "$PWD/evidence"
+mkdir "$output"
+cat > "$BA_CLIENT_HOME/options.txt" <<'OPTIONS'
+version:3955
+onboardAccessibility:false
+pauseOnLostFocus:false
+renderDistance:5
+simulationDistance:5
+guiScale:2
+maxFps:30
+enableVsync:false
+tutorialStep:none
+OPTIONS
+
+rc=0
+(
+  cd main
+  timeout -k 30s 16m xvfb-run -a -s '-screen 0 1280x720x24' bash gradlew --no-daemon \
+    --max-workers=2 -PbaClientSmoke "${args[@]}" runClient
+) > "$BA_CLIENT_HOME/launch.log" 2>&1 || rc=$?
+# Publish only the driver trace and its own frames, never the save, downloaded mods or raw launcher log.
+grep 'BA_CLIENT ' "$BA_CLIENT_HOME/launch.log" | tee "$output/steps.log" || true
+shopt -s nullglob
+frames=("$BA_CLIENT_HOME"/frames/*.png)
+if (( ${#frames[@]} )); then cp "${frames[@]}" "$output/"; fi
+if (( rc != 0 )) || ! grep -Fq "BA_CLIENT PASS compat=$compat roles=NATO,EDC,HUD stops=3" "$output/steps.log"; then
+  grep -Ei 'error:|exception|outofmemory|failure:|^\* What went wrong:|^> |xvfb-run:' "$BA_CLIENT_HOME/launch.log" | tail -45 || true
+  echo "::error::Hosted client failed or did not finish ($variant, exit $rc)"
+  exit 1
+fi
+for image in 0-TITLE 0-PLAY {0,1,2}-{SETUP,CONFIRM,ACTIVE,MENU,END} 1-SIDE 2-SIDE; do
+  [[ -s "$output/$image.png" ]] || { echo "::error::Missing $image screenshot"; exit 1; }
+done
+echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"
