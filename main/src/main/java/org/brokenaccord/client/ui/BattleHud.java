@@ -48,6 +48,7 @@ final class BattleHud {
     static void tick() {
         Minecraft mc = Minecraft.getInstance();
         BattleFeed.tick();
+        BattlePreview.tick();
         if (mc.player == null || mc.getSingleplayerServer() == null) return;
         int interval = BattleFeed.view().stage() == Stage.ACTIVE ? 5 : 40;
         if (!mc.isPaused() && ++ticks >= interval) {

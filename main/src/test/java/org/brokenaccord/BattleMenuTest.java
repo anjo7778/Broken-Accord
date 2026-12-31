@@ -35,6 +35,18 @@ final class BattleMenuTest {
         assertTrue(setup(session, true, 3).matches(preview));
     }
 
+    @Test void typedLoadoutChangesRequireFreshConfirmationEvenWithIdenticalLabels() {
+        var previous = setup(UUID.randomUUID(), true, 2);
+        var changed = new View(previous.revision(), previous.dimension(), previous.stage(), previous.settings(),
+                previous.route(), previous.role(), previous.natoWeapon(), previous.edcWeapon(), previous.ragdoll(),
+                previous.spectatorCamera(), previous.freeSlots(), null, null, previous.reasons(), "", true);
+        assertFalse(previous.rifleKits());
+        assertTrue(changed.rifleKits());
+        assertFalse(changed.matches(previous));
+        assertFalse(previous.matches(changed));
+        assertTrue(changed.matches(changed));
+    }
+
     private static View setup(UUID session, boolean camera, int free) {
         return new View(session, "minecraft:overworld", Stage.SETUP, Settings.DEFAULT, List.of(), Role.NONE,
                 "Bow", "Bow", false, camera, free, null, null, Map.of(), "");

@@ -57,6 +57,19 @@ public final class BattleUi {
     /** The immutable view shared by the local screens and HUD. Does not request a new server read. */
     public static org.brokenaccord.BattleMenu.View shownView() { return BattleFeed.view(); }
 
+    /** Build once per role and shown loadout. The caller owns this copy and must discard it on world change. */
+    public static net.minecraft.world.item.ItemStack previewWeapon(Role role) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!mc.isSameThread()) throw new IllegalStateException("Preview weapons on the client thread");
+        var server = mc.getSingleplayerServer();
+        var view = shownView();
+        if (server == null || server.isPublished() || mc.level == null || mc.player == null
+                || mc.player.level() != mc.level || !view.ready()
+                || !mc.level.dimension().location().toString().equals(view.dimension()))
+            return net.minecraft.world.item.ItemStack.EMPTY;
+        return org.brokenaccord.Weapons.preview(view, role, mc.level.registryAccess());
+    }
+
     public static Screen title() { return new BattleTitleScreen(); }
     public static Screen setup(Screen parent) { return new BattleSetupScreen(parent); }
 

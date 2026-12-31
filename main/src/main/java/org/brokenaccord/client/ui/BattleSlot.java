@@ -1,0 +1,67 @@
+package org.brokenaccord.client.ui;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
+
+/** Labeled equipment slot that opens its item. Tall slots show the real item above its name. */
+final class BattleSlot extends AbstractButton {
+    private final Component label;
+    private final Runnable open;
+    private String item = "";
+    private ItemStack weapon = ItemStack.EMPTY;
+
+    BattleSlot(int x, int y, int width, int height, Component label, Runnable open) {
+        super(x, y, width, height, label);
+        this.label = label;
+        this.open = open;
+    }
+
+    /** The name comes from the server's view. Without one there is nothing to open. */
+    void show(String name, ItemStack weapon) {
+        item = name;
+        this.weapon = weapon;
+        visible = !item.isBlank();
+        setMessage(BattleTheme.text("slot.value", "%s: %s", label, item));
+    }
+
+    @Override public void onPress() { open.run(); }
+
+    @Override protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        var font = Minecraft.getInstance().font;
+        int x = getX();
+        int y = getY();
+        int right = x + getWidth();
+        int bottom = y + getHeight();
+        boolean lively = isHoveredOrFocused();
+        if (getHeight() < 32) {
+            g.fill(x, y, right, bottom, lively ? 0xF0343A40 : 0xA0171B1E);
+            line(g, font, getMessage(), x + 8, y + 6, right - 5, BattleTheme.TEXT);
+        } else {
+            // Light backing, because most weapons are nearly black.
+            g.fillGradient(x, y, right, bottom, lively ? 0xF0A2ABAB : 0xE08C9696, lively ? 0xF0535D61 : 0xE0414A4E);
+            int caption = 24;
+            BattleWeaponModel.draw(g, weapon, x + 4, y + 2, right - 4, bottom - caption,
+                    BattleWeaponModel.REST_YAW, BattleWeaponModel.REST_PITCH);
+            g.fill(x, bottom - caption, right, bottom, 0xD8171B1E);
+            line(g, font, label, x + 6, bottom - caption + 3, right - 5, BattleTheme.MUTED);
+            line(g, font, Component.literal(item), x + 6, bottom - caption + 13, right - 5, BattleTheme.TEXT);
+        }
+        if (isFocused()) g.renderOutline(x, y, getWidth(), getHeight(), BattleTheme.AMBER);
+        else g.fill(x, bottom - 1, right, bottom, 0x60F3EDE0);
+    }
+
+    /** Left-aligned when it fits. Minecraft's scrolling helper would center short text. */
+    private static void line(GuiGraphics g, Font font, Component text, int left, int y, int right, int color) {
+        if (font.width(text) <= right - left) g.drawString(font, text, left, y, color, false);
+        else renderScrollingString(g, font, text, left, y - 2, right, y + 10, color);
+    }
+
+    @Override protected void updateWidgetNarration(NarrationElementOutput output) {
+        defaultButtonNarrationText(output);
+    }
+}

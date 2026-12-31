@@ -95,8 +95,9 @@ final class BattleStepper extends AbstractWidget {
         int bottom = y + getHeight();
         int control = right - CONTROL;
         int color = locked ? BattleTheme.MUTED : BattleTheme.TEXT;
-        g.fill(x, y, right, bottom, isHoveredOrFocused() ? 0xFF343A40 : 0xE0262A2E);
-        g.renderOutline(x, y, getWidth(), getHeight(), isFocused() ? BattleTheme.AMBER : BattleTheme.LINE);
+        g.fill(x, y, right, bottom, isHoveredOrFocused() ? 0xF0343A40 : 0xA0171B1E);
+        if (isFocused()) g.renderOutline(x, y, getWidth(), getHeight(), BattleTheme.AMBER);
+        else g.fill(x, bottom - 1, right, bottom, 0x60F3EDE0);
         if (font.width(label) <= control - x - 8) g.drawString(font, label, x + 6, y + 6, color, false);
         else renderScrollingString(g, font, label, x + 6, y, control - 2, bottom, color);
         if (!locked) {

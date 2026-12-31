@@ -59,8 +59,10 @@ final class BattleTextBox extends AbstractWidget {
         int y = getY();
         int right = x + getWidth();
         int bottom = y + getHeight();
-        g.fill(x, y, right, bottom, 0x90101315);
-        g.renderOutline(x, y, getWidth(), getHeight(), isFocused() ? BattleTheme.AMBER : BattleTheme.LINE);
+        // Only as much backing as the text needs, so short pages leave the scene clear.
+        int used = Math.min(getHeight(), lines.size() * LINE_HEIGHT + 9);
+        if (!lines.isEmpty()) g.fill(x, y, right, y + used, BattleTheme.BACKING);
+        if (isFocused()) g.renderOutline(x, y, getWidth(), used, BattleTheme.AMBER);
         g.enableScissor(x + 1, y + 1, right - 1, bottom - 1);
         for (int i = 0; i < lines.size(); i++) {
             int lineY = y + 5 + i * LINE_HEIGHT - scroll;

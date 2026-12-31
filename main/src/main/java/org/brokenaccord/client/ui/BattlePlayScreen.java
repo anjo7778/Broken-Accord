@@ -26,13 +26,15 @@ public final class BattlePlayScreen extends BattleScreen {
     }
 
     @Override protected boolean readsBattle() { return false; }
+    @Override protected Backdrop backdrop() { return Backdrop.SQUAD; }
 
     /** Also runs when Minecraft's own world screens return here. */
     @Override public void added() { BattleUi.cancelWaiting(); }
 
     @Override protected void layout() {
         int x = left + 8;
-        int column = (right - left - 24) * 2 / 5;
+        // Everything stays in the left half. The scene carries the rest of the page.
+        int column = column(right - left < 400 ? 60 : 46);
         button(x, contentTop, column, BattleTheme.text("play.existing", "Choose a world"), () -> {
             BattleUi.waitForWorld();
             go(new SelectWorldScreen(this));
@@ -42,18 +44,20 @@ public final class BattlePlayScreen extends BattleScreen {
             CreateWorldScreen.openFresh(Minecraft.getInstance(), this);
         });
         button(x, contentTop + 46, column, BattleTheme.text("play.demo", "Quick demo world"), this::demo);
-        details = addRenderableWidget(new BattleTextBox(x + column + 8, contentTop,
-                right - 8 - (x + column + 8), contentBottom - contentTop));
+        // The first lines carry the save warning, so it shows without scrolling.
+        details = addRenderableWidget(new BattleTextBox(x, contentTop + 72, column, contentBottom - contentTop - 72));
         footer(0, 3, BattleTheme.text("back", "Back"), this::onClose);
     }
 
     @Override protected void update() {
         details.text(BattleTheme.text("play.details", """
-                Battle setup opens after the world loads. Nothing starts until you confirm a deployment.
+                Back up existing worlds first. Deployment moves you. Combat can hurt you. Gear and drops stay in the save.
 
-                Existing worlds: battles happen on your real terrain. Combat can hurt you, deploying moves you, and issued equipment and dropped items remain in the save. Broken Accord does not build a checkpoint or village, and does not restore the area afterwards. Back up any world you care about.
+                Quick demo creates a separate flat Survival save with commands on and natural mob spawning off.
 
-                Quick demo: creates a separate flat Survival world named Broken Accord Demo, with commands on and natural mob spawning off. Your other worlds are not touched. Delete it from Minecraft Worlds when you are finished."""));
+                Setup opens after loading. The fight starts only when you confirm. Terrain stays as you find it until play changes it. There is no automatic repair.
+
+                You can delete Broken Accord Demo from Minecraft Worlds when finished."""));
     }
 
     /** Always uses an unused folder, so an earlier demo or save is never overwritten. */

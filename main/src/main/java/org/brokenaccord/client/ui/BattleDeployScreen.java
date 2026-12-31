@@ -17,8 +17,14 @@ public final class BattleDeployScreen extends BattleScreen {
     private BattleButton edc;
     private BattleButton spectate;
     private BattleButton deploy;
+    private BattleSlot weapon;
     private BattleTextBox details;
+    private BattleTurntable soldier;
     private int column;
+    private int mapTop;
+    private int stageLeft;
+    private int stageRight;
+    private boolean inspecting;
 
     public BattleDeployScreen(Screen parent) { this(parent, new BattleDraft()); }
 
@@ -27,21 +33,56 @@ public final class BattleDeployScreen extends BattleScreen {
         this.draft = draft;
     }
 
+    @Override protected Backdrop backdrop() { return Backdrop.SCENE; }
+    @Override protected int step() { return 1; }
+
     @Override protected void layout() {
         int x = left + 8;
-        column = (right - left - 24) * 2 / 5;
+        boolean wide = right - left >= 400;
+        int inner = right - left - 16;
+        column = column(wide ? 29 : 35);
+        stageLeft = x + column + 6;
+        stageRight = stageLeft + Math.min(420, inner * (wide ? 34 : 24) / 100);
+        int boxLeft = stageRight + 6;
+        int boxWidth = Math.min(340, right - 8 - boxLeft);
+        int slotHeight = contentBottom - contentTop >= 200 ? 92 : 58;
+        mapTop = contentTop + (wide ? 72 : 95);
         nato = button(x, contentTop, column, BattleTheme.role(Role.NATO), () -> choose(Action.NATO)).mark(Role.NATO);
         edc = button(x, contentTop + 23, column, BattleTheme.role(Role.EDC), () -> choose(Action.EDC)).mark(Role.EDC);
         spectate = button(x, contentTop + 46, column, BattleTheme.text("deploy.spectate", "Spectate"),
                 () -> choose(Action.SPECTATE)).mark(Role.SPECTATE);
-        details = addRenderableWidget(new BattleTextBox(x + column + 8, contentTop,
-                right - 8 - (x + column + 8), contentBottom - contentTop));
+        // Narrow windows move the slot into the left column and leave the right one to the warnings.
+        weapon = addRenderableWidget(new BattleSlot(wide ? boxLeft : x, wide ? contentTop : contentTop + 69,
+                wide ? boxWidth : column, wide ? slotHeight : 20,
+                BattleTheme.text("slot.primary", "Primary weapon"), this::inspect));
+        int boxTop = wide ? contentTop + slotHeight + 5 : contentTop;
+        details = addRenderableWidget(new BattleTextBox(boxLeft, boxTop, boxWidth, contentBottom - boxTop));
+        soldier = addRenderableWidget(new BattleTurntable(stageLeft, contentTop - 4, stageRight - stageLeft,
+                contentBottom - contentTop + 4, BattleTheme.text("deploy.figure", "Soldier preview, appearance only"),
+                BattleFigure.REST_YAW, 0, false, this::figure).copy(soldier));
         footer(0, 3, BattleTheme.text("back", "Back"), this::onClose);
         footer(1, 3, BattleTheme.text("refresh", "Refresh"), () -> {
             BattleFeed.request();
+            BattlePreview.refresh();
             update();
         });
-        deploy = footer(2, 3, BattleTheme.text("deploy.confirm", "Deploy"), this::confirm);
+        deploy = footer(2, 3, BattleTheme.text("deploy.confirm", "Deploy"), this::confirm).primary();
+    }
+
+    private void figure(GuiGraphics g, float yaw, float pitch) {
+        BattleFigure.draw(g, draft.role(), BattlePreview.weapon(draft.role()), stageLeft, contentTop - 4, stageRight, contentBottom, yaw);
+    }
+
+    private void inspect() {
+        inspecting = true;
+        go(new BattleWeaponScreen(this, draft.role()));
+    }
+
+    /** Coming back from the weapon page lands on the slot it was opened from. */
+    @Override protected void setInitialFocus() {
+        if (inspecting && weapon.visible) setFocused(weapon);
+        else super.setInitialFocus();
+        inspecting = false;
     }
 
     private void choose(Action side) {
@@ -72,6 +113,8 @@ public final class BattleDeployScreen extends BattleScreen {
         nato.selected(draft.side == Action.NATO);
         edc.selected(draft.side == Action.EDC);
         spectate.selected(watching);
+        weapon.show(BattlePreview.label(draft.role(), view), BattlePreview.weapon(draft.role()));
+        soldier.visible = !watching;
         Component watchLabel = !view.ready() || view.spectatorCamera()
                 ? BattleTheme.text("deploy.spectate", "Spectate")
                 : BattleTheme.text("deploy.watch_hud", "Watch with HUD");
@@ -91,30 +134,43 @@ public final class BattleDeployScreen extends BattleScreen {
             text.append(view.spectatorCamera()
                     ? BattleTheme.text("deploy.camera", "Watch the bots fight with your Spectator camera.")
                     : BattleTheme.text("deploy.watch_risk", "You are not in Spectator mode, so your character stays in the world and can still be hurt. Broken Accord does not change your game mode."));
-        } else {
-            boolean attacking = draft.side == Action.NATO;
-            text.append(attacking
-                    ? BattleTheme.text("deploy.attack", "Attack: capture every sector before tickets or time run out.")
-                    : BattleTheme.text("deploy.defend", "Defend: hold a sector until NATO runs out of tickets or time."));
-            text.append("\n").append(BattleTheme.text("deploy.weapon", "Weapon: %s", attacking ? view.natoWeapon() : view.edcWeapon()));
-            text.append("\n").append(BattleTheme.text("deploy.fallback", "The kit falls back to a bow if a gun cannot be created."));
-            if (view.freeSlots() < 2) text.append("\n").append(BattleTheme.text("deploy.slots",
-                    "You have %s free inventory slots. Your kit waits until two are free.", view.freeSlots()));
+            text.append("\n\n");
+        } else if (view.freeSlots() < 2) {
+            text.append(BattleTheme.text("deploy.slots",
+                    "You have %s free inventory slots. Your kit waits until two are free.", view.freeSlots())).append("\n\n");
         }
-        text.append("\n\n").append(active
+        // The lasting effects come first, so small windows show them without scrolling.
+        if (!watching) text.append(BattleTheme.text("deploy.risk",
+                "Deployment moves you. Damage, gear and drops affect this save.")).append("\n\n");
+        if (!watching) text.append(draft.side == Action.NATO
+                ? BattleTheme.text("deploy.attack", "Attack: capture every sector before tickets or time run out.")
+                : BattleTheme.text("deploy.defend", "Defend: hold a sector until NATO runs out of tickets or time.")).append("\n");
+        text.append(active
                 ? BattleTheme.text("deploy.running", "This joins the battle already in progress.")
                 : BattleTheme.text("deploy.settings", "Starts with %s bots per side, %s NATO tickets and %s per sector.",
                         settings.botsPerSide(), settings.tickets(), BattleTheme.clock(settings.secondsPerSector())));
-        text.append("\n\n").append(BattleDetails.route(view));
-        if (!active) text.append(BattleTheme.text("deploy.spawn", "Spawns near the first sector are checked when you confirm. If they are blocked, nothing starts.")).append("\n");
-        text.append("\n").append(BattleTheme.text("deploy.world",
-                "Changes to this world (%s): combat damage is real, deploying teleports you, and issued equipment and dropped items stay in the save. Terrain is not built or restored.",
+        if (!active) text.append("\n").append(BattleTheme.text("deploy.spawn",
+                "Spawns near the first sector are checked when you confirm. If they are blocked, nothing starts."));
+        text.append("\n\n").append(BattleTheme.text("deploy.world",
+                "The battle uses the existing terrain in %s. No structures are built and the world is not restored afterwards.",
                 view.dimension()));
+        if (!watching) {
+            text.append("\n").append(BattleTheme.text("deploy.fallback", "The kit falls back to a bow if a gun cannot be created."));
+            text.append("\n\n").append(BattleTheme.text("deploy.cosmetic",
+                    "The soldier's helmet, vest and pouches are appearance only."));
+            if (BattlePreview.missing(draft.role())) text.append("\n").append(noModel());
+        }
         details.text(text);
+    }
+
+    static Component noModel() {
+        return BattleTheme.text("weapon.no_model", "The weapon's 3D model is not available here, so only its name is shown.");
     }
 
     @Override public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
-        BattleDetails.map(g, font, view().route(), left + 8, contentTop + 72, left + 8 + column, contentBottom);
+        // Watching has no soldier, so the map takes that space as well.
+        boolean watching = draft.side == Action.SPECTATE;
+        BattleDetails.map(g, font, view(), left + 8, mapTop, watching ? stageRight : left + 8 + column, contentBottom);
     }
 }

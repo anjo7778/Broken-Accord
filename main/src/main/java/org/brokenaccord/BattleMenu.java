@@ -34,7 +34,14 @@ public final class BattleMenu {
     public record View(UUID revision, String dimension, Stage stage, Settings settings, List<Point> route, Role role,
                        String natoWeapon, String edcWeapon, boolean ragdoll, boolean spectatorCamera,
                        int freeSlots, Objective objective, Result result, Map<Action,String> reasons,
-                       String message) {
+                       String message, boolean rifleKits) {
+        /** Legacy display-only views cannot opt into a modded item by changing their text. */
+        public View(UUID revision, String dimension, Stage stage, Settings settings, List<Point> route, Role role,
+                    String natoWeapon, String edcWeapon, boolean ragdoll, boolean spectatorCamera,
+                    int freeSlots, Objective objective, Result result, Map<Action,String> reasons, String message) {
+            this(revision, dimension, stage, settings, route, role, natoWeapon, edcWeapon, ragdoll,
+                    spectatorCamera, freeSlots, objective, result, reasons, message, false);
+        }
         public View {
             route = List.copyOf(route);
             reasons = Map.copyOf(reasons);
@@ -43,6 +50,7 @@ public final class BattleMenu {
             return ready() && previous != null && revision.equals(previous.revision())
                     && dimension.equals(previous.dimension()) && stage == previous.stage() && role == previous.role()
                     && route.equals(previous.route()) && spectatorCamera == previous.spectatorCamera()
+                    && rifleKits == previous.rifleKits()
                     && (freeSlots >= 2) == (previous.freeSlots() >= 2);
         }
         public boolean ready() { return stage != Stage.UNAVAILABLE; }

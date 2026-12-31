@@ -8,7 +8,7 @@ import net.minecraft.world.item.*;
 import net.neoforged.fml.ModList;
 
 /** Resolve TaCZ once. No classes from the optional jar occur in our signatures. */
-final class Weapons {
+public final class Weapons {
     private Method gun, gunId, load, chamber, mode, build, ammo, ammoId, count, buildAmmo;
     private Method operator, draw, shoot, bolt;
     private Object semi;
@@ -66,7 +66,21 @@ final class Weapons {
                 return new Kit(rifle, ammoStack, true);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
         }
+        return bowKit();
+    }
+
+    private static Kit bowKit() {
         return new Kit(new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32), false);
+    }
+
+    /** Detached display only. Never borrow the active battle's builder, counters, or inventory. */
+    public static ItemStack preview(BattleMenu.View view, BattleMenu.Role role,
+                                    net.minecraft.core.HolderLookup.Provider registries) {
+        if (view == null || !view.ready() || registries == null
+                || (role != BattleMenu.Role.NATO && role != BattleMenu.Role.EDC)) return ItemStack.EMPTY;
+        Side side = role == BattleMenu.Role.NATO ? Side.NATO : Side.EDC;
+        Kit display = view.rifleKits() ? new Weapons(registries).kit(side) : bowKit();
+        return display.weapon().copy();
     }
 
     private ResourceLocation id(String path) { return ResourceLocation.fromNamespaceAndPath("tacz", path); }

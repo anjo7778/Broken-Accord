@@ -88,7 +88,7 @@ final class MenuController {
         return new View(revision, p.level().dimension().location().toString(), active ? Stage.ACTIVE : result == null ? Stage.SETUP : Stage.RESULT,
                 settings, route, role, guns ? "M4A1 / bow fallback" : "Bow and arrows",
                 guns ? "AK-47 / bow fallback" : "Bow and arrows", ModList.get().isLoaded("activeragdoll"),
-                p.isSpectator(), free, active && sameLevel ? objective(match, p) : null, result, disabled, blocked);
+                p.isSpectator(), free, active && sameLevel ? objective(match, p) : null, result, disabled, blocked, guns);
     }
 
     Reply handle(ServerPlayer p, View previous, Action action, Settings requested) {
