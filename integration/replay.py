@@ -60,6 +60,21 @@ def capture(trace):
                         if result["deathTick"] <= last < end:
                             result["lastVerifiedTick"] = last
                             result["ticksToResult"] = end - result["deathTick"]
+                if (outcome == "incomplete" and "RAGDOLL First front changed or unavailable" in trace
+                        and trace.count("BA_CLIENT RAGDOLL failure ") == 1
+                        and 0 <= result.get("postFrames", -1) < 6):
+                    # This is the first observed sector change, not a wall-clock estimate.
+                    changes = re.findall(
+                        r"BA_CLIENT RAGDOLL failure expectedMatch=5 expectedSector=1 "
+                        r"lastVerifiedTick=(\d{1,10}) observed=Observation\[tick=(\d{1,10}), "
+                        r"match=5, sector=2, battleTick=(\d{1,10}), lastRound=-1, "
+                        r"winner=NONE, spectator=true, ", trace)
+                    if len(changes) == 1:
+                        last, observed, battle = map(int, changes[0])
+                        if result["deathTick"] <= last < observed and 0 < battle <= observed:
+                            result.update(capture="front-changed", lastVerifiedTick=last,
+                                          observedBattleTick=battle,
+                                          ticksToObservedChange=observed - result["deathTick"])
         return result
 
     subjects = re.findall(r"BA_CLIENT RAGDOLL subject=([a-f0-9-]{36}) id=(\d{1,10}) "

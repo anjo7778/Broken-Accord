@@ -37,6 +37,7 @@ import org.brokenaccord.HostedControlScene;
 import org.brokenaccord.HostedCombatScene;
 import org.brokenaccord.HostedPlayerCrossing;
 import org.brokenaccord.HostedDeployment;
+import org.brokenaccord.HostedDeadline;
 import org.brokenaccord.HostedGait;
 import org.brokenaccord.smoke.control.HostedCombatObservation;
 import org.brokenaccord.smoke.control.HostedRagdollControl;
@@ -67,7 +68,7 @@ public final class HostedClientSmoke {
         TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED,
         SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
-        MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
+        MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT, DEADLINE,
         ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING, GAIT, CAPACITY_LIMIT, DEPLOYMENT_SETUP, DEPLOYMENT_HUD, SQUAD_BATTLE, CAPACITY_BATTLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
@@ -112,6 +113,8 @@ public final class HostedClientSmoke {
     private static final boolean SQUAD_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_SQUAD_DEPLOY"));
     private static final boolean CAPACITY_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_CAPACITY"));
     private static HostedDeployment deployment;
+    private static final boolean DEADLINE_MODE = ISOLATED_MODE && "client".equals(System.getenv("BA_DEADLINE_MODE"));
+    private static HostedDeadline deadline;
     private static CompletableFuture<Reply> invalidDeployment;
     private static final HostedCombatObservation COMBAT = new HostedCombatObservation();
     private static volatile HostedCombatScene combatScene;
@@ -230,9 +233,9 @@ public final class HostedClientSmoke {
                 LOG.warn("BA_CLIENT failure frame unavailable", frameError);
             }
             step = Step.DONE;
-            if (scene != null || controlScene != null || combatScene != null || crossing != null || deployment != null || gait != null) {
+            if (deadline != null || scene != null || controlScene != null || combatScene != null || crossing != null || deployment != null || gait != null) {
                 try {
-                    (gait != null ? gait.abort(mc) : deployment != null ? deployment.abort() : crossing != null ? crossing.abort(mc)
+                    (deadline != null ? deadline.abort() : gait != null ? gait.abort(mc) : deployment != null ? deployment.abort() : crossing != null ? crossing.abort(mc)
                             : combatScene != null ? combatScene.closeAsync(false)
                             : controlScene != null ? controlScene.closeAsync() : scene.closeAsync()).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                             .whenComplete((unused, problem) -> mc.execute(() -> {
@@ -265,6 +268,7 @@ public final class HostedClientSmoke {
     private static void advance(Minecraft mc, Role role) throws IOException {
         if (!ISOLATED_MODE && run == 0 && EDITOR.tick(mc)) return;
         if (!ISOLATED_MODE && run == 0 && ACCESS.tick(mc, menu)) return;
+        if (deadline != null) deadline.requireHealthy();
         switch (step) {
             case TITLE -> {
                 if (!visible(mc, "BattleTitleScreen")) return;
@@ -276,7 +280,8 @@ public final class HostedClientSmoke {
                         .filter(key -> "key.brokenaccord.battle_menu".equals(key.getName())).findFirst().orElseThrow();
                 if (ISOLATED_MODE) {
                     Path home = mc.gameDirectory.toPath().toRealPath();
-                    require((GAIT_MODE ? !CONTROL_MODE && !COMBAT_MODE && !SQUAD_MODE && !CROSSING_MODE && !CAPACITY_MODE
+                    require((DEADLINE_MODE ? MODS && !GAIT_MODE && !CONTROL_MODE && !COMBAT_MODE && !SQUAD_MODE && !CROSSING_MODE && !CAPACITY_MODE
+                            : GAIT_MODE ? !CONTROL_MODE && !COMBAT_MODE && !SQUAD_MODE && !CROSSING_MODE && !CAPACITY_MODE
                             : CAPACITY_MODE ? !CONTROL_MODE && !COMBAT_MODE && !CROSSING_MODE && !SQUAD_MODE
                             : CROSSING_MODE ? !CONTROL_MODE && !COMBAT_MODE : MODS)
                             && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
@@ -711,8 +716,10 @@ public final class HostedClientSmoke {
                 require(view.stage() == Stage.SETUP && view.spectatorCamera() && view.allows(Action.SPECTATE)
                         && !view.allows(Action.NATO) && !view.allows(Action.EDC), "Spectator setup mismatch");
                 observerRoute = view.route();
-                if (ISOLATED_MODE) typeSetting(mc, "Bots per side", 8, DUEL.botsPerSide());
-                typeSetting(mc, "Seconds per sector", 120, (ISOLATED_MODE ? DUEL : OBSERVER).secondsPerSector());
+                if (DEADLINE_MODE) deadline = new HostedDeadline(mc, view, org.brokenaccord.client.ui.BattleUi::shownView);
+                var selected = DEADLINE_MODE ? HostedDeadline.SETTINGS : ISOLATED_MODE ? DUEL : OBSERVER;
+                if (ISOLATED_MODE) typeSetting(mc, "Bots per side", 8, selected.botsPerSide());
+                typeSetting(mc, "Seconds per sector", 120, selected.secondsPerSector());
                 next(Step.SHORT_CLOCK);
             }
             case SHORT_CLOCK -> {
@@ -729,7 +736,14 @@ public final class HostedClientSmoke {
                 require(view.stage() == (replay ? Stage.RESULT : Stage.SETUP)
                         && (!replay || view.revision().equals(firstResult)), "Premature round start");
                 // Both the selector and the footer say Spectate. press chooses the footer last.
-                press(mc, "Spectate", replay ? Step.REPLAY_ACTIVE : Step.CAMERA);
+                press(mc, "Spectate", DEADLINE_MODE ? Step.DEADLINE : replay ? Step.REPLAY_ACTIVE : Step.CAMERA);
+            }
+            case DEADLINE -> {
+                if (!visible(mc, "BattleResultScreen") || !paused(mc)) return;
+                boolean first = firstResult == null;
+                if (!deadline.result(mc, !first)) return;
+                press(mc, first ? "Replay" : "Return to world", first ? Step.REPLAY : Step.RETURN);
+                if (first && step == Step.REPLAY) firstResult = deadline.revision();
             }
             case CAMERA, REPLAY_ACTIVE -> {
                 // Arm during the soldiers' initial 20-tick cooldown. A full second of UI
@@ -858,6 +872,13 @@ public final class HostedClientSmoke {
             case RETURN -> {
                 if (!visible(mc, "") || mc.isPaused() || mc.player == null) return;
                 require(mc.player.isSpectator() && !BattleClient.pending(), "Return changed camera mode or left a write");
+                if (deadline != null) {
+                    deadline.finish();
+                    deadline = null;
+                    step = Step.DONE;
+                    mc.stop();
+                    return;
+                }
                 LOG.info("BA_CLIENT OBSERVER PASS ascent=true results=2 replay=1 issuedSlots=0");
                 mc.pauseGame(false);
                 next(Step.QUIT_WORLD);

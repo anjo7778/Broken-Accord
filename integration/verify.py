@@ -160,6 +160,8 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedDeployment",
                                          "org/brokenaccord/HostedCapacity",
                                          "org/brokenaccord/HostedGait",
+                                         "org/brokenaccord/HostedDeadline",
+                                         "org/brokenaccord/SectorDeadlineGameTest",
                                          "org/brokenaccord/HostedSquadDeployment",
                                          "org/brokenaccord/HostedSquadTrial",
                                          "org/brokenaccord/HostedLaneTrial",
@@ -471,11 +473,13 @@ def heavy(log):
 
 def smoke_outputs(build):
     scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
-              "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedSquadDeployment")
+              "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
+              "HostedSquadDeployment")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
         ordinary = build / "classes/java" / source_set / package
-        isolated = (*scenes, "HostedBotReload", "HostedSquadTrial", "HostedLaneTrial", "HostedLanePair")
+        isolated = (*scenes, "HostedBotReload", "HostedSquadTrial", "HostedLaneTrial", "HostedLanePair",
+                    "SectorDeadlineGameTest")
         require(not ordinary.exists() and not any(path for scene in isolated
                                                   for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")

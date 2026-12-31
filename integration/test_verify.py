@@ -103,6 +103,28 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn("ticksToResult", describe(trace.replace("lastRound=5", "lastRound=4")))
         self.assertNotIn("ticksToResult", describe(trace.replace("1029", "1034")))
 
+    def test_front_changed_during_replay(self):
+        failure = ("BA_CLIENT RAGDOLL failure expectedMatch=5 expectedSector=1 lastVerifiedTick=1475 "
+                   "observed=Observation[tick=1476, match=5, sector=2, battleTick=220, lastRound=-1, "
+                   "winner=NONE, spectator=true, confirmed=16]\n")
+        trace = (failure + "BA_CLIENT RAGDOLL sampling confirmedPolled=16 eligible=1 "
+                 "rejected={PRE_OVERLAP=15} deathTick=1462 postFrames=5\n"
+                 "BA_CLIENT RAGDOLL transition id=2712 readEndUs=60476\n"
+                 "BA_CLIENT FAIL RAGDOLL First front changed or unavailable")
+        row = describe(trace)
+        self.assertEqual((row["capture"], row["ticksToObservedChange"], row["observedBattleTick"],
+                          row["lastVerifiedTick"], row["postFrames"]), ("front-changed", 14, 220, 1475, 5))
+        self.assertFalse(matched(row))
+        for invalid in (failure + trace, trace.replace("match=5", "match=6"),
+                        trace.replace("sector=2", "sector=-1"), trace.replace("1475", "1476"),
+                        trace.replace("1462", "1476"), trace.replace("postFrames=5", "postFrames=6"),
+                        trace.replace("spectator=true", "spectator=false"),
+                        trace.replace("First front changed", "Other failure")):
+            summary = describe(invalid)
+            self.assertEqual(summary["capture"], "incomplete")
+            self.assertNotIn("ticksToObservedChange", summary)
+            self.assertFalse(matched(summary))
+
     def test_overlap_pairs(self):
         first = ("BA_CLIENT REPLAY_OVERLAP id=8 deathTick=33 pre=0 tick=30 dtUs=-96000 status=PRE_OVERLAP "
                  "neighbor=7 dx=0 dy=0 neighborState=live\n")
@@ -139,6 +161,43 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(soak_errors(["[Render thread/ERROR] Narrator", "java.lang.UnsatisfiedLinkError"]),
                          ["BA_SOAK_ERROR phase=startup hints=linkage,narrator"])
         self.assertEqual(len(soak_errors(lines * 10)), 12)
+
+    def test_packaged_errors_across_reopen(self):
+        lines = [
+            "BA_SOAK_START match=1 role=NATO", "BA_SOAK_PHASE ACTIVE",
+            "[Server thread/ERROR] failed to send packet private",
+            "java.nio.channels.ClosedChannelException: private",
+            "    at io.netty.channel.local.LocalChannel.doWrite(LocalChannel.java:1)",
+            "BA_SOAK_RESULT match=1", "BA_SOAK_LIVE audit=clean held=16",
+            "[Render thread/ERROR] disconnect private", "BA_SOAK_PHASE QUIT",
+            "java.nio.channels.ClosedChannelException", "BA_SOAK_PHASE REOPEN",
+            "[Worker private/ERROR] failed to save private", "    at java.nio.channels.FileChannel.write",
+            "[Server thread/WARN] io.netty.channel", "BA_SOAK_START match=2 role=EDC",
+            "BA_SOAK_PHASE RESULT", "[Netty Local Client IO #1/ERROR] private",
+            "[Render thread/INFO] java.nio.channels.ClosedChannelException",
+            "BA_SOAK_PREFLIGHT rounds=2", "[Server thread/FATAL] stopping server"]
+        self.assertEqual(soak_errors(lines), [
+            "BA_SOAK_ERROR phase=active hints=closed-channel,packet,transport lastMatch=1 thread=server",
+            "BA_SOAK_ERROR phase=clean hints=disconnect lastMatch=1 thread=render",
+            "BA_SOAK_ERROR phase=reopen hints=file-channel,storage lastMatch=1 thread=worker",
+            "BA_SOAK_ERROR phase=result hints=other lastMatch=2 thread=netty",
+            "BA_SOAK_ERROR phase=preflight hints=server-stop lastMatch=2 thread=server"])
+
+    def test_interleaved_packaged_shutdown(self):
+        trace = ["BA_SOAK_START match=1 role=NATO", "BA_SOAK_PHASE PAUSE", "BA_SOAK_PHASE RETURN_CLICK",
+                 "BA_SOAK_PHASE SERVER_STOPPING", "[Server thread/ERROR] private",
+                 "java.nio.channels.ClosedChannelException", "BA_SOAK_PHASE QUIT",
+                 "BA_SOAK_PHASE SERVER_STOPPED", "[Render thread/ERROR] private",
+                 "BA_SOAK_PHASE SAVE_CLOSED", "[Server thread/ERROR] private",
+                 "BA_SOAK_PHASE OPEN_SAVE", "[Worker-1/ERROR] private",
+                 "BA_SOAK_PHASE LOADING", "BA_SOAK_PHASE READY", "BA_SOAK_START match=2 role=EDC",
+                 "BA_SOAK_PHASE DONE", "BA_SOAK_PHASE PRIVATE_VALUE", "[private/ERROR] private"]
+        self.assertEqual(soak_errors(trace), [
+            "BA_SOAK_ERROR phase=return_click hints=closed-channel lastMatch=1 thread=server lastServerPhase=server_stopping",
+            "BA_SOAK_ERROR phase=quit hints=other lastMatch=1 thread=render lastServerPhase=server_stopped",
+            "BA_SOAK_ERROR phase=save_closed hints=other lastMatch=1 thread=server lastServerPhase=server_stopped",
+            "BA_SOAK_ERROR phase=open_save hints=other lastMatch=1 thread=worker",
+            "BA_SOAK_ERROR phase=done hints=other lastMatch=2 thread=other"])
 
     def test_gunplay_api(self):
         with tempfile.TemporaryDirectory() as tmp, patch("verify.subprocess.run") as javap:
@@ -225,12 +284,13 @@ class EvidenceTests(unittest.TestCase):
                         "control/HostedRagdollStatus", "control/HostedRagdollStatus$Sink",
                         "control/HostedCombatObservation", "control/CombatReview",
                         "HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
-                        "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedSquadDeployment")
+                        "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
+                        "HostedSquadDeployment")
             for name in expected:
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene",
                                                      "HostedControlScene", "HostedCombatScene",
                                                      "HostedPlayerCrossing", "HostedDeployment",
-                                                     "HostedCapacity", "HostedGait", "HostedSquadDeployment",
+                                                     "HostedCapacity", "HostedGait", "HostedDeadline", "HostedSquadDeployment",
                                                      "smoke/HostedDeployment") else isolated
                 path = folder / f"{name}.class"
                 path.parent.mkdir(exist_ok=True)
@@ -251,7 +311,8 @@ class EvidenceTests(unittest.TestCase):
                 leaked.rmdir()
                 for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
                               "HostedCombatScene", "HostedPlayerCrossing", "HostedBotReload",
-                              "HostedDeployment", "HostedCapacity", "HostedGait", "HostedSquadDeployment",
+                              "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
+                              "SectorDeadlineGameTest", "HostedSquadDeployment",
                               "HostedSquadTrial", "HostedLaneTrial", "HostedLanePair"):
                     nested = leaked.parent / f"{scene}$Placement.class"
                     nested.touch()

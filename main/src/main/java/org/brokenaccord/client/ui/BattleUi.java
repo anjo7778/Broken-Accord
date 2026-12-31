@@ -54,6 +54,9 @@ public final class BattleUi {
     /** Live presentation setting for the physical client's soldier renderer. */
     public static boolean reducedMotion() { return BattleOptions.reducedMotion; }
 
+    /** The immutable view shared by the local screens and HUD. Does not request a new server read. */
+    public static org.brokenaccord.BattleMenu.View shownView() { return BattleFeed.view(); }
+
     public static Screen title() { return new BattleTitleScreen(); }
     public static Screen setup(Screen parent) { return new BattleSetupScreen(parent); }
 

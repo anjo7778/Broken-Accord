@@ -38,6 +38,13 @@ def soak_errors(lines):
         "linkage": ("unsatisfiedlinkerror", "noclassdeffounderror", "nosuchmethoderror"),
         "audio": ("openal", "soundengine"),
         "network": ("authlib", "sessionserver", "unknownhostexception", "connectexception"),
+        "closed-channel": ("closedchannelexception",),
+        "packet": ("failed to send packet", "sending packet", "packetlistener", "packethandler",
+                   "network.connection", "connection.send", "packetencoder", "packetdecoder"),
+        "transport": ("io.netty.", "localchannel", "channelpipeline", "networkmanager"),
+        "disconnect": ("disconnect", "closing connection", "connection closed"),
+        "server-stop": ("stopserver", "stop server", "shutting down server", "stopping server"),
+        "file-channel": ("filechannel", "regionfile", "chunkstorage", "ioworker", "filedispatcher"),
         "graphics": ("opengl", "glfw", "shader"),
         "resource": ("texture", "resourcepack", "resource reload"),
         "storage": ("saving world", "failed to save", "level.dat"),
@@ -45,26 +52,54 @@ def soak_errors(lines):
         "compat": ("tacz", "activeragdoll"),
     }
     rows = []
-    phase, current = "startup", None
+    phase, current, match, server = "startup", None, None, None
+    phases = {"TITLE", "LOADING", "READY", "ACTIVE", "RESULT", "QUIT", "REOPEN", "DONE",
+              "PAUSE", "RETURN_CLICK", "SAVE_CLOSED", "OPEN_SAVE", "PREFLIGHT"}
     for line in lines:
-        if "BA_SOAK_COMPLETE " in line:
+        # A phase marker describes the last observed callback, not the exact time of disconnect.
+        # Plain stdout markers also end an exception block even without a log level.
+        if "BA_SOAK_" in line:
+            current = None
+        marker = re.search(r"\bBA_SOAK_PHASE ([A-Z_]{1,32})(?=\s|$)", line)
+        # Server lifecycle reports may arrive between two client observations.
+        if marker and marker[1] in ("SERVER_STOPPING", "SERVER_STOPPED"):
+            server = marker[1].lower()
+        elif marker and marker[1] in phases:
+            phase = marker[1].lower()
+            if phase in ("loading", "open_save", "ready"):
+                server = None
+        elif "BA_SOAK_PREFLIGHT rounds=" in line:
+            phase = "preflight"
+        elif "BA_SOAK_COMPLETE " in line:
             phase = "shutdown"
         elif "BA_SOAK_LOADED " in line:
             phase = "loaded"
         elif "BA_SOAK_START " in line:
             phase = "battle"
+            start = re.search(r"\bBA_SOAK_START match=(\d{1,6}) role=(?:NATO|EDC)\s*$", line)
+            match = start[1] if start else None
+        elif "BA_SOAK_RESULT " in line:
+            phase = "result"
+        elif "BA_SOAK_LIVE audit=clean " in line:
+            phase = "clean"
         if re.search(r"/(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\]", line):
             current = None
             if "/ERROR]" in line or "/FATAL]" in line:
                 if len(rows) == 12:
                     break
                 current = set()
-                rows.append((phase, current))
+                # Only report fixed categories. Never echo logger names, paths or messages.
+                thread = re.search(r"\[(Render|Server|Netty|Worker)\b[^/\]]{0,64}/(?:ERROR|FATAL)\]", line)
+                origin = thread[1].lower() if thread else "other"
+                context = f" lastMatch={match} thread={origin}" if match else ""
+                if server:
+                    context += f" lastServerPhase={server}"
+                rows.append((phase, current, context))
         if current is not None:
             lower = line.lower()
             current.update(key for key, terms in rules.items() if any(term in lower for term in terms))
-    return [f"BA_SOAK_ERROR phase={stage} hints={','.join(sorted(tags)) or 'other'}"
-            for stage, tags in rows]
+    return [f"BA_SOAK_ERROR phase={stage} hints={','.join(sorted(tags)) or 'other'}{context}"
+            for stage, tags, context in rows]
 
 
 if __name__ == "__main__":
