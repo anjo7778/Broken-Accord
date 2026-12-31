@@ -252,7 +252,7 @@ public final class BrokenAccord {
             if (player.isSpectator()) battle.spectate(player);
             else battle.watchers.add(player.getUUID());
         }
-        return ok(source, "NATO attacks. " + battle.status());
+        return ok(source, "NATO attacks. " + battle.round.status());
     }
 
     private int join(CommandSourceStack source, ServerPlayer p, Side team) {

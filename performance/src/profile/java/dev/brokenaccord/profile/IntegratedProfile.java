@@ -24,6 +24,8 @@ public final class IntegratedProfile {
     // A short Survival check must never satisfy the five-minute scale comparison.
     private static final int SECONDS = "60".equals(System.getenv("BA_PROFILE_SECONDS")) ? 60 : 300;
     private volatile Sample active;
+    private final SpectatorDiagnostic diagnostic =
+            SpectatorDiagnostic.enabled() ? new SpectatorDiagnostic() : null;
 
     public IntegratedProfile() {
         var bus = NeoForge.EVENT_BUS;
@@ -32,6 +34,10 @@ public final class IntegratedProfile {
         bus.addListener(EventPriority.LOWEST, this::post);
         bus.addListener(this::frame);
         bus.addListener(this::stopping);
+        if (diagnostic != null) {
+            bus.addListener(diagnostic::client);
+            bus.addListener(diagnostic::server);
+        }
     }
 
     private void commands(RegisterCommandsEvent event) {
@@ -118,6 +124,7 @@ public final class IntegratedProfile {
     private void finish(Sample sample, String reason) {
         active = null;
         sample.report(reason);
+        if (diagnostic != null) diagnostic.finished(reason);
     }
 
     // 0.1 ms bins with overflow at 10 seconds. Space stays fixed regardless of FPS.

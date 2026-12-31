@@ -47,10 +47,11 @@ class ProfileEvidence(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def invoke(self, script, *args, repeat=1, failure=None):
+    def invoke(self, script, *args, repeat=1, failure=None, automatic=False):
         env = dict(os.environ, BA_PROFILE_MODE="spectator", BA_PROFILE_FIXTURE="fixture",
                    BA_PROFILE_CAMERA="fixed", BA_PROFILE_RENDERER="fixture", BA_PROFILE_ROLE="spectator",
-                   BA_PROFILE_BOTS="8", BA_PROFILE_REPEAT=str(repeat), BA_PROFILE_SECONDS="300",
+                   BA_PROFILE_BOTS="8", BA_PROFILE_REPEAT=str(repeat), BA_PROFILE_SECONDS="60" if automatic else "300",
+                   BA_PROFILE_DRIVE="spectator-8" if automatic else "",
                    BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER="none")
         run = subprocess.run([sys.executable, HERE / script, *args], cwd=self.root, env=env,
                              capture_output=True, text=True, timeout=20)
@@ -88,6 +89,22 @@ class ProfileEvidence(unittest.TestCase):
         row = example("baseline", 1)
         row["battle"]["watcherSeconds"] = 1
         self.record(row, failure="Observed role")
+
+    def test_automatic_spectator(self):
+        log = self.root / "automatic.log"
+        for variant in VARIANTS:
+            row = example(variant, 1) | dict(seed="21010074", dimension="minecraft:overworld",
+                                            requestedSeconds=60, seconds=60.01)
+            row["battle"]["spectatorSeconds"] = 60
+            log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
+            result = self.invoke("check-profile.py", variant, log, automatic=True)
+            self.assertIn("BA_PROFILE_DIAGNOSTIC_ONLY", result)
+            self.invoke("check-profile.py", variant, log, self.root / "forbidden.json",
+                        automatic=True, failure="Unexpected automatic spectator window")
+            row["seed"] = "99"
+            log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
+            self.invoke("check-profile.py", variant, log, automatic=True,
+                        failure="Unexpected automatic spectator window")
 
     def test_paired_evidence(self):
         files = [self.record(example(v, r), r) for v in VARIANTS for r in range(1, 4)]

@@ -33,15 +33,17 @@ class EvidenceTests(unittest.TestCase):
             package = Path("org/brokenaccord/smoke")
             isolated = build / "clientSmoke/classes" / package
             isolated.mkdir(parents=True)
-            for name in ("HostedClientSmoke", "FrameReview"):
+            expected = ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks")
+            for name in expected:
                 path = isolated / f"{name}.class"
+                path.parent.mkdir(exist_ok=True)
                 with self.assertRaisesRegex(ValueError, name):
                     verify.smoke_outputs(build)
                 path.touch()
                 with self.assertRaisesRegex(ValueError, name):
                     verify.smoke_outputs(build)
                 path.write_bytes(b"fixture")
-            self.assertEqual(set(verify.smoke_outputs(build)), {"HostedClientSmoke", "FrameReview"})
+            self.assertEqual(set(verify.smoke_outputs(build)), set(expected))
             for source_set in ("main", "test"):
                 leaked = build / "classes/java" / source_set / package
                 leaked.mkdir(parents=True)
@@ -102,7 +104,7 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 60)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 70)
             path = directory / "TEST-equipment.KitCatalogTest.xml"
             baseline = path.read_text()
             path.write_text(baseline.replace('skipped="0"', 'skipped="1"'))

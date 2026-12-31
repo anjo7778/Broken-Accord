@@ -12,19 +12,28 @@ def lifecycleEvidence = layout.buildDirectory.file('reports/brokenaccord/lifecyc
 // The smoke driver is type-checked by check and never packaged. Only the isolated
 // Actions client run needs it on the mod classpath for event discovery.
 def smoke = providers.gradleProperty('baClientSmoke').isPresent()
-def smokeHome = null
-if (smoke) {
+def profile = providers.gradleProperty('baProfile').isPresent()
+if (smoke && profile) {
+    throw new GradleException('Use separate jobs for baClientSmoke and baProfile')
+}
+def hostedHome = null
+if (smoke || profile) {
     def root = System.getenv('RUNNER_TEMP')
-    def folder = System.getenv('BA_CLIENT_HOME')
-    if (System.getenv('GITHUB_ACTIONS') != 'true' || !root || !folder) {
-        throw new GradleException('The graphical check requires an isolated GitHub Actions workspace')
+    def folder = System.getenv(profile ? 'BA_PROFILE_HOME' : 'BA_CLIENT_HOME')
+    def prefix = profile ? 'ba-profile-home-' : 'ba-client-'
+    if (System.getenv('GITHUB_ACTIONS') != 'true' || System.getenv('RUNNER_ENVIRONMENT') != 'github-hosted' ||
+            !root || !folder) {
+        throw new GradleException('The graphical check requires an isolated GitHub-hosted Actions workspace')
     }
-    smokeHome = file(folder).canonicalFile
-    if (smokeHome.parentFile != file(root).canonicalFile || !smokeHome.name.startsWith('ba-client-') ||
-            new File(smokeHome, 'saves').exists()) {
+    hostedHome = file(folder).canonicalFile
+    if (hostedHome.parentFile != file(root).canonicalFile || !hostedHome.name.startsWith(prefix) ||
+            !hostedHome.isDirectory() || new File(hostedHome, 'saves').exists()) {
         throw new GradleException('Expected a fresh client directory in runner temporary storage')
     }
+}
+if (smoke) {
     sourceSets.main.java.srcDir 'src/clientSmoke/java'
+    sourceSets.main.java.srcDir '../accessibility/src/clientSmoke/java'
 }
 
 def compatDir = providers.gradleProperty('compatDir')
@@ -34,9 +43,11 @@ neoForge {
     runs {
         client {
             client()
-            if (smoke) {
-                gameDirectory = smokeHome
+            if (smoke || profile) {
+                gameDirectory = hostedHome
                 programArguments = ['--width', '1280', '--height', '720']
+            }
+            if (smoke) {
                 systemProperty 'brokenaccord.clientSmoke', 'true'
                 systemProperty 'brokenaccord.expectCompat', compatDir.isPresent().toString()
             }
@@ -86,6 +97,7 @@ if (!smoke) {
     def compileClientSmoke = tasks.register('compileClientSmoke', JavaCompile) {
         dependsOn classes
         source fileTree('src/clientSmoke/java') { include '**/*.java' }
+        source fileTree('../accessibility/src/clientSmoke/java') { include '**/*.java' }
         classpath = sourceSets.main.output + sourceSets.main.compileClasspath
         destinationDirectory = layout.buildDirectory.dir('clientSmoke/classes')
         javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }

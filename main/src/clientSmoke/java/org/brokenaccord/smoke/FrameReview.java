@@ -13,7 +13,12 @@ public final class FrameReview {
     private FrameReview() {}
 
     public static void main(String[] args) throws Exception {
-        if (!"true".equals(System.getenv("GITHUB_ACTIONS")) || args.length != 19)
+        if (!"true".equals(System.getenv("GITHUB_ACTIONS"))) throw new IllegalStateException("Actions only");
+        if (args.length == 25 && "--layouts".equals(args[0])) {
+            for (int i = 1; i < args.length; i++) layout(Path.of(args[i]));
+            return;
+        }
+        if (args.length != 19)
             throw new IllegalArgumentException("Expected the 19 hosted smoke frames");
         int[] previous = null;
         for (String file : args) {
@@ -40,9 +45,35 @@ public final class FrameReview {
                 }
             }
             if (max - min < 32) throw new IllegalStateException("Blank smoke frame " + name);
-            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            if (!ImageIO.write(preview, "jpg", bytes)) throw new IllegalStateException("No JPEG encoder");
-            System.out.println("BA_FRAME " + name + " " + Base64.getEncoder().encodeToString(bytes.toByteArray()));
+            printPreview("BA_FRAME", name, preview);
         }
+    }
+
+    private static void layout(Path path) throws Exception {
+        String name = path.getFileName().toString();
+        var dimensions = java.util.regex.Pattern.compile("access-([0-9]+)x([0-9]+)-g([234])-[a-z]+[.]png").matcher(name);
+        if (!dimensions.matches()) throw new IllegalArgumentException("Invalid layout name " + name);
+        int width = Integer.parseInt(dimensions.group(1));
+        int height = Integer.parseInt(dimensions.group(2));
+        int scale = Integer.parseInt(dimensions.group(3));
+        BufferedImage frame = ImageIO.read(path.toFile());
+        if (frame == null || frame.getWidth() != width || frame.getHeight() != height)
+            throw new IllegalStateException("Incorrect layout screenshot dimensions " + name);
+        BufferedImage preview = new BufferedImage(Math.ceilDiv(width, scale), Math.ceilDiv(height, scale),
+                BufferedImage.TYPE_INT_RGB);
+        for (int y = 0; y < preview.getHeight(); y++) {
+            for (int x = 0; x < preview.getWidth(); x++) {
+                int px = (2 * x + 1) * width / (2 * preview.getWidth());
+                int py = (2 * y + 1) * height / (2 * preview.getHeight());
+                preview.setRGB(x, y, frame.getRGB(px, py));
+            }
+        }
+        printPreview("BA_LAYOUT", name, preview);
+    }
+
+    private static void printPreview(String label, String name, BufferedImage preview) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        if (!ImageIO.write(preview, "jpg", bytes)) throw new IllegalStateException("No JPEG encoder");
+        System.out.println(label + " " + name + " " + Base64.getEncoder().encodeToString(bytes.toByteArray()));
     }
 }

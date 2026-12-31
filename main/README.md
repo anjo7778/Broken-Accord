@@ -4,7 +4,7 @@
 
 ## Start from the menu
 
-The [client interface](MENU.md) compiled in [hosted CI](https://github.com/anjo7778/Broken-Accord/actions/runs/52916485570/job/163826120689). The [standalone](https://github.com/anjo7778/Broken-Accord/actions/runs/52918423750/job/163832467179) and [modded](https://github.com/anjo7778/Broken-Accord/actions/runs/52918423750/job/163832467764) development clients reached deployment and manual stop for each side and HUD-only watching. These runs used automated controls. A complete player match and packaged playtest remain open. Commands remain available.
+The [client interface](MENU.md) compiled in [hosted CI](https://github.com/anjo7778/Broken-Accord/actions/runs/52916485570/job/163826120689). The [standalone](https://github.com/anjo7778/Broken-Accord/actions/runs/52920127493/job/163837947473) and [modded](https://github.com/anjo7778/Broken-Accord/actions/runs/52920127493/job/163837948091) development clients reached deployment and manual stop for each side and HUD-only watching. These runs used automated controls. A complete player match and packaged playtest remain open. Commands remain available.
 
 1. Select **Play Broken Accord** and choose **Quick demo world** for a new flat Survival save with commands enabled. You can also select or create a Minecraft world. Back up existing saves before playing. Deployment moves your character and combat can change your inventory and world.
 2. Confirm the battle settings with **Choose side**. Keep **NATO rifleman** for the first match and press **Deploy**. Before deployment you can back out, move to clearer terrain and reopen setup with **B**.
@@ -17,7 +17,7 @@ For AI vs AI, choose **Watch with HUD** in Survival. You remain vulnerable. For 
 Use a disposable single-player world on Easy, Normal or Hard. Start on flat, clear ground in an area with at least 25 blocks of clear space behind you and 55 ahead. Stand at the first objective and face the direction of attack. Leave two inventory slots empty and select an empty hotbar slot if convenient.
 
 1. Run `/ba play` in Survival. With no existing battle or plan, this creates two sectors 32 blocks apart with 8 bots on each side, 30 NATO tickets and 120 seconds per sector. It deploys you beside your NATO squad facing the first objective. The squad advances on its own.
-2. With TaCZ and its default pack, take the M4A1 and 30 spare rounds. Without them, use the bow and 32 arrows. Your items stay in their slots. If your inventory was full, free two slots and use `/ba supply`.
+2. With TaCZ and its default pack, take the M4A1 and 30 spare rounds. Without them, use the bow and 32 arrows. Your items stay in their slots. If you were holding something, look for the newly issued weapon in the slot named in chat and select it. If your inventory was full, free two slots and use `/ba supply`.
 3. Follow the HUD bearing and distance to the white ring. Hold it with your allies until NATO takes the sector. Move on foot to the next point or choose `/ba deploy` to teleport to your new spawn. EDC fights on its own.
 4. After death, respawn normally. The mod remembers your side for this battle and redeploys you in the same dimension if space is clear. Riflemen receive a fresh kit when vanilla death drops are enabled. With `keepInventory` enabled you keep the original kit. Existing drops remain subject to world rules.
 

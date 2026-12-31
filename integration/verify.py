@@ -25,6 +25,7 @@ JUNIT_MINIMUMS = {
     "battlefield.BattlefieldPlanTest": 7, "battlefield.PresetTest": 4,
     "battlefield.SpawnPreviewTest": 4, "infantry.InfantryTacticsTest": 14,
     "infantry.SquadOrdersTest": 6,
+    "client.editor.BattlefieldDraftTest": 10,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
 }
 
@@ -71,6 +72,8 @@ def inspect_jar(project):
     prefix = "org/brokenaccord/" if main else "dev/brokenaccord/performance/"
     classes = (("BrokenAccord", "Soldier", "Battle", "Weapons", "ShotPolicy", "Rifleman",
                 "BattleMenu", "MenuController", "client/BattleClient", "client/ui/BattleUi",
+                "client/editor/BattlefieldEditorScreen", "client/editor/BattlefieldMap",
+                "client/editor/BattlefieldDraft", "client/editor/EditorGateway",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
                ("TargetingApi", "TargetingEngine", "PerformancePolicy", "TargetSearch",
                 "TacticalPlan", "VisibilityMemo"))
@@ -221,7 +224,7 @@ def smoke_outputs(build):
         require(not (build / "classes/java" / source_set / package).exists(),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
-    for name in ("HostedClientSmoke", "FrameReview"):
+    for name in ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks"):
         path = build / "clientSmoke/classes" / package / f"{name}.class"
         require(path.is_file() and path.stat().st_size > 0,
                 f"Missing compileClientSmoke output for {name}")

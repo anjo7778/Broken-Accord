@@ -19,6 +19,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import org.brokenaccord.BattleMenu.*;
 import org.brokenaccord.client.BattleClient;
+import org.brokenaccord.smoke.accessibility.HostedMenuChecks;
 import org.slf4j.Logger;
 
 /** GitHub Actions development client only. Drives real widgets and observes the local server. */
@@ -28,6 +29,7 @@ public final class HostedClientSmoke {
     private enum Step { TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, MENU, END, STOPPED, DONE }
     private static final Role[] ROLES = { Role.NATO, Role.EDC, Role.SPECTATE };
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
+    private static final HostedMenuChecks ACCESS = new HostedMenuChecks();
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
     private static long visibleSince;
@@ -61,6 +63,7 @@ public final class HostedClientSmoke {
     }
 
     private static void advance(Minecraft mc, Role role) throws IOException {
+        if (run == 0 && ACCESS.tick(mc, menu)) return;
         switch (step) {
             case TITLE -> {
                 if (!visible(mc, "BattleTitleScreen")) return;
@@ -70,6 +73,7 @@ public final class HostedClientSmoke {
                         "Unexpected gameplay mods");
                 menu = Arrays.stream(mc.options.keyMappings)
                         .filter(key -> "key.brokenaccord.battle_menu".equals(key.getName())).findFirst().orElseThrow();
+                if (ACCESS.beginTitle(mc)) return;
                 var conflicts = Arrays.stream(mc.options.keyMappings).filter(k -> k != menu && k.same(menu))
                         .map(KeyMapping::getName).toList();
                 LOG.info("BA_CLIENT binding={} conflicts={}", menu.getDefaultKey().getName(), conflicts);
@@ -86,6 +90,7 @@ public final class HostedClientSmoke {
                         && view.settings().equals(Settings.DEFAULT) && view.ragdoll() == MODS,
                         "Unexpected setup " + view);
                 require(!mc.player.isCreative() && !mc.player.isSpectator(), "Expected Survival");
+                if (run == 0 && ACCESS.beginSetup(view)) return;
                 initialFree = view.freeSlots();
                 press(mc, "Choose side", Step.SIDE);
             }
@@ -108,6 +113,7 @@ public final class HostedClientSmoke {
                 int expected = role == Role.SPECTATE ? 0 : 2;
                 require(initialFree - view.freeSlots() == expected, "Unexpected issued slots " + view.freeSlots());
                 if (expected > 0 && !kitVisible(mc)) return;
+                if (run == 0) ACCESS.accepted();
                 LOG.info("BA_CLIENT role={} sector={} issuedSlots={} pausedSetup=true", role, view.objective().sector(), expected);
                 capture(mc);
                 KeyMapping.click(menu.getDefaultKey());
@@ -187,8 +193,12 @@ public final class HostedClientSmoke {
         }
         if (chosen == null || chosen.getTooltip() != null || !chosen.active || !chosen.visible) return;
         capture(mc);
-        require(mc.screen.mouseClicked(chosen.getX() + chosen.getWidth() / 2.0,
-                chosen.getY() + chosen.getHeight() / 2.0, 0), "Click not handled for " + label);
+        if (run == 0 && (step == Step.TITLE || step == Step.PLAY || step == Step.SETUP || step == Step.CONFIRM)) {
+            ACCESS.enter(mc, chosen);
+        } else {
+            require(mc.screen.mouseClicked(chosen.getX() + chosen.getWidth() / 2.0,
+                    chosen.getY() + chosen.getHeight() / 2.0, 0), "Click not handled for " + label);
+        }
         next(following);
     }
 

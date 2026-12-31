@@ -97,7 +97,9 @@ final class MenuController {
             return new Reply(false, live, "Battle, location or deployment conditions changed. Review the updated preview.");
         if (!live.allows(action)) return new Reply(false, live, live.reason(action));
 
-        var source = p.createCommandSourceStack();
+        // The menu and HUD already show deployment and objective state. Keep the supply
+        // message with the issued slot, without echoing every command acknowledgement.
+        var source = p.createCommandSourceStack().withSuppressedOutput();
         Battle match = BrokenAccord.battle;
         boolean start = match == null;
         if (start && (requested == null || !requested.problem().isEmpty()))

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# One fresh hosted job per variant. This diagnostic never writes a five-minute M3 record.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
+variant=${1:?expected baseline, lithium, targeting or both}
+case "$variant" in baseline|lithium|targeting|both) ;; *) exit 2 ;; esac
+[[ ${BA_OPTIONAL_OPTIMIZER:-none} == none && ${BA_TARGET_OWNER:-builtin} == builtin ]]
+export BA_PROFILE_HOME BA_PROFILE_DRIVE=spectator-8 BA_PROFILE_MODE=spectator BA_PROFILE_SECONDS=60
+export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
+BA_PROFILE_HOME=$(mktemp -d "${RUNNER_TEMP:?}/ba-profile-home-XXXXXXXX")
+bash performance/ci/stage-profile.sh "$variant"
+mods="$RUNNER_TEMP/ba-profile-$variant"
+out="$PWD/evidence/spectator-$variant"
+mkdir -p "$PWD/evidence"
+mkdir "$out"
+cat > "$BA_PROFILE_HOME/options.txt" <<'OPTIONS'
+version:3955
+onboardAccessibility:false
+pauseOnLostFocus:false
+renderDistance:5
+simulationDistance:5
+guiScale:2
+maxFps:30
+enableVsync:false
+tutorialStep:none
+OPTIONS
+log="$BA_PROFILE_HOME/profile.log"
+rc=0
+(
+    cd main
+    timeout -k 30s 16m xvfb-run -a -s '-screen 0 1280x720x24' bash gradlew --no-daemon \
+        --max-workers=2 -PbaProfile -PcompatDir="$mods" runClient
+) > "$log" 2>&1 || rc=$?
+grep -E 'BA_SPECTATOR_|BA_PROFILE_' "$log" | tee "$out/trace.log" || true
+if (( rc != 0 )) || grep -q 'BA_SPECTATOR_FAILED' "$log" ||
+        ! grep -Fq 'BA_SPECTATOR_DONE bots=8 sectors=4 warmup=200' "$log"; then
+    grep -Ei 'error:|exception|outofmemory|failure:|^\* What went wrong:|^> |xvfb-run:' "$log" | tail -35 || true
+    echo "::error::Incomplete spectator diagnostic ($variant, exit $rc)"
+    exit 1
+fi
+python3 -B performance/ci/check-profile.py "$variant" "$log" | tee "$out/validation.log"
+echo "Hosted 60-second spectator diagnostic passed ($variant). No M3 acceptance." >> "$GITHUB_STEP_SUMMARY"

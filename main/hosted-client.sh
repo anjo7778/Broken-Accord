@@ -34,7 +34,7 @@ OPTIONS
 rc=0
 (
   cd main
-  timeout -k 30s 16m xvfb-run -a -s '-screen 0 1280x720x24' bash gradlew --no-daemon \
+  timeout -k 30s 16m xvfb-run -a -s '-screen 0 2048x1152x24' bash gradlew --no-daemon \
     --max-workers=2 -PbaClientSmoke "${args[@]}" runClient
 ) > "$BA_CLIENT_HOME/launch.log" 2>&1 || rc=$?
 # Publish only the driver trace and its own frames, never the save, downloaded mods or raw launcher log.
@@ -54,5 +54,20 @@ for image in 0-TITLE 0-PLAY 0-{SETUP,CONFIRM,ACTIVE,MENU,END} {1,2}-{SETUP,SIDE,
 done
 echo "::group::Smoke frame previews for remote review"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java "${review[@]}"
+echo "::endgroup::"
+grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=24 cancellations=12 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
+grep -Fq 'BA_CLIENT ACCESS UNSUPPORTED 1280x720-g4 calculatedMax=3 separateCase=1920x1080-g4' "$output/steps.log" || exit 1
+layouts=()
+for size in 1280x720-g2 1280x720-g3 1920x1080-g4 1280x960-g2 1280x960-g3 1280x960-g4; do
+  for pass in title world; do
+    grep -Fq "BA_CLIENT ACCESS checked=$pass case=$size back=true escape=true" "$output/steps.log" || exit 1
+  done
+  for page in title play setup deploy; do
+    [[ -s "$output/access-$size-$page.png" ]] || { echo "::error::Missing access-$size-$page.png"; exit 1; }
+    layouts+=("$output/access-$size-$page.png")
+  done
+done
+echo "::group::Menu accessibility frames for remote review"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --layouts "${layouts[@]}"
 echo "::endgroup::"
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

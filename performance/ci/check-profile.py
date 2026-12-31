@@ -70,7 +70,14 @@ checks = {
 failures = [k for k, ok in checks.items() if not ok]
 if failures:
     sys.exit("Unusable sample: " + ", ".join(failures))
-if output:
+automatic = os.getenv("BA_PROFILE_DRIVE") == "spectator-8"
+if automatic:
+    if (output or seconds != 60 or mode != "spectator" or data.get("battleWindow") != "aligned"
+            or data.get("seed") != "21010074" or data.get("dimension") != "minecraft:overworld"
+            or data.get("botsPerSide") != 8):
+        sys.exit("Unexpected automatic spectator window")
+    labels = {"ROLE": "spectator"}
+elif output:
     if seconds != 300:
         sys.exit("Short diagnostics cannot generate M3 records")
     # The fixture labels must agree with Main's deltas over exactly this timing window.
@@ -85,6 +92,7 @@ if output:
         sys.exit("Declared role does not match the observed game mode")
     if int(labels["BOTS"]) != data["botsPerSide"]:
         sys.exit("Observed squad setup differs from the fixture")
+if output or automatic:
     # One active match and a stable round. Unexplained cancellations or a counter reset
     # invalidate the trial. A completed snapshot can await the next order tick at either edge.
     if (data["peakPending"] > 1 or data["initialPending"] + data["accepted"] !=
@@ -100,6 +108,7 @@ if output:
     if battle["watcherSeconds"] != 0 or any((battle[field] > 0) != (role == labels["ROLE"])
                                              for role, field in roles.items()):
         sys.exit("Observed role differs from the fixture or includes HUD-only watching")
+if output:
     data["fixture"] = labels
     data["commit"] = os.environ["GITHUB_SHA"]
     data["run"] = os.environ["GITHUB_RUN_ID"]
