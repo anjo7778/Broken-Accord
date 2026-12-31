@@ -127,7 +127,13 @@ public final class TargetingChecks {
                                 .min(Comparator.comparingDouble(source::distanceSquared).thenComparing(Soldier::id))
                                 .ifPresent(t -> expected.add(new Decision(source,t,400)));
                     }
+                    var before = engine.stats();
                     require(engine.submit(key(0), 0, input, 20), "Admission failed");
+                    var after = engine.stats();
+                    int expectedTasks = Math.min(workers, (size + 63) / 64);
+                    require(after.submittedTasks() - before.submittedTasks() == expectedTasks
+                            && after.splitBatches() - before.splitBatches() == (expectedTasks > 1 ? 1 : 0),
+                            "Unexpected worker partition counters");
                     require(await(engine, key(0), 1).equals(expected), "Incorrect ordered results");
                 }
             }
@@ -138,6 +144,7 @@ public final class TargetingChecks {
         geometry();
         lifecycle();
         equivalence();
+        ScaleChecks.run();
         System.out.println("PASS targeting geometry, lifecycle, bounds, thread ownership and oracle comparisons");
     }
 }

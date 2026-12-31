@@ -10,13 +10,16 @@ import net.neoforged.fml.ModList;
 /** Resolve TaCZ once. No classes from the optional jar occur in our signatures. */
 final class Weapons {
     private Method gun, gunId, load, chamber, mode, build, ammo, ammoId, count, buildAmmo;
-    private Method operator, draw, shoot;
+    private Method operator, draw, shoot, bolt;
     private Object semi;
     private boolean ready;
     final boolean ragdoll = ModList.get().isLoaded("activeragdoll");
-    int shots, arrows;
+    int shots, arrows, waits, resupplies, fallbacks;
 
-    Weapons() {
+    private final net.minecraft.core.HolderLookup.Provider registries;
+
+    Weapons(net.minecraft.core.HolderLookup.Provider registries) {
+        this.registries = registries;
         if (!ModList.get().isLoaded("tacz")) return;
         try {
             String api = "com.tacz.guns.api.";
@@ -30,13 +33,14 @@ final class Weapons {
             load = g.getMethod("setAmmoCount", int.class);
             chamber = g.getMethod("setAmmoInBarrel", boolean.class);
             mode = g.getMethod("setFireMode", f);
-            build = g.getMethod("build");
+            build = g.getMethod("build", net.minecraft.core.HolderLookup.Provider.class);
             ammo = a.getMethod("create");
             ammoId = a.getMethod("setId", ResourceLocation.class);
             count = a.getMethod("setCount", int.class);
             buildAmmo = a.getMethod("build");
             operator = op.getMethod("fromLivingEntity", LivingEntity.class);
             draw = op.getMethod("draw", Supplier.class);
+            bolt = op.getMethod("bolt");
             shoot = op.getMethod("shoot", Supplier.class, Supplier.class);
             ready = true;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
@@ -55,7 +59,7 @@ final class Weapons {
                 Object a = ammo.invoke(null);
                 ammoId.invoke(a, id(side == Side.NATO ? "556x45" : "762x39"));
                 count.invoke(a, 30);
-                ItemStack rifle = (ItemStack)build.invoke(g);
+                ItemStack rifle = (ItemStack)build.invoke(g, registries);
                 ItemStack ammoStack = (ItemStack)buildAmmo.invoke(a);
                 if (rifle.isEmpty() || ammoStack.isEmpty()) throw new IllegalStateException("Missing default gun pack");
                 return new Kit(rifle, ammoStack, true);
@@ -85,13 +89,24 @@ final class Weapons {
                 Object op = operator.invoke(null, soldier);
                 String result = shoot.invoke(op, (Supplier<Float>)soldier::getXRot,
                         (Supplier<Float>)soldier::getYRot).toString();
-                switch (result) {
-                    case "SUCCESS" -> { shots++; soldier.retries = 0; return; }
-                    case "NO_AMMO" -> { equip(soldier); soldier.cooldown = 50; return; }
-                    case "FORGE_EVENT_CANCEL" -> { return; }
-                    default -> {
-                        if (++soldier.retries < 12) return;
-                        throw new IllegalStateException("TaCZ shoot returned " + result);
+                switch (soldier.shotPolicy.accept(result)) {
+                    case FIRED -> { shots++; return; }
+                    case WAIT -> { waits++; return; }
+                    case DRAW -> {
+                        draw.invoke(op, (Supplier<ItemStack>)soldier::getMainHandItem);
+                        return;
+                    }
+                    case BOLT -> { bolt.invoke(op); return; }
+                    case RESUPPLY -> {
+                        resupplies++;
+                        equip(soldier);
+                        soldier.cooldown = 50;
+                        return;
+                    }
+                    case FALLBACK -> {
+                        fallbacks++;
+                        BrokenAccord.LOG.warn("Switching soldier {} to bow after repeated TaCZ failure: {}",
+                                soldier.getUUID(), result);
                     }
                 }
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
@@ -105,7 +120,10 @@ final class Weapons {
         ready = false;
         BrokenAccord.LOG.warn("TaCZ unavailable, falling back to bows", error);
     }
+    boolean available() { return ready; }
     String status() {
-        return "TaCZ=" + ready + " rifleShots=" + shots + " arrows=" + arrows + " activeragdoll=" + ragdoll;
+        return "TaCZ=" + ready + " rifleShots=" + shots + " arrows=" + arrows
+                + " waits=" + waits + " resupplies=" + resupplies + " soldierFallbacks=" + fallbacks
+                + " activeragdoll=" + ragdoll;
     }
 }

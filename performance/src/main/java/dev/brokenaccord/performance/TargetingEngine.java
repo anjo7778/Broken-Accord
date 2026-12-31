@@ -4,7 +4,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 
-/** Server-thread owner. Only the static search receives work on pool threads. */
+/** Server-thread owner. Jobs receive only immutable snapshot inputs. */
 final class TargetingEngine implements AutoCloseable {
     static final int MAX_SOLDIERS = 2048, MAX_MATCHES = 8, MAX_AGE = 10, MAX_THREADS = 4;
 
@@ -30,15 +30,101 @@ final class TargetingEngine implements AutoCloseable {
 
     record Decision(Soldier seeker, Soldier target, double rangeSquared) {}
     record Stats(int workers, int queued, int pending, long accepted, long rejected,
-                 long expired, long failed, long completed) {}
+                 long expired, long failed, long completed, long submittedTasks, long splitBatches) {}
 
     private record Batch(int tick, List<FutureTask<List<Decision>>> parts) {}
     private final Thread owner = Thread.currentThread();
     private final Map<Key, Batch> pending = new HashMap<>();
     private final ThreadPoolExecutor pool;
+    private final PerformancePolicy policy;
+    // Only one advisory request can occupy spare capacity. No queue of old plans.
+    private record Plan(Key key, int tick, FutureTask<TacticalPlan.Advice> task) {}
+    private Plan planning;
+    private Integer lastPlanTick;
+
+    boolean plan(Key key, int tick, TacticalPlan.Input input) {
+        checkOwner();
+        expire(tick);
+        if (pool.isShutdown() || underPressure || planning != null || !pending.isEmpty()
+                || policy.workers() < 2 || pool.getActiveCount() != 0 || !pool.getQueue().isEmpty()
+                || (lastPlanTick != null && Integer.compareUnsigned(tick - lastPlanTick, 10) < 0))
+            return false;
+        Objects.requireNonNull(input);
+        var task = new FutureTask<>(() -> TacticalPlan.compute(input));
+        try {
+            pool.execute(task);
+        } catch (RejectedExecutionException full) {
+            return false;
+        }
+        planning = new Plan(key, tick, task);
+        lastPlanTick = tick;
+        return true;
+    }
+
+    boolean planReady(Key key) {
+        checkOwner();
+        return planning != null && planning.key.equals(key) && planning.task.isDone();
+    }
+
+    Optional<TacticalPlan.Advice> takePlan(Key key, int tick, long revision) {
+        checkOwner();
+        expire(tick);
+        if (!planReady(key)) return Optional.empty();
+        var task = planning.task;
+        planning = null;
+        if (task.state() != Future.State.SUCCESS) return Optional.empty();
+        var result = task.resultNow();
+        return result.revision() == revision ? Optional.of(result) : Optional.empty();
+    }
+
+    private void abandonPlan() {
+        if (planning != null) {
+            planning.task.cancel(true);
+            pool.remove(planning.task);
+            planning = null;
+        }
+    }
+    private boolean underPressure;
+    private long tickStarted;
+    void startTick() { checkOwner(); tickStarted = System.nanoTime(); }
+    void endTick() {
+        checkOwner();
+        if (tickStarted != 0) observeTick(System.nanoTime() - tickStarted);
+        tickStarted = 0;
+    }
+
+    PerformancePolicy policy() { checkOwner(); return policy; }
+    private int healthyTicks;
+
+    void observeTick(long nanos) {
+        checkOwner();
+        if (nanos > 45_000_000L) {
+            healthyTicks = 0;
+            underPressure = true;
+            abandonPlan();
+        } else if (underPressure && ++healthyTicks >= 40) {
+            underPressure = false;
+        }
+    }
     private long accepted, rejected, expired, failed, completed;
+    private long applied, invalidated, submittedTasks, splitBatches;
+
+    void recordValidation(boolean used) {
+        checkOwner();
+        if (used) applied++;
+        else invalidated++;
+    }
+
+    long applied() { checkOwner(); return applied; }
+    long invalidated() { checkOwner(); return invalidated; }
 
     TargetingEngine(int threads) {
+        this(new PerformancePolicy(threads, false, false, 1, 60));
+    }
+
+    TargetingEngine(PerformancePolicy policy) {
+        this.policy = policy;
+        int threads = policy.workers();
         if (threads < 1 || threads > MAX_THREADS) throw new IllegalArgumentException("Worker count");
         pool = new ThreadPoolExecutor(threads, threads, 30, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(MAX_MATCHES * threads),
@@ -74,13 +160,17 @@ final class TargetingEngine implements AutoCloseable {
         for (Soldier s : soldiers) if (!ids.add(s.id)) return false;
 
         // Split even a single large battle. Keep small rosters in one task.
-        int parts = Math.min(pool.getMaximumPoolSize(), (soldiers.size() + 63) / 64);
+        int parts = policy.parts(soldiers.size(), policy.adaptive() ? pool.getActiveCount() : 0, underPressure);
+        var search = new TargetSearch(soldiers, range, policy.grid(), policy.candidates());
+        // Targeting takes priority. Interrupt a running advisory job if all lanes are needed.
+        if (planning != null && !planning.task.isDone()
+                && (parts >= policy.workers() || !pool.getQueue().isEmpty())) abandonPlan();
         var batch = new Batch(tick, new ArrayList<>(parts));
         try {
             for (int i = 0; i < parts; i++) {
                 int start = i * soldiers.size() / parts;
                 int end = (i + 1) * soldiers.size() / parts;
-                var task = new FutureTask<>(() -> search(soldiers, start, end, range * range));
+                var task = new FutureTask<>(() -> search.slice(start, end));
                 batch.parts.add(task);
                 pool.execute(task);
             }
@@ -91,6 +181,8 @@ final class TargetingEngine implements AutoCloseable {
         }
         pending.put(key, batch);
         accepted++;
+        submittedTasks += batch.parts.size();
+        if (batch.parts.size() > 1) splitBatches++;
         return true;
     }
 
@@ -149,6 +241,7 @@ final class TargetingEngine implements AutoCloseable {
 
     void expire(int tick) {
         checkOwner();
+        if (planning != null && Integer.compareUnsigned(tick - planning.tick, MAX_AGE) > 0) abandonPlan();
         pending.values().removeIf(batch -> {
             int age = tick - batch.tick;
             if (age >= 0 && age <= MAX_AGE) return false;
@@ -160,12 +253,14 @@ final class TargetingEngine implements AutoCloseable {
 
     void cancel(Key key) {
         checkOwner();
+        if (planning != null && planning.key.equals(key)) abandonPlan();
         var batch = pending.remove(key);
         if (batch != null) discard(batch);
     }
 
     void unload(String dimension) {
         checkOwner();
+        if (planning != null && planning.key.dimension.equals(dimension)) abandonPlan();
         pending.entrySet().removeIf(entry -> {
             if (!entry.getKey().dimension.equals(dimension)) return false;
             discard(entry.getValue());
@@ -183,11 +278,12 @@ final class TargetingEngine implements AutoCloseable {
     Stats stats() {
         checkOwner();
         return new Stats(pool.getMaximumPoolSize(), pool.getQueue().size(), pending.size(),
-                accepted, rejected, expired, failed, completed);
+                accepted, rejected, expired, failed, completed, submittedTasks, splitBatches);
     }
 
     @Override public void close() {
         checkOwner();
+        abandonPlan();
         pending.values().forEach(this::discard);
         pending.clear();
         pool.shutdownNow();

@@ -1,0 +1,84 @@
+package dev.brokenaccord.performance;
+
+import java.util.*;
+import java.util.concurrent.CancellationException;
+import static dev.brokenaccord.performance.TargetingEngine.*;
+
+/** Per-batch index. Only worker threads build or consult it. */
+final class TargetSearch {
+    private record Cell(int x, int z) {}
+    private final List<Soldier> soldiers;
+    private final int width, count;
+    private final double radiusSquared;
+    private final boolean useGrid;
+    private volatile Map<Cell,List<Soldier>> cells;
+
+    TargetSearch(List<Soldier> soldiers, double radius, boolean grid, int candidates) {
+        this.soldiers = soldiers;
+        // Power-of-two scaling preserves adjacent cell boundaries at negative coordinates.
+        width = Integer.highestOneBit(Math.max(1, (int)radius)) * 2;
+        radiusSquared = radius * radius;
+        useGrid = grid;
+        count = candidates;
+    }
+
+    private Cell cell(Soldier s) {
+        return new Cell((int)Math.floor(s.x()/width), (int)Math.floor(s.z()/width));
+    }
+
+    private Map<Cell,List<Soldier>> index() {
+        if (cells == null) synchronized (this) {
+            if (cells == null) {
+                var result = new HashMap<Cell,List<Soldier>>();
+                for (var s : soldiers) result.computeIfAbsent(cell(s), k -> new ArrayList<>()).add(s);
+                // The private buckets are never mutated after volatile publication.
+                cells = result;
+            }
+        }
+        return cells;
+    }
+
+    List<Decision> slice(int begin, int end) {
+        if (!useGrid && count == 1) return search(soldiers, begin, end, radiusSquared);
+        var grid = useGrid ? index() : null;
+        var found = new ArrayList<Decision>((end - begin) * count);
+        var best = new Soldier[count];
+        var distances = new double[count];
+        for (int i = begin; i < end; i++) {
+            if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+            var source = soldiers.get(i);
+            Arrays.fill(best, null);
+            if (grid == null) {
+                consider(source, soldiers, best, distances);
+            } else {
+                Cell home = cell(source);
+                for (int x = -1; x <= 1; x++) for (int z = -1; z <= 1; z++) {
+                    var bucket = grid.get(new Cell(home.x + x, home.z + z));
+                    if (bucket != null) consider(source, bucket, best, distances);
+                }
+            }
+            for (var candidate : best) {
+                if (candidate != null) found.add(new Decision(source, candidate, radiusSquared));
+            }
+        }
+        return List.copyOf(found);
+    }
+
+    private void consider(Soldier source, List<Soldier> bucket, Soldier[] best, double[] distances) {
+        for (var candidate : bucket) {
+            if (candidate.team() == source.team()) continue;
+            double d = source.distanceSquared(candidate);
+            if (d > radiusSquared) continue;
+            int at = 0;
+            while (at < count && best[at] != null && (distances[at] < d ||
+                    (distances[at] == d && best[at].id().compareTo(candidate.id()) < 0))) at++;
+            if (at == count) continue;
+            for (int j = count - 1; j > at; j--) {
+                best[j] = best[j-1];
+                distances[j] = distances[j-1];
+            }
+            best[at] = candidate;
+            distances[at] = d;
+        }
+    }
+}

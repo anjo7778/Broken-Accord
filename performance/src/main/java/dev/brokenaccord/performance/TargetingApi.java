@@ -23,6 +23,7 @@ public final class TargetingApi {
     public TargetingApi() {
         var bus = NeoForge.EVENT_BUS;
         bus.addListener(TargetingApi::start);
+        bus.addListener(TargetingApi::beforeTick);
         bus.addListener(TargetingApi::tick);
         bus.addListener(TargetingApi::unload);
         bus.addListener(TargetingApi::stop);
@@ -31,11 +32,10 @@ public final class TargetingApi {
 
     private static void start(ServerStartedEvent event) {
         var server = event.getServer();
-        int count = Math.clamp(Runtime.getRuntime().availableProcessors() - 1, 1, MAX_THREADS);
-        int workers = Math.clamp(Integer.getInteger("brokenaccord.workers", count), 0, MAX_THREADS);
-        if (workers > 0) {
+        var policy = PerformancePolicy.configured();
+        if (policy.workers() > 0) {
             synchronized (engines) {
-                engines.computeIfAbsent(server, ignored -> new TargetingEngine(workers));
+                engines.computeIfAbsent(server, ignored -> new TargetingEngine(policy));
             }
         }
     }
@@ -47,10 +47,18 @@ public final class TargetingApi {
         }
     }
 
+    private static void beforeTick(ServerTickEvent.Pre event) {
+        var engine = engine(event.getServer());
+        if (engine != null) engine.startTick();
+    }
+
     private static void tick(ServerTickEvent.Post event) {
         var server = event.getServer();
         var engine = engine(server);
-        if (engine != null) engine.expire(server.getTickCount());
+        if (engine != null) {
+            engine.endTick();
+            engine.expire(server.getTickCount());
+        }
     }
 
     private static String dimension(ServerLevel level) {
@@ -116,16 +124,43 @@ public final class TargetingApi {
         Objects.requireNonNull(stillEnemies);
         Objects.requireNonNull(apply);
         int[] applied = {0};
+        // Search groups ranked candidates by seeker. Accept only its first live, valid pair.
+        UUID[] selected = {null};
         engine.drain(new Key(dimension(level), match), server.getTickCount(), decision -> {
+            if (decision.seeker().id().equals(selected[0])) return;
             var source = resolve(level, decision.seeker());
             var target = resolve(level, decision.target());
             if (source != null && target != null && source.distanceToSqr(target) <= decision.rangeSquared()
                     && stillEnemies.test(source, target)) {
                 apply.accept(source, target);
+                selected[0] = source.getUUID();
                 applied[0]++;
+                engine.recordValidation(true);
+            } else {
+                engine.recordValidation(false);
             }
         });
         return applied[0];
+    }
+
+    /** Optional per-order visibility memo. Recreate for every pass, never use for final fire checks. */
+    public static BiPredicate<LivingEntity, LivingEntity> visibilityForPass(ServerLevel level) {
+        return new VisibilityMemo(level);
+    }
+
+    /** Optional planning extension. One low-priority squad request at a time. */
+    public static boolean plan(ServerLevel level, UUID match, TacticalPlan.Input input) {
+        var server = level.getServer();
+        var engine = engine(server);
+        return engine != null && server.getLevel(level.dimension()) == level
+                && engine.plan(new Key(dimension(level), match), server.getTickCount(), input);
+    }
+
+    public static Optional<TacticalPlan.Advice> takePlan(ServerLevel level, UUID match, long revision) {
+        var server = level.getServer();
+        var engine = engine(server);
+        if (engine == null || server.getLevel(level.dimension()) != level) return Optional.empty();
+        return engine.takePlan(new Key(dimension(level), match), server.getTickCount(), revision);
     }
 
     public static void cancel(ServerLevel level, UUID match) {
@@ -138,8 +173,15 @@ public final class TargetingApi {
         var engine = engine(level.getServer());
         if (engine == null) return Map.of();
         var s = engine.stats();
-        return Map.of("workers", (long) s.workers(), "queued", (long) s.queued(),
-                "pending", (long) s.pending(), "accepted", s.accepted(), "rejected", s.rejected(),
-                "expired", s.expired(), "failed", s.failed(), "completed", s.completed());
+        return Map.ofEntries(
+                Map.entry("workers", (long) s.workers()), Map.entry("queued", (long) s.queued()),
+                Map.entry("pending", (long) s.pending()), Map.entry("accepted", s.accepted()),
+                Map.entry("rejected", s.rejected()), Map.entry("expired", s.expired()),
+                Map.entry("failed", s.failed()), Map.entry("completed", s.completed()),
+                Map.entry("applied", engine.applied()), Map.entry("invalidated", engine.invalidated()),
+                Map.entry("submittedTasks", s.submittedTasks()), Map.entry("splitBatches", s.splitBatches()),
+                Map.entry("grid", engine.policy().grid() ? 1L : 0L),
+                Map.entry("adaptive", engine.policy().adaptive() ? 1L : 0L),
+                Map.entry("candidates", (long)engine.policy().candidates()));
     }
 }

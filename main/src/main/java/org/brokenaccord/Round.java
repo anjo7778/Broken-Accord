@@ -49,6 +49,7 @@ final class Round {
         state = reason;
     }
 
+    String state() { return state; }
     int index() { return index; }
     int tickets() { return tickets; }
     int progress() { return progress; }

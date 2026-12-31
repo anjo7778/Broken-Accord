@@ -1,0 +1,272 @@
+"""Battle CI evidence checks. Run from the repository root on GitHub-hosted Linux."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+import xml.etree.ElementTree as ET
+from zipfile import ZipFile
+
+SUITES = ("downloads", "main", "performance", "heavy", "mods", "combined")
+EVIDENCE = Path("evidence")
+PINS = {
+    "tacz.jar": "b7e1ce718ae38d62fa20d50708038265128350c1f9b363c21ca084613c8d6ce1",
+    "gore.jar": "ff2a28746a1a7b3cf465671832a931de8d69ab775cafe37450107d10b4fad05f",
+}
+PROVIDER = "brokenaccord-performance-1.0.0.jar"
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def hosted():
+    require(os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("RUNNER_OS") == "Linux", "GitHub-hosted Linux only")
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def check_compat(suite, directory):
+    expected = set(PINS)
+    if suite == "combined":
+        expected.add(PROVIDER)
+    require({p.name for p in directory.glob("*.jar")} == expected, "Unexpected compatibility jar set")
+    hashes = {name: digest(directory / name) for name in sorted(expected)}
+    for name, pin in PINS.items():
+        require(hashes[name] == pin, f"Wrong {name} digest")
+    if suite == "combined":
+        require(hashes[PROVIDER] == digest(Path("performance/build/libs") / PROVIDER),
+                "Provider copy differs from the jar built in this job")
+    return hashes
+
+
+def inspect_jar(project):
+    main = project == "main"
+    filename = "brokenaccord-0.1.0.jar" if main else PROVIDER
+    path = Path(project, "build/libs", filename)
+    prefix = "org/brokenaccord/" if main else "dev/brokenaccord/performance/"
+    classes = (("BrokenAccord", "Soldier", "Battle", "Weapons", "ShotPolicy", "Rifleman",
+                "BattleMenu", "MenuController", "client/BattleClient") if main else
+               ("TargetingApi", "TargetingEngine", "PerformancePolicy", "TargetSearch",
+                "TacticalPlan", "VisibilityMemo"))
+    with ZipFile(path) as jar:
+        require(jar.testzip() is None, f"Corrupt {filename}")
+        entries = jar.namelist()
+        for cls in classes:
+            require(entries.count(prefix + cls + ".class") == 1, f"Missing or duplicate {cls}")
+        for name in entries:
+            require(not name.startswith(("org/brokenaccord/BattleGameTest",
+                                         "dev/brokenaccord/performance/TargetingGameTests",
+                                         "dev/brokenaccord/profile/",
+                                         "dev/brokenaccord/" if main else "org/brokenaccord/"))
+                    and name != "data/brokenaccord/structure/arena.nbt"
+                    and not name.endswith(".jar"), f"Unexpected packaged file {name}")
+        data = tomllib.loads(jar.read("META-INF/neoforge.mods.toml").decode())
+        ident = "brokenaccord" if main else "brokenaccord_performance"
+        require([mod["modId"] for mod in data["mods"]] == [ident], "Unexpected mod ID")
+        required = {d["modId"] for d in data["dependencies"][ident] if d["type"] == "required"}
+        require(required == {"minecraft", "neoforge"}, f"Unexpected required dependencies {required}")
+    return {filename: digest(path)}
+
+
+def junit(directory):
+    counts = {}
+    for path in directory.glob("TEST-*.xml"):
+        suite = ET.parse(path).getroot()
+        cases = suite.findall("testcase")
+        require(len(cases) == int(suite.attrib["tests"])
+                and all(int(suite.attrib[k]) == 0 for k in ("skipped", "errors", "failures")),
+                f"Incomplete JUnit suite {path.name}")
+        for case in cases:
+            require(not any(case.find(k) is not None for k in ("failure", "error", "skipped")),
+                    f"Unsuccessful test in {path.name}")
+            name = case.attrib["classname"]
+            counts.setdefault(name, set()).add(case.attrib["name"])
+    for cls in ("ShotPolicyTest", "BattleMenuTest", "RiflemanTest"):
+        require(len(counts.get("org.brokenaccord." + cls, ())) >= 3, f"Expected three cases in {cls}")
+    return {name: len(cases) for name, cases in counts.items()}
+
+
+def fields(line):
+    pairs = re.findall(r"\b(\w+)=([\w./-]+)", line)
+    require(len(dict(pairs)) == len(pairs), "Duplicate evidence field")
+    return dict(pairs)
+
+
+def expect(values, **wanted):
+    for key, value in wanted.items():
+        require(values.get(key) == str(value), f"Expected {key}={value}, found {values.get(key)}")
+
+
+def number(values, key):
+    raw = values.get(key, "")
+    require(raw.isdecimal(), f"Invalid or missing {key}")
+    return int(raw)
+
+
+def game_count(log):
+    started = re.findall(r"\b(\d+) tests are now running at position", log)
+    finished = re.findall(r"\b(\d+) GAME TESTS COMPLETE\b", log)
+    require(len(started) == 1 and started == finished and int(started[0]) > 0,
+            f"Inconsistent GameTest counts, started {started}, finished {finished}")
+    require(not re.search(r"\b[1-9]\d* required tests failed", log), "Required GameTest failed")
+    return int(started[0])
+
+
+def battle(suite, marker):
+    compat = suite in ("mods", "combined")
+    parallel = suite == "combined"
+    result = re.search(r"\b(NATO|EDC) wins \| [^|]+ \| Sector ([12])/2 \|", marker)
+    require(marker.startswith("BA_GAME_TEST PASS ") and result, "No winner on a two-sector route")
+    winner, sector = result.groups()
+    require(winner != "NATO" or sector == "2", "NATO win before the final sector")
+    v = fields(marker)
+    v.update(winner=winner, lastSector=int(sector), autonomousSweep=winner == "NATO")
+    flag = str(compat).lower()
+    expect(v, botsPerSide=8, slots="8/8", compat=flag, parallel=str(parallel).lower(),
+           TaCZ=flag, activeragdoll=flag, soldierFallbacks=0,
+           natoPlayerSeconds=0, edcPlayerSeconds=0, spectatorSeconds=0, watcherSeconds=0)
+    for key in ("hits", "deaths", "fallbackScans", "rifleShots" if compat else "arrows"):
+        require(number(v, key) > 0, f"No {key} in {suite}")
+    expect(v, **({"arrows": 0} if compat else {"rifleShots": 0}))
+    scans, local, used = (number(v, k) for k in ("fallbackScans", "localTargets", "providerTargets"))
+    require(local <= scans and number(v, "orders") == scans + used, "Inconsistent targeting totals")
+    if parallel:
+        require(number(v, "submits") > 0 and number(v, "applied") >= used > 0,
+                "No provider decisions used by soldiers")
+    else:
+        require(used == 0 and local > 0 and "local targeting" in marker, "Expected local targeting")
+    return v
+
+
+def targeting(log, marker):
+    require("PASS targeting geometry," in log and "PASS indexed ranking," in log,
+            "Missing targetingCheck output")
+    require("BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2" in log
+            and "BA_VALIDATION passed " in log and re.search(r"\bBA_SYNC rounds=20\b", log),
+            "Incomplete live targeting phases")
+    require(marker.startswith("BA_TARGETING PASS "), "Missing targeting PASS")
+    expect(fields(marker), mode="active", roster=160, rounds=20, applied=3202, mismatches=0,
+           candidates=1, vetoes=0, grid=0, adaptive=0)
+    live = re.findall(r"live sync_ticks=.*", log)
+    require(len(live) == 1, "Expected one live timing record")
+    v = fields(live[0])
+    expect(v, workers=2, invalidated=6, applied=3202, completed=24, pending=0,
+           expired=0, failed=0, mismatches=0)
+    for key in ("sync_ticks", "async_ticks", "sync_p95_us", "async_p95_us"):
+        require(number(v, key) > 0, f"Missing live timing {key}")
+    return v
+
+
+def heavy(log):
+    # Dispersed rosters may have soldiers with no opponent inside the search radius.
+    expected = {(str(n), "false", "false", "false") for n in (1, 2, 4)}
+    expected.update({("2", "true", "true", d) for d in ("true", "false")})
+    expected.add(("2", "false", "false", "true"))
+    rows = re.findall(r"^(?:BA_SCALE=\S+ soldiers=|synthetic_us ).*$", log, re.M)
+    require(len(rows) == 2 * len(expected), "Incomplete synthetic comparison matrix")
+    results = []
+    for header, result in zip(rows[::2], rows[1::2]):
+        config, stats = fields(header), fields(result)
+        expect(config, BA_SCALE="full", soldiers=1024, warmup=30, samples=200, range=32)
+        key = tuple(config[k] for k in ("workers", "adaptive", "grid", "dispersed"))
+        require(key in expected, f"Unexpected or repeated configuration {key}")
+        expected.remove(key)
+        expect(stats, workers=key[0], accepted=230, completed=230, rejected=0, expired=0,
+               failed=0, pending=0, mismatches=0)
+        decisions = number(stats, "decisions")
+        require(0 < decisions <= 204800 and (key[-1] == "true" or decisions == 204800),
+                f"Unexpected decision count for {key}")
+        results.append({"config": config, "stats": stats})
+    return results
+
+
+def review(suite, compat, record):
+    if suite in ("downloads", "mods", "combined"):
+        record["compat"] = check_compat(suite, compat)
+    if suite == "downloads":
+        return
+    log = (EVIDENCE / "full.log").read_text(encoding="utf-8", errors="replace")
+    require(not any((EVIDENCE / f"{s}.log").exists() for s in ("small", "tiny")),
+            "Reduced workload is diagnostic only")
+    expected_builds = 1 if suite in ("heavy", "mods") else 2
+    require(log.count("BUILD SUCCESSFUL") == expected_builds and "BUILD FAILED" not in log,
+            f"Expected {expected_builds} successful Gradle invocations")
+    if suite == "heavy":
+        record["benchmarks"] = heavy(log)
+        return
+    if suite == "main":
+        require("Broken Accord rules passed 13 checks." in log, "Missing rules pass")
+        record["junit"] = junit(Path("main/build/test-results/test"))
+    if suite in ("main", "performance", "combined"):
+        record["packaged"] = inspect_jar("main" if suite == "main" else "performance")
+    record["game_tests"] = game_count(log)
+    path = ("performance/build/reports/brokenaccord/targeting.txt" if suite == "performance"
+            else "main/build/reports/brokenaccord/battle.txt")
+    marker = Path(path).read_text(encoding="utf-8").strip()
+    require(marker and len(marker.splitlines()) == 1 and marker in log,
+            "Expected one completion marker echoed by the current Gradle task")
+    record["marker"] = marker
+    if suite == "performance":
+        record["metrics"] = targeting(log, marker)
+    else:
+        lifecycle = Path(path).with_name("lifecycle.txt").read_text(encoding="utf-8").strip()
+        require(record["game_tests"] >= 2 and lifecycle in log
+                and lifecycle == "BA_LIFECYCLE PASS controlled=true sectors=2 restarts=3",
+                "Missing controlled sector transfer and three restarts")
+        record["controlled_restarts"] = 3
+        record["metrics"] = battle(suite, marker)
+        if not record["metrics"]["autonomousSweep"]:
+            print("::notice::EDC held the line. No autonomous two-sector capture on this leg.")
+
+
+def main(suite):
+    hosted()
+    require(suite in SUITES, "Unknown suite")
+    compat = Path(os.environ["RUNNER_TEMP"]) / "compat"
+    # Fresh checkout only. Never delete a previous attempt or relabel its evidence.
+    for path in (EVIDENCE, Path("main/build"), Path("performance/build"), compat):
+        require(not path.exists(), f"Existing output before launch: {path}")
+    record = {k: os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
+    record.update(suite=suite, passed=False, start_scale=os.environ.get("START_SCALE", "full"))
+    EVIDENCE.mkdir()
+    try:
+        code = subprocess.run(["bash", "ci/run.sh", suite], check=False).returncode
+        record["suite_exit"] = code
+        if code:
+            print(f"::error::{suite} failed with exit {code}. See the suite logs.")
+            return code
+        require(record["start_scale"] == "full", "Reduced run cannot pass this gate")
+        review(suite, compat, record)
+        record["passed"] = True
+        print(f"BA_INTEGRATION PASS suite={suite} sha={record['GITHUB_SHA']}")
+        return 0
+    except Exception as error:
+        record["error"] = str(error)
+        raise
+    finally:
+        for path in (Path("main/build/reports/brokenaccord/battle.txt"),
+                     Path("main/build/reports/brokenaccord/lifecycle.txt"),
+                     Path("performance/build/reports/brokenaccord/targeting.txt"),
+                     *Path("main/build/test-results/test").glob("TEST-*.xml")):
+            if path.is_file():
+                shutil.copyfile(path, EVIDENCE / path.name)
+        (EVIDENCE / "integration.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            outcome = "PASS" if record["passed"] else "FAIL"
+            print(f"\nIntegration **{suite} {outcome}** · {record['GITHUB_SHA']} · "
+                  f"attempt {record['GITHUB_RUN_ATTEMPT']}", file=summary)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))

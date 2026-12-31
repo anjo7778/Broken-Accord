@@ -1,8 +1,7 @@
 name: Battle CI
 on:
   push:
-    branches: [main]
-    paths: ['main/**', 'performance/**', 'ci/**', '.github/workflows/**']
+    branches: [main, integration/next]
   workflow_dispatch:
     inputs:
       scale:
@@ -12,6 +11,9 @@ on:
         default: full
 permissions:
   contents: read
+concurrency:
+  group: battle-ci-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -29,7 +31,10 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - run: bash ci/run.sh ${{ matrix.suite }}
+      - name: Check evidence parser fixtures
+        run: python3 -B integration/test_verify.py
+      - name: Run suite and check fresh evidence
+        run: python3 -B integration/verify.py ${{ matrix.suite }}
         env:
           START_SCALE: ${{ inputs.scale || 'full' }}
       - if: always()
@@ -38,4 +43,50 @@ jobs:
           name: evidence-${{ matrix.suite }}-${{ github.run_attempt }}
           path: evidence/
           retention-days: 14
-          if-no-files-found: warn
+          if-no-files-found: error
+  reconcile:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: evidence-*-${{ github.run_attempt }}
+          path: evidence
+      - name: Require six full results from this exact revision and attempt
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          for suite in ('downloads','main','performance','heavy','mods','combined'):
+              path = pathlib.Path('evidence', f"evidence-{suite}-{os.environ['GITHUB_RUN_ATTEMPT']}", 'integration.json')
+              record = json.loads(path.read_text())
+              for key in ('GITHUB_SHA','GITHUB_RUN_ID','GITHUB_RUN_ATTEMPT'):
+                  if record[key] != os.environ[key]:
+                      raise SystemExit(f'{suite}: incorrect {key}')
+              if (record['passed'] is not True or record['suite'] != suite or
+                  record['start_scale'] != 'full' or record['suite_exit'] != 0):
+                  raise SystemExit(f'{suite}: incomplete')
+              print(suite, 'verified')
+          PY
+  promote:
+    needs: reconcile
+    if: github.ref == 'refs/heads/integration/next' && github.repository == 'anjo7778/Broken-Accord'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: Fast-forward main only for the current tested candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ref="repos/$GITHUB_REPOSITORY/git/ref"
+          tip=$(gh api "$ref/heads/integration/next" --jq .object.sha)
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then
+            echo "Superseded by $tip. Skipping promotion." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$GITHUB_SHA" -F force=false --silent
+          test "$(gh api "$ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          echo "Promoted $GITHUB_SHA to main" >> "$GITHUB_STEP_SUMMARY"

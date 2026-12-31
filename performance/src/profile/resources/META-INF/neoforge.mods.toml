@@ -1,0 +1,16 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="ba_integrated_profile"
+version="1.0.0"
+displayName="Broken Accord Integrated Profiler (CI only)"
+description="Internal observation of hosted single-player battle timing."
+
+[[dependencies.ba_integrated_profile]]
+modId="brokenaccord"
+type="required"
+versionRange="[0,)"
+ordering="AFTER"
+side="CLIENT"

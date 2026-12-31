@@ -6,7 +6,7 @@ license="All Rights Reserved"
 modId="brokenaccord"
 version="0.1.0"
 displayName="Broken Accord"
-description="Breakthrough battles between NATO and the fictional EDC."
+description="Single-player Breakthrough. Join NATO or the fictional EDC, or spectate two AI squads."
 
 [[dependencies.brokenaccord]]
 modId="neoforge"

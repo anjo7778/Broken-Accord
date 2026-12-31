@@ -1,0 +1,152 @@
+package dev.brokenaccord.performance;
+
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+import static dev.brokenaccord.performance.TargetingEngine.*;
+import static dev.brokenaccord.performance.TargetingChecks.*;
+
+final class ScaleChecks {
+    static void run() {
+        indexed();
+        planning();
+        regions();
+        visuals();
+        System.out.println("PASS indexed ranking, pressure, tactical paths, regional ownership and cosmetic budgets");
+    }
+
+    private static void indexed() {
+        var policy = new PerformancePolicy(4, true, true, 3, 164);
+        require(policy.parts(300, 3, false) == 1 && policy.parts(300, 0, false) == 4
+                && policy.parts(300, 0, true) == 1, "Adaptive split");
+        try (var engine = new TargetingEngine(policy)) {
+            for (int seed = 0; seed < 6; seed++) {
+                var input = roster(257, seed);
+                input.replaceAll(s -> new Soldier(s.id(), s.entityId(), s.team(),
+                        (s.x() - 50) * 3, s.y(), (s.z() - 50) * 3));
+                input.set(0, soldier(0, 0, -32, 0, 0));
+                input.set(1, soldier(1, 1, -64, 0, 0));
+                input.set(3, soldier(3, 1, 0, 0, 0));
+                var expected = new ArrayList<Decision>();
+                for (var source : input) {
+                    input.stream().filter(s -> s.team() != source.team() && source.distanceSquared(s) <= 1024)
+                            .sorted(Comparator.comparingDouble(source::distanceSquared).thenComparing(Soldier::id))
+                            .limit(3).forEach(s -> expected.add(new Decision(source, s, 1024)));
+                }
+                if (seed == 0) engine.observeTick(50_000_000);
+                for (int i = 0; i < (seed == 1 ? 40 : 0); i++) engine.observeTick(20_000_000);
+                long tasks = engine.stats().submittedTasks();
+                require(engine.submit(key(0), seed, input, 32), "Grid submit");
+                require(await(engine, key(0), seed).equals(expected), "Ranked spatial mismatch");
+                // A completed Future can precede the executor releasing its lane. Do not
+                // rely on a particular active-thread count for subsequent admissions.
+                long submitted = engine.stats().submittedTasks() - tasks;
+                require(submitted >= 1 && submitted <= (seed == 0 ? 1 : 4), "Pressure bound");
+            }
+        }
+    }
+
+    private static void planning() {
+        var nodes = List.of(
+                new TacticalPlan.Node(0,0,0,0,0,List.of(1,2)),
+                new TacticalPlan.Node(1,1,0,0,100,List.of(3)),
+                new TacticalPlan.Node(2,1,1,90,0,List.of(3)),
+                new TacticalPlan.Node(3,2,0,0,0,List.of()));
+        var squad = List.of(key(1).match(),key(2).match());
+        var input = new TacticalPlan.Input(7,0,3,nodes,squad);
+        var advice = TacticalPlan.compute(input);
+        require(advice.route().equals(List.of(0,2,3)) && new HashSet<>(advice.positions().values()).size() == 2,
+                "Route and distinct positions");
+        require(TacticalPlan.compute(new TacticalPlan.Input(7,3,0,nodes,squad)).route().isEmpty(),
+                "Unreachable route");
+        try (var engine = new TargetingEngine(1)) {
+            require(!engine.plan(key(1),0,input), "Advice must leave a lane for targeting");
+        }
+        try (var engine = new TargetingEngine(2)) {
+            engine.observeTick(46_000_000);
+            for (int i = 0; i < 39; i++) engine.observeTick(10_000_000);
+            require(!engine.plan(key(1),0,input), "Pressure cleared early");
+            engine.observeTick(10_000_000);
+            require(engine.plan(key(1),0,input), "Idle planner after recovery");
+            require(!engine.plan(key(2),0,input), "Background bound");
+            var elsewhere = new Key("other", key(1).match());
+            require(engine.takePlan(elsewhere,1,7).isEmpty(), "Cross-level advice");
+            engine.unload("other");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            Optional<TacticalPlan.Advice> result;
+            while ((result = engine.takePlan(key(1), 1, 7)).isEmpty()) {
+                require(System.nanoTime() < deadline, "Planner deadline");
+                LockSupport.parkNanos(50_000);
+            }
+            require(result.get().equals(advice) && !engine.plan(key(1), 1, input), "Plan throttle");
+            engine.observeTick(50_000_000);
+            require(!engine.plan(key(1), 11, input), "Tick pressure");
+        }
+        // Wait for the owning pool to finish the request before invalidating. This
+        // makes each case cover a retained result, even on heavily contended runners.
+        for (String cause : List.of("revision", "expiry", "reset", "level", "pressure")) {
+            try (var engine = new TargetingEngine(2)) {
+                require(engine.plan(key(1), 5, input), "Submit for " + cause);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!engine.planReady(key(1))) {
+                    require(System.nanoTime() < deadline, "Planning deadline " + cause);
+                    LockSupport.parkNanos(50_000);
+                }
+                int tick = 6;
+                switch (cause) {
+                    case "revision" -> require(engine.takePlan(key(1),tick,8).isEmpty(), "Stale terrain");
+                    case "expiry" -> tick = 5 + MAX_AGE + 1;
+                    case "reset" -> engine.cancel(key(1));
+                    case "level" -> engine.unload("overworld");
+                    case "pressure" -> engine.observeTick(50_000_000);
+                }
+                require(engine.takePlan(key(1),tick,7).isEmpty(), "Advice replay after " + cause);
+            }
+        }
+    }
+
+    private static void regions() {
+        var ledger = new RegionalFront();
+        var region = new RegionalFront.Region(1_000_000_000L,-1_000_000_000L);
+        UUID squad = key(77).match(), objective = key(99).match();
+        var members = List.of(key(1).match(), key(2).match(), key(3).match());
+        var start = ledger.register(squad, region, objective, members, 10);
+        var next = new RegionalFront.Region(-1_000_000_000L, 40);
+        require(ledger.march(start, next, 2).isPresent(), "March");
+        require(ledger.advance(1, 2) == 1 && ledger.localMembers(squad).isEmpty(), "Remote tick");
+        require(ledger.change(start, RegionalFront.Detail.LOCAL, region, objective, Set.of(), 0).isEmpty(),
+                "Replay accepted");
+        var local = ledger.change(ledger.state(squad), RegionalFront.Detail.LOCAL,
+                region, objective, Set.of(), 0).orElseThrow();
+        require(ledger.advance(1,2) == 0 && ledger.localMembers(squad).equals(members), "Double simulation");
+        var far = ledger.change(local, RegionalFront.Detail.SQUAD, region, objective, Set.of(members.get(0)), 3)
+                .orElseThrow();
+        require(ledger.change(far, RegionalFront.Detail.REGION, region, objective, Set.of(members.get(0)), 1)
+                .isEmpty(), "Double loss");
+        var restored = ledger.change(far, RegionalFront.Detail.LOCAL, region, objective, Set.of(),0).orElseThrow();
+        require(restored.losses() == 1 && restored.surviving() == 2 && restored.supplies() == 5
+                && restored.objective().equals(objective) && ledger.localMembers(squad).equals(members.subList(1,3)),
+                "Force conservation");
+        require(restored.travelSteps() == 1, "Travel changed while local");
+        ledger.change(restored, RegionalFront.Detail.REGION, region, objective, Set.of(), 0).orElseThrow();
+        ledger.advance(1,6);
+        require(ledger.state(squad).travelSteps() == 1 && ledger.state(squad).supplies() == 5, "No supply");
+        ledger.advance(1,1);
+        require(ledger.state(squad).region().equals(next) && ledger.state(squad).supplies() == 4, "Arrival");
+        require(RegionalFront.detail(900, true, RegionalFront.Detail.REGION) == RegionalFront.Detail.LOCAL,
+                "Relevance override");
+        for (int i = 100; i < 200; i++)
+            ledger.register(key(i).match(), region, objective, List.of(key(i + 500).match()), 10);
+        require(ledger.advance(32,1) <= 32, "Bounded regional work");
+    }
+
+    private static void visuals() {
+        var budget = new CosmeticBudget(164, 8, 32);
+        for (int i = 1; i <= 9; i++) budget.beginFrame(i * 12_000_000L);
+        require(budget.animationInterval(100,false,true) == 1 && budget.animationInterval(100,false,false) == 0,
+                "Preserve important layers");
+        require(!budget.admit(CosmeticBudget.Effect.DEBRIS, 1, false), "Frustum");
+        for (int i = 0; i < 4; i++) require(budget.admit(CosmeticBudget.Effect.RAGDOLL, 10, true), "Budget");
+        require(!budget.admit(CosmeticBudget.Effect.RAGDOLL, 10, true), "Pressure cap");
+    }
+}

@@ -1,0 +1,45 @@
+package org.brokenaccord;
+
+import java.util.*;
+import org.brokenaccord.BattleMenu.*;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+final class BattleMenuTest {
+    @Test void rejectsOutOfRangeSetupBeforeCreatingAMatch() {
+        assertEquals("", Settings.DEFAULT.problem());
+        assertEquals("", new Settings(1, 1, 10).problem());
+        assertEquals("", new Settings(32, 1000, 3600).problem());
+        for (Settings invalid : List.of(new Settings(0, 30, 120), new Settings(33, 30, 120),
+                new Settings(8, 0, 120), new Settings(8, 1001, 120),
+                new Settings(8, 30, 9), new Settings(8, 30, 3601))) {
+            assertFalse(invalid.problem().isBlank());
+        }
+    }
+
+    @Test void cannotDeployFromTitleOrOfflinePreview() {
+        Reply reply = BattleMenu.unavailable("Choose a world");
+        assertFalse(reply.accepted());
+        assertFalse(reply.view().ready());
+        for (var action : Action.values()) assertFalse(reply.view().allows(action));
+    }
+
+    @Test void previewIsImmutableAndCannotAuthorizeAnotherSession() {
+        var points = new ArrayList<>(List.of(new Point(10, 65, -10, "north", 6)));
+        var reasons = new EnumMap<Action,String>(Action.class);
+        reasons.put(Action.REDEPLOY, "No battle");
+        View original = new View(UUID.randomUUID(), "minecraft:overworld", Stage.SETUP, Settings.DEFAULT, points, Role.NONE,
+                "Bow", "Bow", false, false, 2, null, null, reasons, "");
+        points.clear();
+        reasons.clear();
+        assertFalse(original.allows(Action.REDEPLOY));
+        assertEquals(1, original.route().size());
+        assertThrows(UnsupportedOperationException.class, original.route()::clear);
+        assertThrows(UnsupportedOperationException.class, original.reasons()::clear);
+        assertTrue(original.matches(original));
+        assertFalse(original.matches(null));
+        View different = new View(UUID.randomUUID(), original.dimension(), original.stage(), original.settings(), original.route(),
+                original.role(), "Bow", "Bow", false, false, 2, null, null, original.reasons(), "");
+        assertFalse(original.matches(different));
+    }
+}

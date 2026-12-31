@@ -1,0 +1,150 @@
+package org.brokenaccord;
+
+import java.util.*;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.fml.ModList;
+import org.brokenaccord.BattleMenu.*;
+
+/** Server-side policy for the private-world UI. Command and menu paths share the same battle. */
+final class MenuController {
+    private final BrokenAccord game;
+    private UUID revision = UUID.randomUUID();
+    private Settings settings = Settings.DEFAULT;
+    private Result result;
+
+    MenuController(BrokenAccord game) { this.game = game; }
+    void invalidate() { revision = UUID.randomUUID(); }
+    void reset() { result = null; settings = Settings.DEFAULT; invalidate(); }
+    void started(int bots, int tickets, int seconds) {
+        settings = new Settings(bots, tickets, seconds);
+        result = null;
+        invalidate();
+    }
+
+    void ended(Battle battle) {
+        Round round = battle.round;
+        Side winner = round.winner();
+        result = winner == null ? null : new Result(winner == Side.NATO ? Role.NATO : Role.EDC, round.state(),
+                winner == Side.NATO ? round.sectors : round.index(), round.sectors,
+                battle.elapsedSeconds(), battle.deaths, battle.replacements);
+        invalidate();
+    }
+
+    private static Role role(Battle battle, ServerPlayer player) {
+        if (battle == null) return Role.NONE;
+        Side side = battle.team(player);
+        if (side != null) return side == Side.NATO ? Role.NATO : Role.EDC;
+        return battle.watchers.contains(player.getUUID()) ? Role.SPECTATE : Role.NONE;
+    }
+
+    private static Objective objective(Battle battle, ServerPlayer player) {
+        Round round = battle.round;
+        Vec3 offset = Vec3.atBottomCenterOf(battle.front().center()).subtract(player.position());
+        return new Objective(round.index() + 1, round.sectors, round.progress() / (double) Round.HOLD,
+                round.tickets(), round.seconds(), round.state(), Rifleman.bearing(offset.x, offset.z),
+                (int)Math.ceil(offset.length()), battle.front().contains(player));
+    }
+
+    private View snapshot(ServerPlayer p) {
+        Battle match = BrokenAccord.battle;
+        Role role = role(match, p);
+        boolean playing = role == Role.NATO || role == Role.EDC;
+        boolean active = match != null;
+        boolean alive = p.isAlive() && !p.isRemoved();
+        boolean fighter = alive && !p.isCreative() && !p.isSpectator();
+        int free = (int)p.getInventory().items.stream().filter(stack -> stack.isEmpty()).count();
+        var disabled = new EnumMap<Action, String>(Action.class);
+        boolean sameLevel = game.field == null || game.field == p.level();
+        if (!active) {
+            disabled.put(Action.END, "No battle is running.");
+            disabled.put(Action.LEAVE, "You have not deployed.");
+        } else if (role == Role.NONE) disabled.put(Action.LEAVE, "You have not deployed.");
+        if (!active || !playing || !fighter || !sameLevel) {
+            disabled.put(Action.REDEPLOY, "Join a faction in the battle dimension while alive.");
+            disabled.put(Action.SUPPLY, "No active rifleman.");
+        } else if (!match.rifleman.pending(p.getUUID())) {
+            disabled.put(Action.SUPPLY, "No pending kit.");
+        } else if (free < 2) disabled.put(Action.SUPPLY, "Free two inventory slots.");
+        if (!fighter || playing) {
+            String reason = playing ? "Leave your current side before switching." : "Use Survival or Adventure to fight.";
+            disabled.put(Action.NATO, reason);
+            disabled.put(Action.EDC, reason);
+        }
+        if (playing) disabled.put(Action.SPECTATE, "Leave your faction before watching.");
+        String blocked = !sameLevel ? "Return to the dimension containing your sector plan."
+                : !alive ? "Respawn before deploying."
+                : !active && p.level().getDifficulty() == Difficulty.PEACEFUL ? "Choose Easy, Normal or Hard to deploy soldiers."
+                : active && (match.closed || match.round.winner() != null) ? "The round is ending." : "";
+        if (!blocked.isEmpty()) {
+            for (Action action : List.of(Action.NATO, Action.EDC, Action.SPECTATE, Action.REDEPLOY, Action.SUPPLY))
+                disabled.put(action, blocked);
+        }
+        var route = game.preview(p).stream().map(sector -> new Point(sector.center().getX(),
+                sector.center().getY(), sector.center().getZ(), sector.forward().getName(), sector.radius())).toList();
+        boolean guns = active ? match.weapons.available() : ModList.get().isLoaded("tacz");
+        return new View(revision, p.level().dimension().location().toString(), active ? Stage.ACTIVE : result == null ? Stage.SETUP : Stage.RESULT,
+                settings, route, role, guns ? "M4A1 / bow fallback" : "Bow and arrows",
+                guns ? "AK-47 / bow fallback" : "Bow and arrows", ModList.get().isLoaded("activeragdoll"),
+                p.isSpectator(), free, active && sameLevel ? objective(match, p) : null, result, disabled, blocked);
+    }
+
+    Reply handle(ServerPlayer p, View previous, Action action, Settings requested) {
+        View live = snapshot(p);
+        if (action == Action.READ) return new Reply(true, live, live.message());
+        if (action == null || !live.matches(previous))
+            return new Reply(false, live, "Battle or location changed. Review the updated preview.");
+        if (!live.allows(action)) return new Reply(false, live, live.reason(action));
+
+        var source = p.createCommandSourceStack();
+        Battle match = BrokenAccord.battle;
+        boolean start = match == null;
+        if (start && (requested == null || !requested.problem().isEmpty()))
+            return new Reply(false, live, requested == null ? "Select battle settings." : requested.problem());
+        Side side = action == Action.NATO ? Side.NATO : action == Action.EDC ? Side.EDC : null;
+        if (start) {
+            // Preflight only after confirmation. Previewing must not generate chunks or issue equipment.
+            Sector first = game.preview(p).getFirst();
+            for (Side team : Side.values()) {
+                if (first.spawn(p.serverLevel(), team, 2) == null)
+                    return new Reply(false, live, "No clear " + team + " spawn. Choose a flatter area.");
+            }
+            if (game.plan.isEmpty()) game.defaultPlan(p);
+            if (game.start(source, requested.botsPerSide(), requested.tickets(), requested.secondsPerSector()) == 0)
+                return new Reply(false, snapshot(p), "Could not start a battle here.");
+            match = BrokenAccord.battle;
+        }
+        boolean accepted = true;
+        String notice = "";
+        switch (action) {
+            case NATO, EDC -> {
+                if (game.play(source, p, side) == 0) {
+                    if (start) game.stop();
+                    accepted = false;
+                    notice = "Deployment failed. Check the spawn area and try again.";
+                } else if (match.rifleman.pending(p.getUUID())) notice = "Deployed. Free two slots to collect your kit.";
+            }
+            case SPECTATE -> {
+                if (p.isSpectator()) match.spectate(p);
+                else {
+                    match.watchers.add(p.getUUID());
+                    notice = "Watching with the HUD. Your current game mode is unchanged.";
+                }
+            }
+            case REDEPLOY -> {
+                accepted = match.deploy(p);
+                if (!accepted) notice = "Spawn blocked. Try again when there is space.";
+            }
+            case SUPPLY -> {
+                notice = match.supply(p, false);
+                accepted = !match.rifleman.pending(p.getUUID());
+            }
+            case LEAVE -> match.leave(p.getUUID());
+            case END -> game.stop();
+            default -> throw new IllegalStateException("Unhandled menu action");
+        }
+        invalidate();
+        return new Reply(accepted, snapshot(p), notice);
+    }
+}

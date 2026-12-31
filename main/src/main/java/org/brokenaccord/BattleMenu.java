@@ -1,0 +1,64 @@
+package org.brokenaccord;
+
+import java.util.*;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+
+/** Shared immutable data only. No client class references on a GameTest server. */
+public final class BattleMenu {
+    private BattleMenu() {}
+    public enum Role { NONE, NATO, EDC, SPECTATE }
+    public enum Action { READ, NATO, EDC, SPECTATE, REDEPLOY, SUPPLY, LEAVE, END }
+    public enum Stage { UNAVAILABLE, SETUP, ACTIVE, RESULT }
+
+    public record Settings(int botsPerSide, int tickets, int secondsPerSector) {
+        public static final Settings DEFAULT = new Settings(8, 30, 120);
+        public String problem() {
+            if (botsPerSide < 1 || botsPerSide > 32) return "Choose 1 to 32 bots per side.";
+            if (tickets < 1 || tickets > 1000) return "Choose 1 to 1000 tickets.";
+            if (secondsPerSector < 10 || secondsPerSector > 3600) return "Choose 10 to 3600 seconds per sector.";
+            return "";
+        }
+    }
+
+    public record Point(int x, int y, int z, String facing, int radius) {}
+    public record Objective(int sector, int count, double progress, int tickets, int seconds,
+                            String state, String direction, int distance, boolean inside) {}
+    public record Result(Role winner, String reason, int sectorsTaken, int sectors,
+                         int elapsedSeconds, int botDeaths, int replacements) {}
+
+    /** A different world, deployment, sector or plan invalidates the prior preview. */
+    public record View(UUID revision, String dimension, Stage stage, Settings settings, List<Point> route, Role role,
+                       String natoWeapon, String edcWeapon, boolean ragdoll, boolean spectatorCamera,
+                       int freeSlots, Objective objective, Result result, Map<Action,String> reasons,
+                       String message) {
+        public View {
+            route = List.copyOf(route);
+            reasons = Map.copyOf(reasons);
+        }
+        boolean matches(View previous) {
+            return ready() && previous != null && revision.equals(previous.revision())
+                    && dimension.equals(previous.dimension()) && stage == previous.stage() && role == previous.role() && route.equals(previous.route());
+        }
+        public boolean ready() { return stage != Stage.UNAVAILABLE; }
+        public String reason(Action action) { return ready() ? reasons.getOrDefault(action, "") : message; }
+        public boolean allows(Action action) { return ready() && reason(action).isEmpty(); }
+    }
+    public record Reply(boolean accepted, View view, String message) {}
+
+    public static Reply unavailable(String message) {
+        return new Reply(false, new View(null, "", Stage.UNAVAILABLE, Settings.DEFAULT, List.of(), Role.NONE,
+                "", "", false, false, 0, null, null, Map.of(), message), message);
+    }
+
+    /** Only invoked by the local bridge on the integrated server's executor. */
+    public static Reply handle(MinecraftServer server, UUID owner, View previous, Action action, Settings settings) {
+        if (!server.isSameThread()) throw new IllegalStateException("Battle actions require the server thread");
+        if (!server.isSingleplayer() || server.isPublished() || !server.isRunning())
+            return unavailable("Open a private single-player world.");
+        ServerPlayer player = server.getPlayerList().getPlayer(owner);
+        if (player == null || !server.isSingleplayerOwner(player.getGameProfile()))
+            return unavailable("Wait for your character to enter the world.");
+        return BrokenAccord.menu().handle(player, previous, action, settings);
+    }
+}

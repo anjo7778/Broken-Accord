@@ -14,6 +14,18 @@ import static dev.brokenaccord.performance.TargetingEngine.*;
 @GameTestHolder("minecraft")
 @PrefixGameTestTemplate(false)
 public class TargetingGameTests {
+    private static void complete(GameTestHelper helper, String summary) {
+        String report = System.getProperty("brokenaccord.targetingReport");
+        if (report != null) {
+            try {
+                java.nio.file.Files.writeString(java.nio.file.Path.of(report), "BA_TARGETING PASS " + summary);
+            } catch (java.io.IOException error) {
+                throw new java.io.UncheckedIOException(error);
+            }
+        }
+        helper.succeed();
+    }
+
     @GameTest(template = "bastion/mobs/empty", timeoutTicks = 400)
     public static void targetingApi(GameTestHelper helper) throws ReflectiveOperationException {
         var level = helper.getLevel();
@@ -47,7 +59,7 @@ public class TargetingGameTests {
         if (workers == 0) {
             helper.assertTrue(!accepted && TargetingApi.stats(level).isEmpty(), "Expected fallback");
             for (var pig : List.of(a,b,c,d)) pig.discard();
-            helper.succeed();
+            complete(helper, "mode=disabled workers=0");
             return;
         }
         helper.assertTrue(accepted, "Pool not started");
@@ -60,8 +72,18 @@ public class TargetingGameTests {
         d.discard();
         Arrays.fill(teams, 0);
         int[] valid = {0}, vetoed = {0};
-        helper.runAfterDelay(2, new Runnable() {
+        // Register one tick driver. Rescheduling the same Runnable while its delayed
+        // entry is being consumed can lose its next invocation.
+        helper.onEachTick(new Runnable() {
+            private Comparison comparison;
+            private int ticks;
+
             @Override public void run() {
+                if (++ticks < 3) return;
+                if (comparison != null) {
+                    comparison.run();
+                    return;
+                }
                 for (UUID id : List.of(good, moved, gone, veto, reset)) {
                     TargetingApi.drain(level, id, (source, target) -> {
                         helper.assertTrue(level.getServer().isSameThread(), "Wrong thread");
@@ -73,16 +95,14 @@ public class TargetingGameTests {
                     });
                 }
                 var stats = TargetingApi.stats(level);
-                if (stats.get("pending") != 0) {
-                    helper.runAfterDelay(1, this);
-                    return;
-                }
-                helper.assertTrue(valid[0] == 2 && vetoed[0] == 2 && stats.get("completed") == 4,
+                if (stats.get("pending") != 0) return;
+                helper.assertTrue(valid[0] == 2 && vetoed[0] == 2 && stats.get("completed") == 4
+                                && stats.get("applied") == 2 && stats.get("invalidated") == 6,
                         "Validation counts incorrect " + stats);
                 for (var pig : List.of(a,b,c)) pig.discard();
-                var comparison = new Comparison(helper, size, rounds);
+                System.out.println("BA_VALIDATION passed " + stats);
+                comparison = new Comparison(helper, size, rounds);
                 NeoForge.EVENT_BUS.register(comparison);
-                helper.runAfterDelay(1, comparison);
             }
         });
     }
@@ -98,6 +118,9 @@ public class TargetingGameTests {
         private final Map<UUID,UUID> actual = new HashMap<>();
         private final int rounds;
         private int sync, async, peakQueued, peakPending;
+        private final int candidates;
+        private UUID blockedTarget;
+        private int vetoes;
         private long start;
         private List<Long> measuring;
         private final List<Long> localTicks = new ArrayList<>(), workerTicks = new ArrayList<>();
@@ -107,6 +130,12 @@ public class TargetingGameTests {
             this.level = helper.getLevel();
             this.rounds = rounds;
             this.teams = new int[size];
+            var settings = TargetingApi.stats(level);
+            this.candidates = settings.get("candidates").intValue();
+            helper.assertTrue(candidates == Integer.getInteger("brokenaccord.candidates", 1)
+                    && settings.get("grid") == (Boolean.getBoolean("brokenaccord.grid") ? 1L : 0L)
+                    && settings.get("adaptive") == (Boolean.getBoolean("brokenaccord.adaptive") ? 1L : 0L),
+                    "Requested and active targeting settings differ");
             for (int i = 0; i < size; i++) {
                 var entity = helper.spawn(EntityType.ARMOR_STAND, i % 10, 3, i / 10);
                 entity.setNoGravity(true);
@@ -139,12 +168,29 @@ public class TargetingGameTests {
                 for (var d : search(input, 0, input.size(), 900))
                     expected.put(d.seeker().id(), d.target().id());
                 helper.assertTrue(expected.size() == roster.size(), "Incomplete synchronous result");
+                if (candidates > 1) {
+                    // Force one live veto for the first seeker. Rank the replacement independently.
+                    var first = input.getFirst();
+                    blockedTarget = expected.get(first.id());
+                    var second = input.stream().filter(t -> t.team() != first.team())
+                            .filter(t -> !t.id().equals(blockedTarget) && first.distanceSquared(t) <= 900)
+                            .min(Comparator.comparingDouble(first::distanceSquared).thenComparing(Soldier::id))
+                            .orElseThrow();
+                    expected.put(first.id(), second.id());
+                }
                 sync++;
+                if (sync == rounds) System.out.println("BA_SYNC rounds=" + sync);
             } else if (async < rounds) {
                 measuring = workerTicks;
                 if (TargetingApi.stats(level).get("pending") > 0) {
-                    TargetingApi.drain(level, id, (s,t) -> true,
-                            (s,t) -> actual.put(s.getUUID(),t.getUUID()));
+                    TargetingApi.drain(level, id, (s,t) -> {
+                        if (s == roster.getFirst() && t.getUUID().equals(blockedTarget)) {
+                            vetoes++;
+                            return false;
+                        }
+                        return true;
+                    }, (s,t) -> helper.assertTrue(actual.put(s.getUUID(),t.getUUID()) == null,
+                            "More than one target applied to the same seeker"));
                     if (TargetingApi.stats(level).get("pending") == 0) {
                         helper.assertTrue(expected.equals(actual), "Live worker mismatch");
                         actual.clear();
@@ -166,10 +212,15 @@ public class TargetingGameTests {
                         "sampled_max_pending=%d sampled_max_queued=%d mismatches=0 stats=%s%n",
                         localTicks.size(), workerTicks.size(), p95(localTicks), p95(workerTicks),
                         peakPending, peakQueued, TargetingApi.stats(level));
-                helper.succeed();
-                return;
+                var stats = TargetingApi.stats(level);
+                helper.assertTrue(stats.get("applied") == 2L + (long) rounds * roster.size()
+                        && vetoes == (candidates > 1 ? rounds : 0)
+                        && stats.get("invalidated") == 6L + vetoes && stats.get("pending") == 0
+                        && stats.get("completed") == 4L + rounds, "Unexpected final counters " + stats);
+                complete(helper, "mode=active roster=" + roster.size() + " rounds=" + rounds
+                        + " applied=" + stats.get("applied") + " mismatches=0 candidates=" + candidates
+                        + " vetoes=" + vetoes + " grid=" + stats.get("grid") + " adaptive=" + stats.get("adaptive"));
             }
-            helper.runAfterDelay(1, this);
         }
     }
 }

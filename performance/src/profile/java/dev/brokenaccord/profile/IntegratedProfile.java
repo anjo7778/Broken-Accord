@@ -1,0 +1,331 @@
+package dev.brokenaccord.profile;
+
+import com.google.gson.Gson;
+import java.lang.reflect.Method;
+import java.util.*;
+import net.minecraft.client.Minecraft;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.fml.ModList;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+
+/** CI-only observer. Render thread records intervals, integrated server owns all world reads. */
+@Mod(value = "ba_integrated_profile", dist = Dist.CLIENT)
+public final class IntegratedProfile {
+    // A short Survival check must never satisfy the five-minute scale comparison.
+    private static final int SECONDS = "60".equals(System.getenv("BA_PROFILE_SECONDS")) ? 60 : 300;
+    private volatile Sample active;
+
+    public IntegratedProfile() {
+        var bus = NeoForge.EVENT_BUS;
+        bus.addListener(this::commands);
+        bus.addListener(EventPriority.HIGHEST, this::pre);
+        bus.addListener(EventPriority.LOWEST, this::post);
+        bus.addListener(this::frame);
+        bus.addListener(this::stopping);
+    }
+
+    private void commands(RegisterCommandsEvent event) {
+        if (!"true".equals(System.getenv("GITHUB_ACTIONS"))
+                || !"github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))) return;
+        event.getDispatcher().register(Commands.literal("ba_profile")
+                .requires(s -> s.getServer().isSingleplayer() && !s.getServer().isPublished()
+                        && s.getEntity() instanceof ServerPlayer p
+                        && s.getServer().isSingleplayerOwner(p.getGameProfile()))
+                .executes(ctx -> {
+                    var source = ctx.getSource();
+                    var server = source.getServer();
+                    if (active != null || server.getPlayerCount() != 1) {
+                        source.sendFailure(Component.literal("Requires one hosted single-player session and no active sample"));
+                        return 0;
+                    }
+                    var sample = new Sample(source.getLevel(), source.getPlayerOrException());
+                    if (sample.soldiers() == 0) {
+                        System.out.println("BA_PROFILE_SKIPPED reason=no_builtin_soldiers variant=" + sample.variant);
+                        source.sendFailure(Component.literal("No built-in soldiers found. Check the active NPC provider."));
+                        return 0;
+                    }
+                    System.out.printf("BA_PROFILE_BEGIN variant=%s mode=%s seconds=%d%n",
+                            sample.variant, sample.mode, SECONDS);
+                    active = sample;
+                    return 1;
+                }));
+    }
+
+    private void pre(ServerTickEvent.Pre event) {
+        var sample = active;
+        if (sample != null) {
+            if (sample.started == 0) sample.begin();
+            sample.tickStart = System.nanoTime();
+        }
+    }
+
+    private void post(ServerTickEvent.Post event) {
+        var s = active;
+        if (s == null || s.tickStart == 0) return;
+        long now = System.nanoTime();
+        s.ticks.add(now - s.tickStart);
+        s.tickStart = 0;
+        // The timing and counter intervals both include this entire server tick.
+        var server = event.getServer();
+        if (server.getPlayerCount() != 1 || s.level.getServer() != server || server.isPublished()) {
+            finish(s, "session_changed");
+            return;
+        }
+        var player = server.getPlayerList().getPlayers().getFirst();
+        if (player.level() != s.level || !s.mode.equals(player.gameMode.getGameModeForPlayer().getName())) {
+            finish(s, "mode_or_level_changed");
+            return;
+        }
+        var counters = s.stats();
+        s.observeBacklog(counters);
+        if (counters.getOrDefault("queued", 0L) > 0) {
+            s.queuedTicks++;
+            s.longestQueued = Math.max(s.longestQueued, ++s.consecutiveQueued);
+        } else {
+            s.consecutiveQueued = 0;
+        }
+        if (now >= s.nextPoll) {
+            s.nextPoll = now + 1_000_000_000L;
+            var runtime = Runtime.getRuntime();
+            s.heap = Math.max(s.heap, runtime.totalMemory() - runtime.freeMemory());
+            int count = s.soldiers();
+            s.peakSoldiers = Math.max(s.peakSoldiers, count);
+            if (count == 0) s.emptyPolls++;
+        }
+        if (now - s.started >= SECONDS * 1_000_000_000L) finish(s, "elapsed");
+    }
+
+    private void frame(RenderFrameEvent.Pre event) {
+        var s = active;
+        if (s != null) s.frame(System.nanoTime(), Minecraft.getInstance());
+    }
+
+    private void stopping(ServerStoppingEvent event) {
+        var s = active;
+        if (s != null) finish(s, "server_stopping");
+    }
+
+    private void finish(Sample sample, String reason) {
+        active = null;
+        sample.report(reason);
+    }
+
+    // 0.1 ms bins with overflow at 10 seconds. Space stays fixed regardless of FPS.
+    private static final class Times {
+        final int[] bins = new int[100_001];
+        int count;
+        void add(long nanos) {
+            bins[(int)Math.clamp((nanos + 99_999L) / 100_000L, 0, bins.length - 1)]++;
+            count++;
+        }
+        double lowOnePercentFps() {
+            int slowest = (int)Math.ceil(count * .01);
+            long total = 0;
+            int remaining = slowest;
+            for (int i = bins.length - 1; i >= 0 && remaining > 0; i--) {
+                int used = Math.min(remaining, bins[i]);
+                total += (long)i * used;
+                remaining -= used;
+            }
+            return total > 0 ? 10000.0 * slowest / total : 0;
+        }
+        double percentile(double p) {
+            int target = (int)Math.ceil(count * p);
+            for (int i = 0; i < bins.length; i++) {
+                if ((target -= bins[i]) <= 0) return i / 10.0;
+            }
+            return 0;
+        }
+    }
+
+    private static final class Sample {
+        final ServerLevel level;
+        Optional<java.time.Duration> initialCpu = Optional.empty();
+        final Times ticks = new Times(), frames = new Times();
+        final Method query;
+        final String variant, mode;
+        private static final List<String> ORDER_KEYS = List.of("orders", "fallbackScans", "providerTargets",
+                "localTargets", "natoPlayerSeconds", "edcPlayerSeconds", "spectatorSeconds", "watcherSeconds");
+        final Method battleQuery;
+        Map<String, Long> before = Map.of(), initialBattle = Map.of();
+        volatile long started;
+        long tickStart, previousFrame, nextPoll, heap, peakPending, peakQueued;
+        int peakSoldiers, emptyPolls, queuedTicks, longestQueued, consecutiveQueued;
+        int width, height;
+        double guiScale;
+        boolean paused, finished, displayChanged;
+
+        Sample(ServerLevel level, ServerPlayer player) {
+            this.level = level;
+            mode = player.gameMode.getGameModeForPlayer().getName();
+            var mods = ModList.get();
+            boolean lithium = mods.isLoaded("lithium");
+            boolean targeting = mods.isLoaded("brokenaccord_performance");
+            variant = lithium ? (targeting ? "both" : "lithium") : (targeting ? "targeting" : "baseline");
+            try {
+                query = targeting ? Class.forName("dev.brokenaccord.performance.TargetingApi")
+                        .getMethod("stats", ServerLevel.class) : null;
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Missing targeting diagnostics", error);
+            }
+            Method bridge;
+            try {
+                bridge = Class.forName("org.brokenaccord.BrokenAccord").getMethod("profileCounters", ServerLevel.class);
+            } catch (ReflectiveOperationException unavailable) {
+                bridge = null;
+            }
+            battleQuery = bridge;
+        }
+
+        private void observeBacklog(Map<String, Long> counters) {
+            peakPending = Math.max(peakPending, counters.getOrDefault("pending", 0L));
+            peakQueued = Math.max(peakQueued, counters.getOrDefault("queued", 0L));
+        }
+
+        void begin() {
+            initialBattle = readBattle();
+            before = stats();
+            observeBacklog(before);
+            initialCpu = ProcessHandle.current().info().totalCpuDuration();
+            started = System.nanoTime();
+        }
+
+        @SuppressWarnings("unchecked")
+        private Map<String, Long> readBattle() {
+            if (battleQuery == null) return Map.of();
+            try {
+                return Map.copyOf((Map<String, Long>)battleQuery.invoke(null, level));
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                System.out.println("BA_PROFILE_COUNTERS unavailable=" + unavailable.getClass().getSimpleName());
+                return Map.of();
+            }
+        }
+
+        private String battleDelta(Map<String, Object> out) {
+            if (battleQuery == null) return "missing_bridge";
+            var end = readBattle();
+            if (initialBattle.isEmpty() || end.isEmpty()) return "inactive";
+            for (String field : List.of("matchId", "botsPerSide")) {
+                if (!initialBattle.containsKey(field) || !initialBattle.get(field).equals(end.get(field)))
+                    return "round_changed";
+            }
+            var delta = new LinkedHashMap<String, Long>();
+            for (String field : ORDER_KEYS) {
+                Long first = initialBattle.get(field), last = end.get(field);
+                if (first == null || last == null || first < 0 || last < first) return "invalid_counters";
+                delta.put(field, last - first);
+            }
+            out.put("botsPerSide", end.get("botsPerSide"));
+            out.put("battle", delta);
+            return "aligned";
+        }
+
+        int soldiers() {
+            int count = 0;
+            for (var e : level.getAllEntities()) {
+                if (e.isAlive() && e.getClass().getName().equals("org.brokenaccord.Soldier")) count++;
+            }
+            return count;
+        }
+
+        @SuppressWarnings("unchecked")
+        Map<String,Long> stats() {
+            if (query == null) return Map.of();
+            try {
+                return (Map<String,Long>) query.invoke(null, level);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Could not read targeting diagnostics", error);
+            }
+        }
+
+        synchronized void frame(long now, Minecraft client) {
+            if (finished || started == 0 || now < started) return;
+            paused |= client.isPaused();
+            var window = client.getWindow();
+            if (previousFrame == 0) {
+                width = window.getWidth();
+                height = window.getHeight();
+                guiScale = window.getGuiScale();
+            } else if (width != window.getWidth() || height != window.getHeight()
+                    || guiScale != window.getGuiScale()) {
+                displayChanged = true;
+            }
+            if (previousFrame != 0) frames.add(now - previousFrame);
+            previousFrame = now;
+        }
+
+        synchronized void report(String reason) {
+            finished = true;
+            long endNanos = System.nanoTime();
+            var after = stats();
+            var out = new LinkedHashMap<String,Object>();
+            out.put("battleWindow", battleDelta(out));
+            out.put("sampleId", UUID.randomUUID().toString());
+            out.put("variant", variant);
+            out.put("gameMode", mode);
+            out.put("seed", Long.toString(level.getSeed()));
+            out.put("dimension", level.dimension().location().toString());
+            out.put("width", width);
+            out.put("height", height);
+            out.put("guiScale", guiScale);
+            out.put("displayChanged", displayChanged);
+            out.put("processors", Runtime.getRuntime().availableProcessors());
+            out.put("heapLimit", Runtime.getRuntime().maxMemory());
+            out.put("java", System.getProperty("java.version"));
+            out.put("requestedSeconds", SECONDS);
+            out.put("end", reason);
+            out.put("seconds", started == 0 ? 0 : (endNanos-started) / 1.0e9);
+            out.put("paused", paused);
+            out.put("ticks", ticks.count);
+            out.put("tickP50Ms", ticks.percentile(.50));
+            out.put("tickP95Ms", ticks.percentile(.95));
+            out.put("tickP99Ms", ticks.percentile(.99));
+            out.put("frames", frames.count);
+            out.put("frameIntervalP50Ms", frames.percentile(.50));
+            out.put("frameIntervalP95Ms", frames.percentile(.95));
+            out.put("frameIntervalP99Ms", frames.percentile(.99));
+            out.put("onePercentLowFps", frames.lowOnePercentFps());
+            var cpu = ProcessHandle.current().info().totalCpuDuration();
+            if (initialCpu.isPresent() && cpu.isPresent()) {
+                double cpuSeconds = cpu.get().minus(initialCpu.get()).toNanos() / 1.0e9;
+                out.put("processCpuSeconds", cpuSeconds);
+            }
+            out.put("sampledHeapBytes", heap);
+            out.put("peakSoldiers", peakSoldiers);
+            out.put("emptyPolls", emptyPolls);
+            observeBacklog(after);
+            out.put("initialPending", before.getOrDefault("pending", 0L));
+            out.put("finalPending", after.getOrDefault("pending", 0L));
+            out.put("queuedTicks", queuedTicks);
+            out.put("longestQueuedTicks", longestQueued);
+            out.put("peakPending", peakPending);
+            out.put("peakQueued", peakQueued);
+            for (String setting : List.of("workers", "grid", "adaptive", "candidates"))
+                out.put(setting, after.getOrDefault(setting, 0L));
+            String activity = "active";
+            if (query == null) activity = "absent";
+            else if (after.isEmpty()) activity = "disabled";
+            else if (after.get("accepted").equals(before.get("accepted"))) activity = "no_admissions";
+            else if (after.get("applied").equals(before.get("applied"))) activity = "no_applications";
+            out.put("targetingActivity", activity);
+            for (String key : List.of("accepted", "applied", "invalidated", "expired", "failed", "rejected",
+                    "submittedTasks", "splitBatches", "completed"))
+                out.put(key, after.getOrDefault(key,0L) - before.getOrDefault(key,0L));
+            for (String id : List.of("neoforge","brokenaccord","tacz","activeragdoll","lithium",
+                    "brokenaccord_performance","sodium","immediatelyfast","entityculling","ferritecore"))
+                out.put(id, ModList.get().getModContainerById(id)
+                        .map(mod -> mod.getModInfo().getVersion().toString()).orElse("absent"));
+            System.out.println("BA_PROFILE_RESULT " + new Gson().toJson(out));
+        }
+    }
+}

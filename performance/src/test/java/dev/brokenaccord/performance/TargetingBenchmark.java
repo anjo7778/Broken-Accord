@@ -25,15 +25,29 @@ public final class TargetingBenchmark {
             default -> throw new IllegalArgumentException("Expected BA_SCALE=full,small,tiny");
         };
         int workers = Math.clamp(Integer.getInteger("brokenaccord.workers", 2), 1, MAX_THREADS);
-        System.out.printf("BA_SCALE=%s soldiers=%d warmup=%d samples=%d workers=%d range=32%n",
-                scale, spec.soldiers, spec.warmup, spec.samples, workers);
+        // Retain the requested setting first. Keep memory-recovery runs at one worker.
+        var sizes = new LinkedHashSet<Integer>();
+        sizes.add(workers);
+        if ("full".equals(scale)) sizes.addAll(List.of(1, 2, 4));
+        for (int size : sizes)
+            compare(scale, spec, new PerformancePolicy(size, false, false, 1, 60), false);
+        compare(scale, spec, new PerformancePolicy(workers, true, true, 1, 60), false);
+        compare(scale, spec, new PerformancePolicy(workers, true, true, 1, 60), true);
+        compare(scale, spec, new PerformancePolicy(workers, false, false, 1, 60), true);
+    }
+
+    private static void compare(String scale, Scale spec, PerformancePolicy policy, boolean dispersed) {
+        System.out.printf("BA_SCALE=%s soldiers=%d warmup=%d samples=%d workers=%d range=32 adaptive=%s grid=%s dispersed=%s%n",
+                scale, spec.soldiers, spec.warmup, spec.samples, policy.workers(), policy.adaptive(), policy.grid(), dispersed);
         long[] synchronous = new long[spec.samples], owner = synchronous.clone(), total = synchronous.clone();
         long decisions = 0;
         int queued = 0, pending = 0;
         var key = key(1);
-        try (var engine = new TargetingEngine(workers)) {
+        try (var engine = new TargetingEngine(policy)) {
             for (int i = -spec.warmup; i < spec.samples; i++) {
                 var input = roster(spec.soldiers, 12345+i);
+                if (dispersed) input.replaceAll(s -> new Soldier(s.id(), s.entityId(), s.team(),
+                        (s.x() - 50) * 8, s.y(), (s.z() - 50) * 8));
                 var actual = new ArrayList<Decision>(input.size());
                 int tick = i + spec.warmup;
                 long start = System.nanoTime();

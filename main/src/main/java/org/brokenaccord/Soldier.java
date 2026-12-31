@@ -1,7 +1,6 @@
 package org.brokenaccord;
 
 import net.minecraft.network.chat.Component;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.monster.Pillager;
@@ -15,7 +14,8 @@ final class Soldier extends Pillager {
     final Side side;
     final Battle battle;
     boolean rifle;
-    int cooldown = 20, retries;
+    int cooldown = 20;
+    final ShotPolicy shotPolicy = new ShotPolicy();
 
     Soldier(Battle battle, Side side) {
         super(EntityType.PILLAGER, battle.level);
@@ -43,7 +43,6 @@ final class Soldier extends Pillager {
     void arm(ItemStack item, boolean gun) {
         setItemSlot(EquipmentSlot.MAINHAND, item);
         rifle = gun;
-        retries = 0;
     }
 
     void order(Vec3 destination, LivingEntity enemy, Weapons weapons) {

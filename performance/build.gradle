@@ -10,18 +10,20 @@ if (providers.gradleProperty('baBuildDir').isPresent()) {
     layout.buildDirectory.set(file(providers.gradleProperty('baBuildDir').get()))
 }
 
+def gameReport = layout.buildDirectory.file('reports/brokenaccord/targeting.txt')
 neoForge {
     version = '21.1.262'
     runs {
         gameTestServer {
             type = 'gameTestServer'
+            systemProperty 'brokenaccord.targetingReport', gameReport.get().asFile.absolutePath
             systemProperty 'brokenaccord.workers', providers.gradleProperty('baWorkers').getOrElse('2')
+            systemProperty 'brokenaccord.candidates', providers.gradleProperty('baCandidates').getOrElse('1')
+            systemProperty 'brokenaccord.grid', providers.gradleProperty('baGrid').getOrElse('false')
+            systemProperty 'brokenaccord.adaptive', providers.gradleProperty('baAdaptive').getOrElse('false')
             systemProperty 'neoforge.enabledGameTestNamespaces', 'minecraft'
         }
-        server {
-            server()
-            programArgument '--nogui'
-        }
+        client { client() }
     }
     mods {
         brokenaccord_performance {
@@ -59,5 +61,39 @@ if (providers.gradleProperty('compatDir').isPresent()) {
 // Plain Java assertions are driven by targetingCheck, also when CI invokes test alone.
 test {
     dependsOn targetingCheck
-    exclude '**/*'
+    exclude '**/TargetingChecks*.class', '**/TargetingBenchmark*.class', '**/ScaleChecks*.class'
+}
+
+// Isolated development observer. It can run without the targeting provider in a client.
+def profileClasses = layout.buildDirectory.dir('profile/classes')
+def compileProfile = tasks.register('compileProfile', JavaCompile) {
+    source fileTree('src/profile/java') { include '**/*.java' }
+    classpath = sourceSets.main.compileClasspath
+    destinationDirectory = profileClasses
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }
+}
+tasks.register('profileJar', Jar) {
+    dependsOn compileProfile
+    archiveFileName = 'ba-integrated-profile.jar'
+    destinationDirectory = layout.buildDirectory.dir('profile')
+    from profileClasses
+    from 'src/profile/resources'
+}
+// Include observer compilation in hosted verification, never in the release jar.
+check.dependsOn compileProfile
+
+tasks.matching { it.name == 'runGameTestServer' }.configureEach {
+    doFirst {
+        def report = gameReport.get().asFile
+        report.parentFile.mkdirs()
+        report.text = ''
+    }
+    doLast {
+        def report = gameReport.get().asFile
+        def mode = providers.gradleProperty('baWorkers').getOrElse('2') == '0' ? 'disabled' : 'active'
+        if (!report.isFile() || !report.text.startsWith("BA_TARGETING PASS mode=$mode ")) {
+            throw new GradleException('Targeting GameTest did not complete the expected run mode')
+        }
+        logger.lifecycle(report.text)
+    }
 }

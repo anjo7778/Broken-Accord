@@ -7,21 +7,23 @@ version = '0.1.0'
 group = 'org.brokenaccord'
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
+def battleEvidence = layout.buildDirectory.file('reports/brokenaccord/battle.txt')
+def lifecycleEvidence = layout.buildDirectory.file('reports/brokenaccord/lifecycle.txt')
 def compatDir = providers.gradleProperty('compatDir')
 def expectParallel = providers.gradleProperty('expectPerformance').getOrElse('false')
 neoForge {
     version = '21.1.262'
     runs {
         client { client() }
-        server {
-            server()
-            programArgument '--nogui'
-        }
+        // Headless internal regression check for the single-player simulation.
         gameTestServer {
             type = 'gameTestServer'
             systemProperty 'neoforge.enabledGameTestNamespaces', 'brokenaccord'
             systemProperty 'brokenaccord.expectCompat', compatDir.isPresent().toString()
             systemProperty 'brokenaccord.expectPerformance', expectParallel
+            systemProperty 'brokenaccord.workers', providers.gradleProperty('baWorkers').getOrElse('2')
+            systemProperty 'brokenaccord.evidence', battleEvidence.get().asFile.absolutePath
+            systemProperty 'brokenaccord.lifecycleEvidence', lifecycleEvidence.get().asFile.absolutePath
         }
     }
     mods {
@@ -34,6 +36,16 @@ if (compatDir.isPresent()) {
     }
 }
 
+repositories { mavenCentral() }
+dependencies {
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.11.4'
+}
+tasks.named('test', Test) {
+    useJUnitPlatform()
+    testLogging { events 'passed', 'failed', 'skipped' }
+}
+
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 tasks.register('rulesTest', JavaExec) {
     dependsOn testClasses
@@ -41,6 +53,28 @@ tasks.register('rulesTest', JavaExec) {
     mainClass = 'org.brokenaccord.RoundTest'
 }
 check.dependsOn rulesTest
+
+// Detect launchers that return success without discovering the required scenario.
+tasks.matching { it.name == 'runGameTestServer' }.configureEach {
+    doFirst {
+        def marker = battleEvidence.get().asFile
+        marker.parentFile.mkdirs()
+        marker.text = ''
+        lifecycleEvidence.get().asFile.text = ''
+    }
+    doLast {
+        def marker = battleEvidence.get().asFile
+        if (!marker.isFile() || !marker.text.startsWith('BA_GAME_TEST PASS ')) {
+            throw new GradleException('Bot battle did not reach its completion marker')
+        }
+        def lifecycle = lifecycleEvidence.get().asFile
+        if (!lifecycle.isFile() || !lifecycle.text.startsWith('BA_LIFECYCLE PASS ')) {
+            throw new GradleException('Controlled two-sector lifecycle test did not complete')
+        }
+        logger.lifecycle(marker.text)
+        logger.lifecycle(lifecycle.text)
+    }
+}
 
 // Generate an original flat stone arena in the vanilla structure NBT format.
 def gameResources = layout.buildDirectory.dir('generated/arena')
