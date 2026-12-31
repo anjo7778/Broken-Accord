@@ -47,6 +47,9 @@ public final class BattleSetupScreen extends BattleScreen {
     }
 
     private void edit(Settings settings) {
+        String oldProblem = draft.settings.problem();
+        if (!oldProblem.isEmpty() && !oldProblem.equals(settings.problem())
+                && oldProblem.equals(notice().getString())) say(Component.empty());
         draft.edit(settings);
         update();
     }

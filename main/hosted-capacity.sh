@@ -52,7 +52,7 @@ for marker in 'LIMIT default=8 rejected=257 ui=true server=true' \
   "START match=1 side=NATO bots=256 tickets=1000 seconds=120 sectors=2 commands=true squads=false mods=$mods" \
   'ACTIVE role=NATO slots=2 survival=true' \
   'SAMPLE tick=5 assigned=256/256 deployed=256/256 live=256/256 retries=0 failedAttempts=0/0' \
-  'SAMPLE tick=240 ' 'RESET tick=' 'PASS bots=512 defaults=8 '; do
+  'SAMPLE tick=240 ' 'LOSS tick=' 'RETURN tick=' 'RESET tick=' 'PASS bots=512 defaults=8 '; do
   [[ $(grep -Fc "BA_CLIENT CAPACITY $marker" "$out/steps.log") == 1 ]]
 done
 grep -Eq '^BA_CLIENT CAPACITY RESET tick=[0-9]+ peak=256/256 together=512 .* targetingFailures=0 .* soldiers=0 arrowsLeft=0$' "$out/steps.log"

@@ -16,7 +16,8 @@ final class HostedCapacity {
     private final HashMap<UUID, Vec3> origins = new HashMap<>();
     private final HashSet<UUID> moved = new HashSet<>();
     private int movedNato, movedEdc, peakNato, peakEdc, peakTogether, tick;
-    private long maxRetry;
+    private long maxRetry, earliestDue;
+    private int firstLoss, firstReturn;
 
     void start(Battle battle, ServerPlayer player) {
         var counts = battle.profileCounters();
@@ -41,6 +42,21 @@ final class HostedCapacity {
         var counts = battle.profileCounters();
         check(counts.get("battleTick") == tick, "capacity clock");
         maxRetry = Math.max(maxRetry, counts.get("spawnRetries"));
+        if (battle.deaths > 0 && firstReturn == 0) {
+            long due = counts.get("nextReplacementTick");
+            if (due > 0 && (earliestDue == 0 || due < earliestDue)) earliestDue = due;
+            if (firstLoss == 0) {
+                firstLoss = tick;
+                BrokenAccord.LOG.info("BA_CLIENT CAPACITY LOSS tick={} nextDue={} pending={} retry={}",
+                        firstLoss, due, counts.get("pendingReplacements"), counts.get("spawnRetries"));
+            }
+            if (battle.replacements > 0) {
+                firstReturn = tick;
+                BrokenAccord.LOG.info("BA_CLIENT CAPACITY RETURN tick={} firstLoss={} earliestDue={} retry={} replacements={}",
+                        firstReturn, firstLoss, earliestDue, counts.get("spawnRetries"), battle.replacements);
+                check(earliestDue > firstLoss && firstReturn >= earliestDue, "replacement before due tick");
+            }
+        }
         var area = new AABB(battle.front().center()).inflate(96);
         var bots = battle.level.getEntitiesOfClass(Soldier.class, area, s -> s.battle == battle && s.isAlive());
         int nato = 0, edc = 0;
@@ -74,7 +90,14 @@ final class HostedCapacity {
         }
         if (tick == 5) check(nato == 256 && edc == 256 && feet.size() == 513 && battle.ordersIssued == 512
                 && counts.get("liveSoldiers") == 512 && maxRetry == 0, "first wave");
-        if (tick < 240 || !hud || !player.isAlive()) return false;
+        // Bows can first kill near tick 240. Observe the real 80/140-tick return
+        // instead of failing the opening sample or forcing a casualty.
+        if (tick < 240) return false;
+        if (firstReturn == 0 || battle.round.tickets() >= 1000 + 5 * battle.round.index()
+                || !hud || !player.isAlive()) {
+            check(tick < 720, "capacity return or ticket deadline");
+            return false;
+        }
         check(peakTogether == 512 && movedNato > 0 && movedEdc > 0 && battle.ordersIssued > 512
                 && battle.fallbackScans == battle.ordersIssued && battle.providerTargets == 0 && battle.localTargets > 0
                 && battle.hits > 0 && battle.deaths > 0 && battle.replacements > 0 && battle.round.tickets() > 0

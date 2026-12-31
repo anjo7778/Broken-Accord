@@ -354,13 +354,32 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
       - name: Check the setup limit, deploy 256 per side and verify cleanup
-        run: bash main/hosted-capacity.sh "${{ matrix.variant }}"
+        run: |
+          # Linux child CPU and largest single-process RSS include startup and build work.
+          python3 - "${{ matrix.variant }}" <<'PY'
+          import resource, subprocess, sys, time
+          from pathlib import Path
+
+          variant = sys.argv[1]
+          start = time.monotonic()
+          result = subprocess.run(["bash", "main/hosted-capacity.sh", variant])
+          usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+          summary = (f"BA_CAPACITY_RESOURCE exit={result.returncode} wallSec={time.monotonic()-start:.3f} "
+                     f"userSec={usage.ru_utime:.3f} systemSec={usage.ru_stime:.3f} "
+                     f"maxChildRssKiB={usage.ru_maxrss}")
+          print(summary)
+          folder = Path("evidence") / f"capacity-{variant}"
+          if folder.is_dir():
+              (folder / "resources.log").write_text(summary + "\n")
+          sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)
+          PY
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: capacity-${{ matrix.variant }}-${{ github.run_attempt }}
           path: |
             evidence/capacity-${{ matrix.variant }}/steps.log
+              evidence/capacity-${{ matrix.variant }}/resources.log
             evidence/capacity-${{ matrix.variant }}/*.png
           retention-days: 14
           if-no-files-found: error
