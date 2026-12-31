@@ -112,7 +112,8 @@ final class HostedPacingCamp {
         var reply = BattleMenu.handle(server, owner, null, Action.READ, null);
         require(reply.accepted() && reply.view().stage() == Stage.SETUP && reply.view().role() == Role.NONE
                 && reply.view().settings().equals(new Settings(8, 30, 120)) && reply.view().ragdoll()
-                && reply.view().rifleKits()
+                && "M4A1 / bow fallback".equals(reply.view().natoWeapon())
+                && "AK-47 / bow fallback".equals(reply.view().edcWeapon())
                 && route.size() == 2 && route.equals(reply.view().route()), "route");
     }
 
