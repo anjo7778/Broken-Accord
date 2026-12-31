@@ -15,6 +15,7 @@ import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.brokenaccord.BattleMenu.Role;
 
@@ -22,6 +23,7 @@ import org.brokenaccord.BattleMenu.Role;
 public final class HostedDeployment {
     public static final BattleMenu.Settings CAPACITY = new BattleMenu.Settings(256, 1000, 120);
     private final HostedCapacity capacity;
+    private final HostedCapacityPhases phases;
     private final HostedSquadDeployment squad;
     private volatile boolean hud;
     public static final BattleMenu.Settings SETTINGS = new BattleMenu.Settings(8, 30, 35);
@@ -39,6 +41,7 @@ public final class HostedDeployment {
 
     public HostedDeployment(Minecraft mc, boolean large) throws IOException {
         capacity = large ? new HostedCapacity() : null;
+        phases = large && System.getenv("BA_CAPACITY_SEARCH") != null ? new HostedCapacityPhases() : null;
         squad = large ? null : new HostedSquadDeployment();
         server = mc.getSingleplayerServer();
         var home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
@@ -61,7 +64,20 @@ public final class HostedDeployment {
     }
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void levelStart(LevelTickEvent.Pre event) {
+        if (phases != null && server.isSameThread() && event.getLevel() == server.overworld())
+            phases.levelStart(server.getTickCount());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void levelEnd(LevelTickEvent.Post event) {
+        if (phases != null && server.isSameThread() && event.getLevel() == server.overworld())
+            phases.levelEnd(server.getTickCount());
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void before(ServerTickEvent.Post event) {
+        if (phases != null && event.getServer() == server) phases.postStart();
         if (event.getServer() != server || failure != null || winner != null) return;
         try {
             var current = BrokenAccord.battle;
@@ -91,6 +107,7 @@ public final class HostedDeployment {
         if (event.getServer() != server || failure != null || winner != null || battle == null) return;
         try {
             if (capacity != null) {
+                if (phases != null) phases.postEnd(battle, server.getTickCount());
                 if (capacity.observe(battle, server.getPlayerList().getPlayer(owner), hud)) winner = Role.NONE;
             } else if (battle.closed) winner = squad.finish(battle, present);
         } catch (RuntimeException error) { failure = error; }

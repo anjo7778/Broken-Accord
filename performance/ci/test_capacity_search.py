@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from uuid import uuid4
 
-from capacity_evidence import LOCAL, RESULT, RUN, compare, read, summarize
+from capacity_evidence import LOCAL, PHASES, RESULT, RUN, compare, phase_breakdown, read, summarize
 from target_evidence import OUTCOMES
 
 
@@ -62,11 +62,17 @@ def fixture(arm, burst=1):
                        for k, t in (("rifleShots", 10), ("soldierDeaths", 25), ("soldierReplacements", 105))})
 
 
+def phases(arm):
+    return dict(schema=1, arm=arm, match=1,
+                ticks=[[t, 20_000_000+t, 1_000_000+t] for t in range(41, 221)],
+                shots=[[t, 1] for t in range(45, 221, 5)])
+
+
 def stage(folder, data, origin=0):
     arm = data["arm"]
     def census(tick):
         s = data["steps"][(tick-45)//5]
-        return f"assigned=256/256 orders={s[10]} deaths={s[2]} replacements={s[3]}"
+        return f"assigned=256/256 orders={s[10]} shots={tick//5-1} deaths={s[2]} replacements={s[3]}"
     log = f"""BA_CLIENT CAPACITY LIMIT default=8 rejected=257 ui=true server=true
 BA_CLIENT CAPACITY START match=1 side=NATO bots=256 tickets=1000 seconds=120 sectors=2 commands=true squads=false mods=true
 BA_CLIENT CAPACITY ACTIVE role=NATO slots=2 survival=true
@@ -78,6 +84,7 @@ BA_CLIENT CAPACITY RETURN tick=105 firstLoss=25 earliestDue=105 retry=0 replacem
 BA_CLIENT CAPACITY SAMPLE tick=120 {census(120)}
 BA_CLIENT CAPACITY SAMPLE tick=180 {census(180)}
 {RESULT}{json.dumps(data)}
+{PHASES}{json.dumps(phases(arm))}
 BA_CLIENT CAPACITY SAMPLE tick=240 assigned=256/256
 BA_CLIENT CAPACITY DRAIN arm={arm} pending=0 queued=0
 BA_CLIENT CAPACITY RESET tick=240 peak=256/256 together=512 moved=256/256 orders=24000 localTargets=10000 providerTargets=14000 targetingFailures=0 shots=60 arrows=0 hits=44 deaths=44 replacements=28 tickets=980 soldiers=0 arrowsLeft=0
@@ -114,6 +121,78 @@ class Checks(unittest.TestCase):
         self.assertEqual(groups["multiReturn"], groups["multiLossAndReturn"])
         self.assertEqual(32, report["peakWaiting"])
         self.assertEqual(480, report["lowLive"])
+
+    def test_phase_edges_and_window_cuts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = fixture("nearest")
+            path = stage(Path(tmp), data)
+            phase = read(path / "steps.log", "nearest")[1]["orderPhases"]
+        self.assertEqual(35, phase["complete"]["count"])
+        self.assertEqual(list(range(45, 220, 5)), [g["tick"] for g in phase["groups"]])
+        self.assertEqual([41, 42, 43, 44], [r[0] for r in phase["leading"]])
+        self.assertEqual(220, phase["trailing"]["tick"])
+        self.assertEqual(1, len(phase["trailing"]["timings"]))
+        raw = phase["leading"] + [r for g in phase["groups"] for r in g["timings"]]
+        raw += phase["trailing"]["timings"]
+        self.assertEqual(list(range(41, 221)), [r[0] for r in raw])
+        self.assertEqual(data["ticks"], [r[1] for r in raw])
+        for group in phase["groups"]:
+            t = group["tick"]
+            self.assertEqual(list(range(t, t+5)), [r[0] for r in group["timings"]])
+            self.assertEqual([t+1, 45_000_000, 20_000_001+t, 1_000_001+t], group["timings"][1])
+        self.assertEqual(dict(count=0, totals=None, offsets=None), phase["byActivity"]["silentReturn"])
+        self.assertEqual(23, phase["byActivity"]["firingReturn"]["count"])
+        self.assertEqual(12, phase["byActivity"]["firingNoReturn"]["count"])
+
+    def test_phase_zero_shots_are_observations(self):
+        data = fixture("control")
+        trace = phases("control")
+        orders = summarize(data, "control")["orderSamples"]
+        for index in (0, 12):
+            trace["shots"][index][1] = 0
+            trace["shots"][index+1][1] = 2
+        trace["ticks"][5][1:] = [31_000_000, 19_000_000]
+        stats = phase_breakdown(data, trace, orders, {60: 11, 120: 23, 180: 35})["byActivity"]
+        self.assertEqual([1, 1, 11, 22], [stats[k]["count"] for k in
+                         ("silentNoReturn", "silentReturn", "firingNoReturn", "firingReturn")])
+        self.assertEqual(0, stats["silentNoReturn"]["totals"]["shots"])
+        self.assertEqual(1, stats["silentReturn"]["totals"]["returns"])
+        offset = stats["silentNoReturn"]["offsets"][1]
+        self.assertEqual(31, offset["overworld"]["p95Ms"])
+        self.assertEqual(19, offset["serverPost"]["p95Ms"])
+        self.assertEqual(45, offset["server"]["p95Ms"])
+
+    def test_post_tail_after_server_sample_stays_unpaired(self):
+        data = fixture("control")
+        orders = summarize(data, "control")["orderSamples"]
+        trace = phases("control")
+        # At 220 the LOW observer serializes RESULT after stopping its own clock.
+        trace["ticks"][-1][2] = 90_000_000
+        report = phase_breakdown(data, trace, orders, {60: 11, 120: 23, 180: 35})
+        self.assertEqual(90_000_000, report["trailing"]["timings"][0][3])
+        self.assertEqual(0, report["complete"]["offsets"][0]["serverPost"]["over50"])
+
+    def test_phase_missing_and_contradictory_samples(self):
+        data = fixture("nearest")
+        orders = summarize(data, "nearest")["orderSamples"]
+        for mutate in (lambda p: p.update(schema=True), lambda p: p.update(match=2),
+                       lambda p: p.update(arm="control"), lambda p: p["ticks"].pop(),
+                       lambda p: p["ticks"][5].__setitem__(0, 45),
+                       lambda p: p["ticks"][0].__setitem__(1, 45_000_001),
+                       lambda p: p["ticks"][1].__setitem__(2, 0),
+                       lambda p: p["ticks"][4].__setitem__(2, 1),
+                       lambda p: p["ticks"][4].__setitem__(1, 45_000_000),
+                       lambda p: p["shots"].pop(), lambda p: p["shots"][0].pop(),
+                       lambda p: p["shots"][1].__setitem__(0, 45),
+                       lambda p: p["shots"][2].__setitem__(1, False),
+                       lambda p: p["shots"][5].__setitem__(1, -1),
+                       lambda p: p["shots"][-1].__setitem__(1, 0)):
+            trace = phases("nearest")
+            mutate(trace)
+            with self.assertRaises(ValueError):
+                phase_breakdown(data, trace, orders, {60: 11, 120: 23, 180: 35})
+        with self.assertRaisesRegex(ValueError, "census"):
+            phase_breakdown(data, phases("nearest"), orders, {60: 12, 120: 23, 180: 35})
 
     def test_mixed(self):
         for arm in ("control", "nearest"):
@@ -165,6 +244,7 @@ class Checks(unittest.TestCase):
             for original, replacement in (("queued=0", "queued=1"), ("oom=0", "oom=1"),
                                           ("cleaned=true", "cleaned=false"), ("earliestDue=105", "earliestDue=106"),
                                           ("tick=60 assigned=256/256", "tick=60 assigned=255/256"),
+                                          (PHASES, ""), (PHASES, PHASES + "{}\n" + PHASES),
                                           (RESULT, RESULT + "{}\n" + RESULT)):
                 path.write_text(log.replace(original, replacement))
                 with self.assertRaises(ValueError):

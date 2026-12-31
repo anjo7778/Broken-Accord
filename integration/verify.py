@@ -482,6 +482,7 @@ def smoke_outputs(build):
               "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
               "HostedPlayerMovement", "MovementControls", "MovementObserver",
               "HostedPlayerPacing", "PacingTrace",
+              "HostedCapacityPhases",
               "HostedSquadDeployment")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):

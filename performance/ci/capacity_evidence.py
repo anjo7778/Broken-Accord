@@ -13,6 +13,7 @@ ARMS = ("control", "nearest")
 RUN = ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")
 RESULT = "BA_CLIENT CAPACITY_SEARCH RESULT "
 PREFIX = "BA_CLIENT CAPACITY "
+PHASES = PREFIX + "PHASES "
 BATTLE = ("orders", "fallbackScans", "localTargets", "providerTargets", "rifleShots",
           "soldierDeaths", "soldierReplacements", "spawnCollisionChecks", "spawnEntityQueries",
           "navigationRequests", *DIRECT, *TIMING)
@@ -143,7 +144,8 @@ def interval(left, right, steps, ticks, render, arm, *, complete=False):
         before = counters
         spikes.append(dict(tick=left["battle"]["battleTick"] + 5*(i+1), deaths=change[0],
                            returns=change[1], checks=change[2], queries=change[3], orders=orders,
-                           scans=scans, navigation=navigation, searchMs=round((setup+search)/1e6, 3),
+                           scans=scans, navigation=navigation, searchNanos=setup+search,
+                           searchMs=round((setup+search)/1e6, 3),
                            tickMs=round(duration/1e6, 3)))
     require(steps[-1] == [right["battle"][k] for k in ("liveSoldiers", "pendingReplacements",
             *EVENTS[1:], "spawnCollisionChecks", "spawnEntityQueries")] +
@@ -170,7 +172,8 @@ def interval(left, right, steps, ticks, render, arm, *, complete=False):
                 peakUnprocessed=max(s[8] for s in steps), peakRetries=max(s[9] for s in steps),
                 orderGroups=groups, slowestOrder=max(spikes, key=lambda s: s["tickMs"]),
                 busiestLoss=max(spikes, key=lambda s: s["deaths"]),
-                busiestReturn=max(spikes, key=lambda s: s["returns"]))
+                busiestReturn=max(spikes, key=lambda s: s["returns"]),
+                **({"orderSamples": spikes} if complete else {}))
 
 
 def summarize(data, arm):
@@ -203,6 +206,70 @@ def summarize(data, arm):
                   windows=[interval(points[i], points[i+1], steps[i*12:i*12+12], ticks[i*60:i*60+60],
                                     windows[i], arm) for i in range(3)])
     return result
+
+
+def phase_breakdown(data, trace, orders, census_shots):
+    """Join each order to the following four ticks, across 60-tick window cuts."""
+    require(type(trace) is dict and set(trace) == {"schema", "arm", "match", "ticks", "shots"}
+            and type(trace["schema"]) is int and trace["schema"] == 1
+            and type(trace["match"]) is int and trace["match"] == 1 and trace["arm"] == data["arm"],
+            "phase identity")
+    times, shots = trace["ticks"], trace["shots"]
+    require(type(times) is list and len(times) == len(data["ticks"]) == 180
+            and type(shots) is list and len(shots) == len(orders) == 36, "phase coverage")
+    raw = []
+    for tick, (row, elapsed) in enumerate(zip(times, data["ticks"]), start=41):
+        # Main's LOWEST Post timestamp is later than Performance's LOW timestamp.
+        # Only the overworld interval must nest within the original server duration.
+        require(type(row) is list and len(row) == 3 and unsigned(row)
+                and row[0] == tick and 0 < row[1] <= elapsed and row[2] > 0, "phase tick")
+        raw.append([tick, elapsed, row[1], row[2]])
+
+    boundaries = {p["battle"]["battleTick"]: p["battle"]["rifleShots"] for p in data["boundaries"]}
+    cumulative = boundaries[40]
+    groups = []
+    for index, (row, order) in enumerate(zip(shots, orders)):
+        tick = 45 + 5*index
+        require(type(row) is list and len(row) == 2 and unsigned(row)
+                and row[0] == tick == order["tick"] and row[1] <= order["orders"], "phase shots")
+        # Setup and fallback scans are inside Battle.tick in ServerTickEvent.Post.
+        # They follow the world update and finish before both observers stop.
+        _, elapsed, level, post = raw[tick-41]
+        require(order["searchNanos"] <= post and level + order["searchNanos"] <= elapsed,
+                "phase excludes measured search")
+        cumulative += row[1]
+        if tick in boundaries:
+            require(cumulative == boundaries[tick], "phase shots disagree with boundary")
+        if tick in census_shots:
+            require(cumulative == census_shots[tick], "phase shots disagree with census")
+        groups.append(dict(order, shots=row[1], timings=raw[tick-41:tick-41+5]))
+    if boundaries[40] == 0:
+        require(next((g["tick"] for g in groups if g["shots"]), None) == data["first"]["rifleShots"]["tick"],
+                "phase first shot")
+    # 41..44 follow a warmup order. 220 has no measured successors.
+    trailing = groups.pop()
+
+    def summarize_groups(selected):
+        if not selected:
+            return dict(count=0, totals=None, offsets=None)
+        totals = {key: sum(g[key] for g in selected)
+                  for key in ("orders", "shots", "navigation", "deaths", "returns", "scans")}
+        offsets = []
+        for offset in range(5):
+            columns = zip(*(g["timings"][offset] for g in selected))
+            _, server, level, post = columns
+            offsets.append(dict(offset=offset, server=tick_times(server), overworld=tick_times(level),
+                                serverPost=tick_times(post)))
+        return dict(count=len(selected), totals=totals, offsets=offsets)
+
+    strata = {}
+    for label, firing, returning in (("silentNoReturn", False, False), ("silentReturn", False, True),
+                                     ("firingNoReturn", True, False), ("firingReturn", True, True)):
+        strata[label] = summarize_groups([g for g in groups if bool(g["shots"]) == firing
+                                         and bool(g["returns"]) == returning])
+    return dict(timingColumns=["tick", "serverNanos", "overworldNanos", "serverPostNanos"],
+                leading=raw[:4], groups=groups, trailing=trailing,
+                complete=summarize_groups(groups), byActivity=strata)
 
 
 def unique(pairs):
@@ -254,14 +321,18 @@ def read(path, arm):
     first = one(PREFIX + "SAMPLE tick=5 ")
     require(first.startswith("assigned=256/256 deployed=256/256 live=256/256 retries=0 failedAttempts=0/0 ")
             and " orders=512 " in first, "first wave")
+    census_shots = {}
     for t in (60, 120, 180):
         census = fields(f"SAMPLE tick={t}")
+        census_shots[t] = int(census["shots"])
         step = data["steps"][(t-45)//5]
         require(census["assigned"] == "256/256" and int(census["orders"]) == step[10]
                 and int(census["deaths"]) == step[2] and int(census["replacements"]) == step[3],
                 "driver and observer disagree")
+    phase_trace = json.loads(one(PHASES), object_pairs_hook=unique)
+    summary["orderPhases"] = phase_breakdown(data, phase_trace, summary.pop("orderSamples"), census_shots)
     sequence = [PREFIX + "SAMPLE tick=5 "] + [PREFIX + f"SAMPLE tick={t} " for t in (60, 120, 180)]
-    sequence += [RESULT, PREFIX + "SAMPLE tick=240 ", PREFIX + "DRAIN ", PREFIX + "RESET ", PREFIX + "PASS "]
+    sequence += [RESULT, PHASES, PREFIX + "SAMPLE tick=240 ", PREFIX + "DRAIN ", PREFIX + "RESET ", PREFIX + "PASS "]
     positions = [lines.index(k + one(k)) for k in sequence]
     require(positions == sorted(positions), "out-of-order deployment")
     summary.update(route=route, reset=reset, due=int(returned["earliestDue"]))
