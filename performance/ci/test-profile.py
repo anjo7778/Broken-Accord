@@ -52,13 +52,13 @@ class ProfileEvidence(unittest.TestCase):
         self.root = Path(temp.name)
 
     def invoke(self, script, *args, repeat=1, failure=None, automatic=False, candidates=1, pilot=False,
-               role="spectator"):
+               role="spectator", optimizer="none"):
         env = dict(os.environ, BA_PROFILE_MODE="spectator" if role == "spectator" else "survival",
                    BA_PROFILE_FIXTURE="fixture", BA_PROFILE_CAMERA="fixed", BA_PROFILE_RENDERER="fixture",
                    BA_PROFILE_ROLE=role,
                    BA_PROFILE_BOTS="8", BA_PROFILE_REPEAT=str(repeat), BA_PROFILE_SECONDS="60" if automatic else "300",
                    BA_PROFILE_DRIVE="spectator-8" if automatic else "", BA_PROFILE_CANDIDATES=str(candidates),
-                   BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER="none")
+                   BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER=optimizer)
         if pilot:
             env.update(BA_PROFILE_DRIVE="approach-8", BA_PROFILE_SECONDS="300")
         run = subprocess.run([sys.executable, HERE / script, *args], cwd=self.root, env=env,
@@ -257,7 +257,7 @@ class ProfileEvidence(unittest.TestCase):
         check(row | dict(battle=row["battle"] | dict(orders=1501)), "Approach totals")
         check(row | dict(battle=row["battle"] | dict(soldierDeaths=16)), "Approach totals")
 
-    def write_short(self, folder, variant=None, **changes):
+    def write_short(self, folder, variant=None, *, optimizer="none", **changes):
         variant = variant or folder.name
         row = example(variant, 1) | dict(
             seed="21010074", dimension="minecraft:overworld", requestedSeconds=60, seconds=60.01,
@@ -274,10 +274,67 @@ class ProfileEvidence(unittest.TestCase):
                          "BA_SPECTATOR_DONE bots=8 sectors=12 warmup=200 lastSector=1 end=elapsed\n",
                          encoding="utf-8")
         validation = self.invoke("check-profile.py", variant, trace, automatic=True,
-                                 candidates=row["candidates"] or 1)
-        receipt = (f"BA_SPECTATOR_VERIFIED {os.environ['GITHUB_SHA']} {os.environ['GITHUB_RUN_ID']} "
-                   f"{os.environ['GITHUB_RUN_ATTEMPT']} {variant}\n")
+                                 candidates=row["candidates"] or 1, optimizer=optimizer)
+        tag, label = (("BA_SPECTATOR_VERIFIED", variant) if optimizer == "none"
+                      else ("BA_OPTIMIZER_VERIFIED", optimizer))
+        receipt = (f"{tag} {os.environ['GITHUB_SHA']} {os.environ['GITHUB_RUN_ID']} "
+                   f"{os.environ['GITHUB_RUN_ATTEMPT']} {label}\n")
         (folder / "validation.log").write_text(validation + receipt, encoding="utf-8")
+
+    def test_optimizer_pair(self):
+        plain, treatment = self.root / "plain", self.root / "trial"
+        plain.mkdir()
+        treatment.mkdir()
+        self.write_short(plain, "baseline", processCpuSeconds=100)
+
+        def write(name, **changes):
+            row = {name: "fixture-version", "sampleId": "trial-" + name, "frameIntervalP95Ms": 27,
+                   "sampledHeapBytes": 300000}
+            row.update(changes)
+            self.write_short(treatment, "baseline", optimizer=name, **row)
+
+        def compare(name, failure=None):
+            return self.invoke("compare-spectators.py", "--optimizer-pair", name, plain, treatment,
+                               failure=failure)
+
+        for name in ("sodium", "immediatelyfast", "entityculling", "ferritecore"):
+            write(name)
+            report = json.loads(compare(name))
+            self.assertEqual(report["optimizer"], name)
+            self.assertEqual(report["observedVersion"], "fixture-version")
+            self.assertEqual(report["visualReview"], "pending")
+            self.assertEqual(report["trialMinusBaseline"]["frameIntervalP95Ms"], -3)
+            self.assertEqual(report["trialMinusBaseline"]["sampledHeapBytes"], -100000)
+            self.assertIsNone(report["trialMinusBaseline"]["processCpuSeconds"])
+        compare("lithium", "isolated optimizer name")
+        compare("sodium", "isolated optimizer")
+        write("ferritecore", processCpuSeconds=104.25)
+        self.assertEqual(json.loads(compare("ferritecore"))["trialMinusBaseline"]["processCpuSeconds"], 4.25)
+        receipt = treatment / "validation.log"
+        receipt.write_text(receipt.read_text(encoding="utf-8").replace(
+            "BA_OPTIMIZER_VERIFIED", "BA_SPECTATOR_VERIFIED"), encoding="utf-8")
+        compare("ferritecore", "validation or attempt differs")
+        write("ferritecore", sampleId="fixture-baseline-1")
+        compare("ferritecore", "Reused optimizer sample")
+        write("ferritecore", renderDistance=8)
+        compare("ferritecore", "different renderDistance")
+        write("ferritecore", sampledHeapBytes=0)
+        compare("ferritecore", "sampled heap")
+        write("ferritecore", processCpuSeconds=-1)
+        compare("ferritecore", "process CPU duration")
+        self.write_short(treatment, "targeting")
+        compare("ferritecore", "baseline gameplay stack")
+        trace = treatment / "trace.log"
+        dest = self.root / "forbidden.json"
+        for value in ("", None, "absent", False):
+            row = example("baseline", 1) | dict(sodium=value)
+            trace.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
+            self.invoke("check-profile.py", "baseline", trace, optimizer="sodium", failure="isolated optimizer")
+        row = example("baseline", 1) | dict(sodium="fixture", ferritecore="fixture")
+        trace.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
+        self.invoke("check-profile.py", "baseline", trace, optimizer="sodium", failure="isolated optimizer")
+        self.invoke("check-profile.py", "baseline", trace, dest, optimizer="sodium", failure="Extra optimizer")
+        self.assertFalse(dest.exists())
 
     def test_ranked_pair(self):
         single, ranked = self.root / "single", self.root / "ranked"

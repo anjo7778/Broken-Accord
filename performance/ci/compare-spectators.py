@@ -1,10 +1,12 @@
-"""Recheck a hosted four-way group or a separate one-versus-three candidate pair. Never produce M3 records."""
+"""Recheck hosted spectator diagnostics. Never produce M3 records."""
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+from profile_evidence import extras
 
 if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("Hosted Actions only")
@@ -13,7 +15,10 @@ variants = ("baseline", "lithium", "targeting", "both")
 pair = sys.argv[1:2] == ["--ranked-pair"]
 if pair and len(sys.argv) != 4:
     sys.exit("Supply targeting artifacts in candidate order: 1, 3")
-if not pair and len(sys.argv) != 5:
+optimizer_pair = sys.argv[1:2] == ["--optimizer-pair"]
+if optimizer_pair and (len(sys.argv) != 5 or sys.argv[2] not in extras):
+    sys.exit("Supply an isolated optimizer name, a plain baseline and its trial")
+if not pair and not optimizer_pair and len(sys.argv) != 5:
     sys.exit("Supply four spectator artifact directories from this attempt")
 origin = {k: os.environ["GITHUB_" + k] for k in ("SHA", "RUN_ID", "RUN_ATTEMPT")}
 validator = Path(__file__).resolve().with_name("check-profile.py")
@@ -21,7 +26,7 @@ env = dict(os.environ, BA_PROFILE_MODE="spectator", BA_PROFILE_DRIVE="spectator-
            BA_PROFILE_SECONDS="60", BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER="none")
 
 
-def read_sample(directory, candidates=None):
+def read_sample(directory, candidates=None, *, trial="none"):
     trace = directory / "trace.log"
     text = trace.read_text(encoding="utf-8")
     starts = re.findall(r"BA_PROFILE_BEGIN variant=(\w+) mode=spectator seconds=60\b", text)
@@ -33,12 +38,19 @@ def read_sample(directory, candidates=None):
     variant = starts[0]
     if candidates is not None and variant != "targeting":
         sys.exit("Ranked pair requires targeting alone in both jobs")
-    expected = env if candidates is None else dict(env, BA_PROFILE_CANDIDATES=str(candidates))
+    if optimizer_pair and variant != "baseline":
+        sys.exit("Optimizer pair requires the baseline gameplay stack")
+    expected = dict(env, BA_OPTIONAL_OPTIMIZER=trial)
+    if candidates is not None:
+        expected["BA_PROFILE_CANDIDATES"] = str(candidates)
     check = subprocess.run([sys.executable, "-B", validator, variant, trace],
                            env=expected, capture_output=True, text=True, timeout=20)
     if check.returncode:
         sys.exit(f"{variant} trace rejected: {check.stderr.strip()}")
-    receipt = "BA_SPECTATOR_VERIFIED " + " ".join((*origin.values(), variant)) + "\n"
+    if trial == "none":
+        receipt = "BA_SPECTATOR_VERIFIED " + " ".join((*origin.values(), variant)) + "\n"
+    else:
+        receipt = "BA_OPTIMIZER_VERIFIED " + " ".join((*origin.values(), trial)) + "\n"
     if (directory / "validation.log").read_text(encoding="utf-8") != check.stdout + receipt:
         sys.exit(f"{variant} validation or attempt differs")
     row = json.loads(check.stdout.splitlines()[0])
@@ -55,37 +67,68 @@ common = ("gameMode", "seed", "dimension", "botsPerSide", "startSector", "width"
           "graphics", "processors", "heapLimit", "java", "neoforge", "brokenaccord", "tacz", "activeragdoll")
 
 
-def compare_ranked(single, ranked):
-    if single["sampleId"] == ranked["sampleId"]:
-        sys.exit("Reused ranked sample")
+def pair_conditions(left, right, name):
+    if left["sampleId"] == right["sampleId"]:
+        sys.exit(f"Reused {name} sample")
     settings = (*common, "brokenaccord_performance", "workers", "grid", "adaptive")
     for key in settings:
-        if single[key] != ranked[key]:
-            sys.exit(f"Cannot match ranked pair: different {key}")
-    for row in (single, ranked):
+        if left[key] != right[key]:
+            sys.exit(f"Cannot match {name} pair: different {key}")
+    for row in (left, right):
         if (row["grid"] or row["adaptive"] or row["peakSoldiers"] != 16
                 or row["startSector"] != 1 or row["frameLimit"] != 30
                 or (row["width"], row["height"]) != (1280, 720)
                 or row["splitBatches"] or row["onePercentLowFps"] <= 0):
-            sys.exit("Unexpected ranked pair settings or workload")
+            sys.exit(f"Unexpected {name} pair settings or workload")
+    return {k: left[k] for k in settings}
+
+
+def pacing_delta(left, right):
+    return {k: round(right[k] - left[k], 3) for k in (
+        "tickP95Ms", "tickP99Ms", "frameIntervalP95Ms", "frameIntervalP99Ms", "onePercentLowFps")}
+
+
+def compare_optimizer(baseline, trial, name):
+    settings = pair_conditions(baseline, trial, "optimizer")
+    for row in (baseline, trial):
+        if type(row.get("sampledHeapBytes")) is not int or not 0 < row["sampledHeapBytes"] <= row["heapLimit"]:
+            sys.exit("Missing or inconsistent sampled heap")
+        duration = row.get("processCpuSeconds")
+        if duration is not None and (type(duration) not in (int, float) or not isfinite(duration) or duration < 0):
+            sys.exit("Invalid process CPU duration")
+    differences = pacing_delta(baseline, trial)
+    differences["sampledHeapBytes"] = trial["sampledHeapBytes"] - baseline["sampledHeapBytes"]
+    # CPU duration is optional on this JVM. Missing measurements are never zero.
+    cpu = [row.get("processCpuSeconds") for row in (baseline, trial)]
+    differences["processCpuSeconds"] = round(cpu[1] - cpu[0], 3) if None not in cpu else None
+    return dict(scope="hosted isolated optimizer diagnostic only", origin=origin, conditions=settings,
+                optimizer=name, observedVersion=trial[name], visualReview="pending",
+                trialMinusBaseline=differences, baseline=baseline, trial=trial)
+
+
+def compare_ranked(single, ranked):
+    conditions = pair_conditions(single, ranked, "ranked")
     # Applied proposals can include actors without an order. Count fallback searches
     # from Main directly. Neither failed proposals nor alternates measure scans saved.
     def fallback_percent(row):
         return 100 * row["battle"]["fallbackScans"] / row["battle"]["orders"]
 
-    differences = {k: round(ranked[k] - single[k], 3) for k in (
-        "tickP95Ms", "tickP99Ms", "frameIntervalP95Ms", "frameIntervalP99Ms", "onePercentLowFps")}
+    differences = pacing_delta(single, ranked)
     differences["fallbackPercentagePoints"] = round(fallback_percent(ranked) - fallback_percent(single), 3)
     return dict(scope="hosted ranked targeting diagnostic only", origin=origin,
-                conditions={k: single[k] for k in settings},
+                conditions=conditions,
                 alternateObserved=ranked["alternateApplied"] > 0,
                 fallbackPercent={key: round(fallback_percent(row), 3)
                                  for key, row in (("single", single), ("ranked", ranked))},
                 rankedMinusSingle=differences, single=single, ranked=ranked)
 
 
-if pair:
-    result = compare_ranked(read_sample(Path(sys.argv[2]), 1), read_sample(Path(sys.argv[3]), 3))
+if pair or optimizer_pair:
+    if pair:
+        result = compare_ranked(read_sample(Path(sys.argv[2]), 1), read_sample(Path(sys.argv[3]), 3))
+    else:
+        name = sys.argv[2]
+        result = compare_optimizer(read_sample(Path(sys.argv[3])), read_sample(Path(sys.argv[4]), trial=name), name)
     print(json.dumps(result, indent=2, allow_nan=False))
     sys.exit(0)
 

@@ -18,11 +18,13 @@ public final class FrameReview {
             for (int i = 1; i < args.length; i++) layout(Path.of(args[i]));
             return;
         }
+        boolean partialReplay = args.length == 2 && "--partial-replay".equals(args[0])
+                && Path.of(args[1]).getFileName().toString().matches("3-REPLAY_(ACTIVE|RESULT)[.]png");
         boolean observer = args.length == 10 && "--observer".equals(args[0]);
         boolean gunplay = (args.length == 2 || args.length == 3) && "--gunplay".equals(args[0]);
         boolean navigation = args.length == 13 && "--navigation".equals(args[0]);
         boolean reload = args.length == 3 && "--reload".equals(args[0]);
-        if (observer || gunplay || navigation || reload) args = Arrays.copyOfRange(args, 1, args.length);
+        if (observer || gunplay || navigation || reload || partialReplay) args = Arrays.copyOfRange(args, 1, args.length);
         else if (args.length != 19)
             throw new IllegalArgumentException("Expected 19 smoke, nine observer, 12 navigation, two reload or one to two gunplay frames");
         int[] previous = null;
@@ -50,7 +52,9 @@ public final class FrameReview {
                 }
             }
             if (max - min < 32) throw new IllegalStateException("Blank smoke frame " + name);
-            if (reload) {
+            if (partialReplay) {
+                printPreview("BA_REPLAY_CONTEXT", name, preview);
+            } else if (reload) {
                 if (name.equals("1-RELOAD.png")) printPreview("BA_RELOAD", name, preview);
             } else {
                 printPreview(navigation ? "BA_NAV" : gunplay ? "BA_WEAPON" : observer ? "BA_OBSERVER" : "BA_FRAME",

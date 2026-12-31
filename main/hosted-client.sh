@@ -69,6 +69,16 @@ if (( rc != 0 )) || ! grep -Fq "BA_CLIENT PASS compat=$compat roles=NATO,EDC,HUD
     java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java \
       --reload "$output/1-GUNPLAY.png" "$output/1-RELOAD.png" || echo "::warning::Unable to preview reload"
   fi
+  # These are ordinary HUD views at opening and failure, never substitutes
+  # for a sampled living pair, post-event frames or the successful result.
+  if grep -Fq 'BA_CLIENT FAIL step=REPLAY_RESULT ' "$output/steps.log"; then
+    for context in "$output/3-REPLAY_ACTIVE.png" "$output/3-REPLAY_RESULT.png"; do
+      if [[ -s "$context" ]]; then
+        java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java \
+          --partial-replay "$context" || echo "::warning::Unable to preview replay context"
+      fi
+    done
+  fi
   # Keep useful failure categories without printing raw launcher commands or classpaths.
   awk '/OutOfMemoryError|GC overhead limit|Cannot allocate memory/ {oom=1}
        /xvfb-run: error/ {display=1}

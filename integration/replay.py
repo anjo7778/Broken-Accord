@@ -31,6 +31,8 @@ def capture(trace):
         outcome = "missed-transition" if "RAGDOLL Missed death transition" in trace else "incomplete"
         if "RAGDOLL First readback missed death transition" in trace:
             outcome = "late-readback"
+        if "RAGDOLL Replay ended before capture completed" in trace:
+            outcome = "round-ended"
         result = {"capture": outcome}
         samples = [line for line in trace.splitlines() if "BA_CLIENT RAGDOLL sampling " in line]
         if len(samples) != 1:
@@ -48,6 +50,16 @@ def capture(trace):
                 result.update(id=int(ids[0]), deathTick=int(ticks[0]))
                 result.update(distance(trace, ids[0], ticks[0]))
                 result.update(timing(line))
+                if outcome == "round-ended":
+                    # Only attribute a result to this replay after the server reports match 5.
+                    ends = re.findall(r"BA_CLIENT RAGDOLL failure expectedMatch=5 expectedSector=1 "
+                                      r"lastVerifiedTick=(\d{1,10}) observed=Observation\[tick=(\d{1,10}), "
+                                      r"match=-1, sector=-1, battleTick=-1, lastRound=5, ", trace)
+                    if len(ends) == 1:
+                        last, end = map(int, ends[0])
+                        if result["deathTick"] <= last < end:
+                            result["lastVerifiedTick"] = last
+                            result["ticksToResult"] = end - result["deathTick"]
         return result
 
     subjects = re.findall(r"BA_CLIENT RAGDOLL subject=([a-f0-9-]{36}) id=(\d{1,10}) "
@@ -66,8 +78,50 @@ def capture(trace):
     return result
 
 
+def overlaps(trace):
+    """Count only complete adjacent pairs. Offsets describe screen pixels, not world positions."""
+    lines = [s for s in trace.splitlines() if "BA_CLIENT REPLAY_OVERLAP " in s]
+    if not lines:
+        return None
+    if len(lines) > 64 or len(lines) % 2:
+        return "incomplete"
+    pairs = {}
+    for line in lines:
+        item = re.search(r"BA_CLIENT REPLAY_OVERLAP id=(\d{1,10}) deathTick=(\d{1,10}) pre=([01]) "
+                         r"tick=\d{1,10} dtUs=(-\d{1,7}) status=(VISIBLE|PRE_[A-Z_]+) "
+                         r"neighbor=(-1|\d{1,10}) dx=(-?\d{1,3}) dy=(-?\d{1,3}) neighborState=(live|dead|none)\s*$", line)
+        if not item:
+            return "incomplete"
+        entity, tick, pre, age, status, neighbor, dx, dy, state = item.groups()
+        pair = pairs.setdefault((entity, tick), {})
+        if pre in pair:
+            return "ambiguous"
+        if status == "PRE_OVERLAP":
+            if neighbor in ("-1", entity) or state == "none" or abs(int(dx)) >= 22 or abs(int(dy)) >= 38:
+                return "inconsistent"
+        elif (neighbor, dx, dy, state) != ("-1", "0", "0", "none"):
+            return "inconsistent"
+        pair[pre] = (int(age), neighbor, state)
+    result = dict(pairs=len(pairs), bothFrames=0, sameNeighbor=0, liveFrames=0, deadFrames=0, ranged=0)
+    for (entity, tick), pair in pairs.items():
+        if len(pair) != 2 or pair["0"][0] >= pair["1"][0]:
+            return "incomplete"
+        ids = [neighbor for _, neighbor, state in pair.values() if state != "none"]
+        if not ids:
+            return "inconsistent"
+        result["bothFrames"] += len(ids) == 2
+        result["sameNeighbor"] += len(ids) == 2 and ids[0] == ids[1]
+        result["liveFrames"] += sum(state == "live" for _, _, state in pair.values())
+        result["deadFrames"] += sum(state == "dead" for _, _, state in pair.values())
+        result["ranged"] += "distanceCm" in distance(trace, entity, tick)
+    return result
+
+
 def describe(trace):
     result = capture(trace)
+    overlap = overlaps(trace)
+    if overlap is not None:
+        result["overlaps"] = overlap
     if "id" not in result:
         return result
     opening = re.findall(r"BA_CLIENT REPLAY openingReadUs=(\d{1,9}) deferredPng=true", trace)

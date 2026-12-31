@@ -4,11 +4,20 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
 variant=${1:?expected baseline, lithium, targeting or both}
 case "$variant" in baseline|lithium|targeting|both) ;; *) exit 2 ;; esac
-[[ ${BA_OPTIONAL_OPTIMIZER:-none} == none && ${BA_TARGET_OWNER:-builtin} == builtin ]]
+[[ ${BA_TARGET_OWNER:-builtin} == builtin && $# -le 2 ]]
+# Only the explicit optimizer mode may add one renderer or memory mod. Never let a
+# job-level variable contaminate the ordinary baseline, terrain pilot or matrix.
+trial=${BA_OPTIONAL_OPTIMIZER:-none}
+if [[ ${2:-short} != optimizer && "$trial" != none ]]; then exit 2; fi
 export BA_PROFILE_HOME BA_PROFILE_MODE=spectator
 case "${2:-short}" in
     short) export BA_PROFILE_DRIVE=spectator-8 BA_PROFILE_SECONDS=60
            out="$PWD/evidence/spectator-$variant" ;;
+    optimizer)
+           [[ "$variant" == baseline ]] || exit 2
+           case "$trial" in sodium|immediatelyfast|entityculling|ferritecore) ;; *) exit 2 ;; esac
+           export BA_OPTIONAL_OPTIMIZER="$trial" BA_PROFILE_DRIVE=spectator-8 BA_PROFILE_SECONDS=60
+           out="$PWD/evidence/optimizer-$trial" ;;
     pilot) [[ "$variant" == baseline ]] || exit 2
            export BA_PROFILE_DRIVE=approach-8 BA_PROFILE_SECONDS=300
            out="$PWD/evidence/approach-baseline" ;;
@@ -71,6 +80,12 @@ if (( rc != 0 )) || grep -q 'BA_SPECTATOR_FAILED' "$log" ||
     exit 1
 fi
 python3 -B performance/ci/check-profile.py "$variant" "$log" | tee "$out/validation.log"
+if [[ "$trial" != none ]]; then
+    printf 'BA_OPTIMIZER_VERIFIED %s %s %s %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$trial" \
+        >> "$out/validation.log"
+    echo "Hosted 60-second diagnostic completed ($trial). Visual review pending. No M3 acceptance." >> "$GITHUB_STEP_SUMMARY"
+    exit 0
+fi
 if [[ "$BA_PROFILE_DRIVE" == approach-8 ]]; then
     printf 'BA_APPROACH_VERIFIED %s %s %s baseline\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
         >> "$out/validation.log"

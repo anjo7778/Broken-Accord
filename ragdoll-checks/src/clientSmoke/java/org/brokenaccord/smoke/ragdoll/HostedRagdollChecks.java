@@ -108,7 +108,15 @@ public final class HostedRagdollChecks implements AutoCloseable {
     private record Confirmation(Death death, long time) {}
     private record Pixel(int x, int y) {}
     private record Seen(Vec3 center, Pixel pixel, boolean hurt, boolean separated) {}
-    private record Frame(NativeImage image, long time, int tick, Map<Subject, Seen> visible, Map<UUID, Rejection> excluded,
+    private record Neighbor(int id, Pixel pixel, boolean alive) {}
+    private record Blocker(int id, int dx, int dy, boolean alive) {
+        int distanceSquared() { return dx * dx + dy * dy; }
+    }
+    private record Exclusion(Rejection reason, Blocker blocker) {
+        Exclusion(Rejection reason) { this(reason, null); }
+    }
+    private record OverlapSample(int id, int deathTick, int pre, int tick, long dtUs, Exclusion exclusion) {}
+    private record Frame(NativeImage image, long time, int tick, Map<Subject, Seen> visible, Map<UUID, Exclusion> excluded,
                          String state, int renders) {}
     private record Choice(Death death, Pixel anchor, Frame previous, Frame latest,
                           boolean separated, boolean hurt) {
@@ -148,6 +156,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
         private int reads, deaths, visibleFrames;
         private int renderedSamples, projectedSamples, clearSamples, isolatedSamples, eligible;
         private final Map<Rejection, Integer> rejected = new EnumMap<>(Rejection.class);
+        private final List<OverlapSample> overlapSamples = new ArrayList<>();
         private long lastRead;
         private long lastRender, selectionGap, confirmedAt, selectedAt, preGap, latestPre;
         private int attempts, liveWaits, spacingWaits;
@@ -230,6 +239,22 @@ public final class HostedRagdollChecks implements AutoCloseable {
                     deaths, eligible, rejected, death == null ? "none" : death.subject.uuid,
                     death == null ? -1 : death.tick, death == null ? 0 : frames.size() - 2);
             if (death != null) LOG.warn("BA_CLIENT RAGDOLL transition id={} {}", death.subject.id, timing());
+            reportOverlaps();
+        }
+
+        // Outside the capture loop and the reviewer's eleven RAGDOLL rows. Keep no
+        // image or entity references beyond the ordinary rolling window.
+        private void reportOverlaps() {
+            for (var sample : overlapSamples) {
+                var exclusion = sample.exclusion;
+                Blocker blocker = exclusion == null ? null : exclusion.blocker;
+                LOG.info("BA_CLIENT REPLAY_OVERLAP id={} deathTick={} pre={} tick={} dtUs={} status={} neighbor={} dx={} dy={} neighborState={}",
+                        sample.id, sample.deathTick, sample.pre, sample.tick, sample.dtUs,
+                        exclusion == null ? "VISIBLE" : exclusion.reason,
+                        blocker == null ? -1 : blocker.id, blocker == null ? 0 : blocker.dx, blocker == null ? 0 : blocker.dy,
+                        blocker == null ? "none" : blocker.alive ? "live" : "dead");
+            }
+            overlapSamples.clear();
         }
 
         // Format only after sampling. Ages refer to the original server callback, never
@@ -326,7 +351,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
             select(partial);
             if (death == null) {
                 if (reads != 0 && System.nanoTime() - lastRead < 50 * MS) return;
-                Map<UUID, Rejection> excluded = new HashMap<>();
+                Map<UUID, Exclusion> excluded = new HashMap<>();
                 Map<Subject, Seen> visible = visibleSoldiers(partial, excluded);
                 // The server can confirm during projection and visibility rays. Before
                 // evicting a baseline or spending this render on another rolling read,
@@ -375,7 +400,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
             capture(mc, Map.of(), Map.of(), state, rendered.getOrDefault(death.subject.uuid, 0));
         }
 
-        private void capture(Minecraft mc, Map<Subject, Seen> visible, Map<UUID, Rejection> excluded,
+        private void capture(Minecraft mc, Map<Subject, Seen> visible, Map<UUID, Exclusion> excluded,
                              String state, int renders) {
             require(++reads <= 192, "Readback limit reached");
             int tick = verifiedTick;
@@ -398,6 +423,19 @@ public final class HostedRagdollChecks implements AutoCloseable {
             return null;
         }
 
+        private static Exclusion exclusion(Frame frame, Subject who) {
+            if (frame.visible.containsKey(who)) return null;
+            Exclusion excluded = frame.excluded.get(who.uuid);
+            if (excluded != null) return excluded;
+            return new Exclusion(frame.visible.keySet().stream().anyMatch(key -> key.uuid.equals(who.uuid))
+                    ? Rejection.PRE_IDENTITY : Rejection.PRE_NOT_RENDERED);
+        }
+
+        private void recordOverlap(Death candidate, Frame frame, int pre) {
+            overlapSamples.add(new OverlapSample(candidate.subject.id, candidate.tick, pre,
+                    frame.tick, Math.floorDiv(frame.time - candidate.time, 1000L), exclusion(frame, candidate.subject)));
+        }
+
         // Keep only two adjacent pre-event frames. The client may learn about a kill one
         // frame later, so a still-live render after the server event is never a baseline.
         private Choice assess(Death candidate, long now, float partial) {
@@ -418,9 +456,14 @@ public final class HostedRagdollChecks implements AutoCloseable {
             boolean isolated = true, hurt = false;
             for (Frame frame : List.of(previous, latest)) {
                 Seen seen = frame.visible.get(candidate.subject);
-                if (seen == null) return reject(frame.excluded.getOrDefault(candidate.subject.uuid,
-                        frame.visible.keySet().stream().anyMatch(key -> key.uuid.equals(candidate.subject.uuid))
-                                ? Rejection.PRE_IDENTITY : Rejection.PRE_NOT_RENDERED));
+                if (seen == null) {
+                    Rejection reason = exclusion(frame, candidate.subject).reason;
+                    if (reason == Rejection.PRE_OVERLAP && overlapSamples.size() < 64) {
+                        recordOverlap(candidate, previous, 0);
+                        recordOverlap(candidate, latest, 1);
+                    }
+                    return reject(reason);
+                }
                 if (seen.center.distanceToSqr(candidate.center) > 2.5 * 2.5) return reject(Rejection.POSITION);
                 if (Math.hypot(seen.pixel.x - pixel.x, seen.pixel.y - pixel.y) > 70)
                     return reject(Rejection.PROJECTION);
@@ -442,27 +485,27 @@ public final class HostedRagdollChecks implements AutoCloseable {
             return Math.abs(b.x - a.x) < 48 && Math.abs(b.y - a.y) < 64;
         }
 
-        private Map<Subject, Seen> visibleSoldiers(float partial, Map<UUID, Rejection> excluded) {
+        private Map<Subject, Seen> visibleSoldiers(float partial, Map<UUID, Exclusion> excluded) {
             Map<Subject, Seen> visible = new HashMap<>();
-            List<Pixel> others = new ArrayList<>();
+            List<Neighbor> others = new ArrayList<>();
             for (var entity : level.entitiesForRendering()) {
                 if (!(entity instanceof Pillager bot) || !rendered.containsKey(bot.getUUID())) continue;
                 renderedSamples++;
                 Vec3 center = bot.getPosition(partial).add(0, bot.getBbHeight() * 0.5, 0);
                 Pixel pixel = project(center);
                 if (pixel == null) {
-                    excluded.put(bot.getUUID(), Rejection.PRE_MARGIN);
+                    excluded.put(bot.getUUID(), new Exclusion(Rejection.PRE_MARGIN));
                     continue;
                 }
                 projectedSamples++;
-                others.add(pixel);
+                others.add(new Neighbor(bot.getId(), pixel, bot.isAlive()));
                 if (!bot.isAlive() || bot.isInvisible() || bot.getCustomName() == null
                         || rendered.get(bot.getUUID()) != 1) {
-                    excluded.put(bot.getUUID(), Rejection.PRE_STATE);
+                    excluded.put(bot.getUUID(), new Exclusion(Rejection.PRE_STATE));
                     continue;
                 }
                 if (!clear(center) || !clear(center.add(0, 0.6, 0)) || !clear(center.add(0, -0.6, 0))) {
-                    excluded.put(bot.getUUID(), Rejection.PRE_BLOCKED);
+                    excluded.put(bot.getUUID(), new Exclusion(Rejection.PRE_BLOCKED));
                     continue;
                 }
                 String side = bot.getCustomName().getString();
@@ -472,14 +515,25 @@ public final class HostedRagdollChecks implements AutoCloseable {
             clearSamples += visible.size();
             visible.entrySet().removeIf(entry -> {
                 Pixel a = entry.getValue().pixel;
-                boolean overlap = others.stream().anyMatch(b -> b != a
-                        && Math.abs(b.x - a.x) < 22 && Math.abs(b.y - a.y) < 38);
-                if (overlap) excluded.put(entry.getKey().uuid, Rejection.PRE_OVERLAP);
-                return overlap;
+                Blocker nearest = null;
+                for (Neighbor other : others) {
+                    // Distinct entities can project to identical coordinates. Only
+                    // skip the subject's own Pixel instance, never an equal position.
+                    if (other.pixel == a) continue;
+                    int dx = other.pixel.x - a.x, dy = other.pixel.y - a.y;
+                    if (Math.abs(dx) >= 22 || Math.abs(dy) >= 38) continue;
+                    Blocker blocker = new Blocker(other.id, dx, dy, other.alive);
+                    if (nearest == null || blocker.distanceSquared() < nearest.distanceSquared()
+                            || blocker.distanceSquared() == nearest.distanceSquared() && blocker.id < nearest.id)
+                        nearest = blocker;
+                }
+                if (nearest == null) return false;
+                excluded.put(entry.getKey().uuid, new Exclusion(Rejection.PRE_OVERLAP, nearest));
+                return true;
             });
             isolatedSamples += visible.size();
             visible.replaceAll((key, a) -> new Seen(a.center, a.pixel, a.hurt,
-                    others.stream().noneMatch(b -> b != a.pixel && nearby(a.pixel, b))));
+                    others.stream().noneMatch(b -> b.pixel != a.pixel && nearby(a.pixel, b.pixel))));
             return visible;
         }
 
@@ -498,6 +552,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
         }
 
         private void save() throws IOException {
+            reportOverlaps();
             Subject who = death.subject;
             LOG.info("BA_CLIENT RAGDOLL subject={} id={} side={} match={} deathTick={} x={} y={} reads={} candidates={} separatedAtSelection={} preHurt={} {}",
                     who.uuid, who.id, who.side, match, death.tick, anchor.x, anchor.y, reads, deaths, separated, preHurt, timing());

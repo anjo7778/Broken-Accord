@@ -87,7 +87,23 @@ Keep the ordinary four-way comparison separate. For a future four-way ranked gro
 
 ## Separate optimizer trials
 
-For the four-way M3 comparison leave `BA_OPTIONAL_OPTIMIZER` unset. For a separate diagnostic set it throughout an isolated baseline job to exactly one of `sodium`, `immediatelyfast`, `entityculling` or `ferritecore`. The staging script uses [the reviewed release IDs](AUDIT.md). The validator checks the loaded IDs and forbids uploading these runs as M3 records. Pair each with a plain baseline and perform the visual and gameplay checks for that candidate before considering any combinations. No trial has been run by this worker. See [tuning](TUNING.md) for desktop settings, CPU and frame statistics and the regional prototype.
+Run one optimizer per isolated GitHub-hosted job, using the same Ubuntu image, Java 21, Xvfb, Mesa and 8v8 spectator conditions as the ordinary short baseline. Choose exactly one of `sodium`, `immediatelyfast`, `entityculling` or `ferritecore`. The existing staging script selects [the reviewed releases](AUDIT.md) and verifies their upstream hashes. Keep third-party binaries on the runner only. A missing dependency or a launch failure leaves that trial unresolved.
+
+For example, to observe FerriteCore in its own job, use the following command from the repository root.
+
+```sh
+BA_OPTIONAL_OPTIMIZER=ferritecore bash performance/ci/spectator.sh baseline optimizer
+```
+
+Archive only `evidence/optimizer-ferritecore/` from this trial. Keep the existing `evidence/spectator-baseline/` from the ordinary plain job in the same workflow run and attempt. Leave `BA_OPTIONAL_OPTIMIZER` unset in that job and in the four-way matrix. The launcher rejects an extra optimizer in ordinary short, targeting, Lithium or terrain pilot runs. Trial receipts use `BA_OPTIMIZER_VERIFIED` with the observed job's requested optimizer name.
+
+In a dependent job on the same checkout, download the two successful artifacts to separate directories with `trace.log` and `validation.log` directly inside each. For this example set `plain_dir` and `trial_dir` to those directories and run
+
+```sh
+python3 -B performance/ci/compare-spectators.py --optimizer-pair ferritecore "$plain_dir" "$trial_dir"
+```
+
+The comparison rechecks the loaded optimizer IDs, conditions and receipts. It reports the observed version and differences from the plain run in tick and frame p95 and p99, 1% low FPS, peak sampled heap bytes and process CPU seconds. A missing CPU measurement leaves the difference null. Inspect both raw workloads and sector changes. A single sample on software rendering cannot establish a benefit on a desktop GPU. These traces cannot produce M3 records or verify visible characters, weapons, effects, the HUD or animation continuity. Keep visual review pending until independent gameplay checks. No live result for these four candidates has been established.
 
 ## Five-minute terrain pilot
 

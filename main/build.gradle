@@ -9,25 +9,28 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
 def battleEvidence = layout.buildDirectory.file('reports/brokenaccord/battle.txt')
 def lifecycleEvidence = layout.buildDirectory.file('reports/brokenaccord/lifecycle.txt')
-// The smoke driver is type-checked by check and never packaged. Only the isolated
-// Actions client run needs it on the mod classpath for event discovery.
+// Optional graphical checks use separate throwaway homes. Their event
+// subscribers must never run together or enter the playable jar.
 def smoke = providers.gradleProperty('baClientSmoke').isPresent()
 def profile = providers.gradleProperty('baProfile').isPresent()
-if (smoke && profile) {
-    throw new GradleException('Use separate jobs for baClientSmoke and baProfile')
+def mapPreview = providers.gradleProperty('baMapPreview').isPresent()
+def compatDir = providers.gradleProperty('compatDir')
+if ((smoke && profile) || (mapPreview && (smoke || profile || compatDir.isPresent()))) {
+    throw new GradleException('Use separate jobs for baClientSmoke, baProfile and the standalone baMapPreview')
 }
 def hostedHome = null
-if (smoke || profile) {
+if (smoke || profile || mapPreview) {
     def root = System.getenv('RUNNER_TEMP')
     def folder = System.getenv(profile ? 'BA_PROFILE_HOME' : 'BA_CLIENT_HOME')
-    def prefix = profile ? 'ba-profile-home-' : 'ba-client-'
+    def prefix = profile ? 'ba-profile-home-' : (mapPreview ? 'ba-client-map-' : 'ba-client-')
     if (System.getenv('GITHUB_ACTIONS') != 'true' || System.getenv('RUNNER_ENVIRONMENT') != 'github-hosted' ||
-            !root || !folder) {
+            !root || !folder || (mapPreview && System.getenv('RUNNER_OS') != 'Linux')) {
         throw new GradleException('The graphical check requires an isolated GitHub-hosted Actions workspace')
     }
     hostedHome = file(folder).canonicalFile
     if (hostedHome.parentFile != file(root).canonicalFile || !hostedHome.name.startsWith(prefix) ||
-            !hostedHome.isDirectory() || new File(hostedHome, 'saves').exists()) {
+            (mapPreview && hostedHome.name == prefix) || !hostedHome.isDirectory() ||
+            new File(hostedHome, 'saves').exists()) {
         throw new GradleException('Expected a fresh client directory in runner temporary storage')
     }
 }
@@ -40,18 +43,22 @@ if (smoke) {
     sourceSets.main.java.srcDir '../ragdoll-checks/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../reload/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../isolated-scene/src/clientSmoke/java'
+} else if (mapPreview) {
+    sourceSets.main.java.srcDir '../map-preview/src/clientSmoke/java'
 }
 
-def compatDir = providers.gradleProperty('compatDir')
 def expectParallel = providers.gradleProperty('expectPerformance').getOrElse('false')
 neoForge {
     version = '21.1.262'
     runs {
         client {
             client()
-            if (smoke || profile) {
+            if (smoke || profile || mapPreview) {
                 gameDirectory = hostedHome
-                programArguments = ['--width', '1280', '--height', '720']
+                programArguments = ['--width', '1280', '--height', (mapPreview ? '960' : '720')]
+            }
+            if (mapPreview) {
+                systemProperty 'brokenaccord.mapPreview', 'true'
             }
             if (smoke) {
                 systemProperty 'brokenaccord.clientSmoke', 'true'
@@ -105,7 +112,7 @@ check.dependsOn rulesTest
 
 // The isolated Jupiter classpath does not provide the NeoForge client. Compile the
 // hosted driver against the same game APIs and gameplay classes as runClient.
-if (!smoke) {
+if (!smoke && !mapPreview) {
     def compileClientSmoke = tasks.register('compileClientSmoke', JavaCompile) {
         dependsOn classes
         source fileTree('src/clientSmoke/java') { include '**/*.java' }

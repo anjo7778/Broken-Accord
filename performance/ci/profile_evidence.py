@@ -25,7 +25,8 @@ def check_sample(data, variant, seconds, mode, trial="none", *, allow_casualties
     lithium, workers = expected[variant]
     checks = {
         "variant": data["variant"] == variant,
-        "isolated optimizer": all((data[k] != "absent") == (k == trial) for k in extras),
+        "isolated optimizer": all(isinstance(data.get(k), str) and data[k].strip()
+                                  and (data[k] != "absent") == (k == trial) for k in extras),
         "stable display": (not data["displayChanged"] and isinstance(data["vsync"], bool)
                            and bool(data.get("graphics")) and min(data[k] for k in (
                                "width", "height", "guiScale", "frameLimit", "renderDistance",

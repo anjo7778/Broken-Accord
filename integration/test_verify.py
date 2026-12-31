@@ -83,6 +83,33 @@ class EvidenceTests(unittest.TestCase):
         late = trace.replace("Missed death transition", "First readback missed death transition")
         self.assertEqual(describe(late)["capture"], "late-readback")
 
+    def test_round_ended_during_replay(self):
+        trace = ("BA_CLIENT RAGDOLL failure expectedMatch=5 expectedSector=1 lastVerifiedTick=1032 "
+                 "observed=Observation[tick=1033, match=-1, sector=-1, battleTick=-1, lastRound=5, winner=EDC]\n"
+                 "BA_CLIENT RAGDOLL sampling confirmedPolled=16 eligible=1 rejected={PRE_OVERLAP=15} "
+                 "deathTick=1029 postFrames=1\n"
+                 "BA_CLIENT RAGDOLL transition id=2321 liveWaits=1 spacingWaits=0 readEndUs=127444\n"
+                 "BA_CLIENT FAIL RAGDOLL Replay ended before capture completed")
+        row = describe(trace)
+        self.assertEqual((row["capture"], row["ticksToResult"], row["postFrames"]), ("round-ended", 4, 1))
+        self.assertFalse(matched(row))
+        self.assertNotIn("ticksToResult", describe(trace.replace("lastRound=5", "lastRound=4")))
+        self.assertNotIn("ticksToResult", describe(trace.replace("1029", "1034")))
+
+    def test_overlap_pairs(self):
+        first = ("BA_CLIENT REPLAY_OVERLAP id=8 deathTick=33 pre=0 tick=30 dtUs=-96000 status=PRE_OVERLAP "
+                 "neighbor=7 dx=0 dy=0 neighborState=live\n")
+        second = ("BA_CLIENT REPLAY_OVERLAP id=8 deathTick=33 pre=1 tick=32 dtUs=-23000 status=PRE_OVERLAP "
+                  "neighbor=7 dx=-21 dy=37 neighborState=dead\n")
+        hit = "BA_CLIENT VISUAL_RANGE id=8 tick=33 horizontalCm=1200 distanceCm=1650\n"
+        self.assertEqual(describe(first + second + hit)["overlaps"], dict(
+            pairs=1, bothFrames=1, sameNeighbor=1, liveFrames=1, deadFrames=1, ranged=1))
+        self.assertEqual(describe(first)["overlaps"], "incomplete")
+        self.assertEqual(describe(first * 2)["overlaps"], "ambiguous")
+        self.assertEqual(describe(first + second.replace("-21", "-22"))["overlaps"], "inconsistent")
+        clear = second.split("status=")[0] + "status=VISIBLE neighbor=-1 dx=0 dy=0 neighborState=none\n"
+        self.assertEqual(describe(first + clear)["overlaps"]["bothFrames"], 0)
+
     def test_launch_summary(self):
         lines = ["> Task :runClient", "[Render thread/ERROR] unprinted message",
                  "java.nio.file.FileSystemNotFoundException: unprinted message",
