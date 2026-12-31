@@ -45,6 +45,15 @@ def example(variant, repeat):
                     spectatorSeconds=300, watcherSeconds=0))
 
 
+def stopped(variant):
+    row = dict(matchId=1, winner="NONE", inactive=True, natoDeployed=8, edcDeployed=8,
+               rifleShots=380, soldierDeaths=51, arrowsFired=0, soldierFallbacks=0,
+               targetingFailures=0, remainingSoldiers=0, remainingArrows=0, worldSoldiers=0)
+    if variant in ("targeting", "both"):
+        row.update(pending=0, queued=0)
+    return row
+
+
 class ProfileEvidence(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -174,7 +183,7 @@ class ProfileEvidence(unittest.TestCase):
             ticks=1200, rosterTrace="verified", matchId=1, rosterMatchId=1, startBattleTick=200,
             endBattleTick=1400, startSector=1, endSector=2, emptyPolls=2, emptyPollTicks=[262, 399],
             redeployments=[transfer], redeploymentPolls=1, unexpectedEmptyPolls=0,
-            casualtyGaps=[gap], casualtyPolls=1)
+            casualtyGaps=[gap], casualtyPolls=1, cleanup=stopped("baseline"))
         row["battle"]["spectatorSeconds"] = 60
         log = self.root / "casualty.log"
 
@@ -205,10 +214,16 @@ class ProfileEvidence(unittest.TestCase):
 
     def test_automatic_spectator(self):
         log = self.root / "automatic.log"
-        for variant in VARIANTS:
+
+        def automatic(variant):
             row = example(variant, 1) | dict(seed="21010074", dimension="minecraft:overworld",
-                                            requestedSeconds=60, seconds=60.01, ticks=1200, endBattleTick=1400)
+                                            requestedSeconds=60, seconds=60.01, ticks=1200, endBattleTick=1400,
+                                            cleanup=stopped(variant))
             row["battle"]["spectatorSeconds"] = 60
+            return row
+
+        for variant in VARIANTS:
+            row = automatic(variant)
             log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
             result = self.invoke("check-profile.py", variant, log, automatic=True)
             self.assertIn("BA_PROFILE_DIAGNOSTIC_ONLY", result)
@@ -224,6 +239,21 @@ class ProfileEvidence(unittest.TestCase):
             log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
             self.invoke("check-profile.py", variant, log, automatic=True,
                         failure="Unexpected automatic spectator window")
+
+        row = automatic("both")
+        enabled = row["cleanup"]
+        for edit in (dict(matchId=2), dict(winner="NATO"), dict(inactive=False), dict(error="failed"),
+                     dict(natoDeployed=7), dict(edcDeployed=7), dict(rifleShots=0), dict(soldierDeaths=0),
+                     dict(arrowsFired=1), dict(soldierFallbacks=1), dict(targetingFailures=1),
+                     dict(remainingSoldiers=1), dict(remainingArrows=1), dict(worldSoldiers=1),
+                     dict(pending=1), dict(queued=1), dict(pending=False)):
+            with self.subTest(cleanup=edit):
+                log.write_text("BA_PROFILE_RESULT " + json.dumps(row | dict(cleanup=enabled | edit)) + "\n",
+                               encoding="utf-8")
+                self.invoke("check-profile.py", "both", log, automatic=True, failure="cleanup evidence")
+        for missing in (None, stopped("baseline")):
+            log.write_text("BA_PROFILE_RESULT " + json.dumps(row | dict(cleanup=missing)) + "\n", encoding="utf-8")
+            self.invoke("check-profile.py", "both", log, automatic=True, failure="cleanup evidence")
 
     def test_approach_pilot(self):
         log = self.root / "approach.log"
@@ -267,7 +297,7 @@ class ProfileEvidence(unittest.TestCase):
             heapLimit=3840 * 1024 * 1024,
             matchId=1, rosterMatchId=1, startBattleTick=200, endBattleTick=1400, startSector=1,
             endSector=1, emptyPollTicks=[], redeployments=[], redeploymentPolls=0,
-            unexpectedEmptyPolls=0) | changes
+            unexpectedEmptyPolls=0, cleanup=stopped(variant)) | changes
         row["battle"]["spectatorSeconds"] = 60
         trace = folder / "trace.log"
         trace.write_text("BA_SPECTATOR_FRONT sector=1 sectors=12\n"

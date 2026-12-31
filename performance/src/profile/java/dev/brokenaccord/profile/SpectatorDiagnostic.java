@@ -253,6 +253,20 @@ final class SpectatorDiagnostic {
             throw new DiagnosticFailure("Failed command " + command);
     }
 
+    // Only after the 60-second result and any pending redeployment have been observed.
+    void stopBattle(ServerLevel level) throws Exception {
+        var server = level.getServer();
+        if (approach || phase != Phase.MEASURE || !server.isSingleplayer() || server.isPublished()
+                || server.getPlayerCount() != 1 || server.overworld() != level || level.getSeed() != SEED
+                || !SAVE.equals(server.getWorldData().getLevelName()))
+            throw new DiagnosticFailure("Unexpected stop fixture");
+        var player = server.getPlayerList().getPlayers().getFirst();
+        if (player.serverLevel() != level || !player.isSpectator()
+                || !server.isSingleplayerOwner(player.getGameProfile()))
+            throw new DiagnosticFailure("Unexpected stop owner");
+        run(player, "ba stop");
+    }
+
     void finished(String reason) {
         if (phase != Phase.MEASURE) return;
         if ("elapsed".equals(reason)) {

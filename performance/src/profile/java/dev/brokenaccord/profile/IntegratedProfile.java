@@ -163,6 +163,8 @@ public final class IntegratedProfile {
             }
             active = null;
             System.out.println("BA_PROFILE_REPORT entering reason=" + reason);
+            if (diagnostic != null && SECONDS == 60 && "elapsed".equals(reason))
+                sample.observeStop(diagnostic);
             sample.emit(reason);
         } catch (RuntimeException | LinkageError failure) {
             active = null;
@@ -455,6 +457,38 @@ public final class IntegratedProfile {
                     "brokenaccord_performance","sodium","immediatelyfast","entityculling","ferritecore"))
                 out.put(id, ModList.get().getModContainerById(id)
                         .map(mod -> mod.getModInfo().getVersion().toString()).orElse("absent"));
+        }
+
+        // Whole-round checks are outside all measured windows. Never stop a manual profile
+        // or a different match. Keep the timing evidence even when teardown is incomplete.
+        void observeStop(SpectatorDiagnostic driver) {
+            var cleanup = new LinkedHashMap<String, Object>();
+            out.put("cleanup", cleanup);
+            try {
+                var current = readBattle();
+                if (!"aligned".equals(out.get("battleWindow"))
+                        || !Objects.equals(current.get("matchId"), out.get("matchId"))) return;
+                cleanup.put("soldierDeaths", current.get("soldierDeaths"));
+                driver.stopBattle(level);
+                var result = (Optional<?>) battleQuery.getDeclaringClass()
+                        .getMethod("lastRound", ServerLevel.class).invoke(null, level);
+                Object summary = result.orElseThrow();
+                for (String key : List.of("matchId", "natoDeployed", "edcDeployed", "rifleShots",
+                        "arrowsFired", "soldierFallbacks", "targetingFailures", "remainingSoldiers",
+                        "remainingArrows")) {
+                    cleanup.put(key, summary.getClass().getMethod(key).invoke(summary));
+                }
+                cleanup.put("winner", ((Enum<?>) summary.getClass().getMethod("winner").invoke(summary)).name());
+                cleanup.put("inactive", ((Map<?, ?>) battleQuery.invoke(null, level)).isEmpty());
+                cleanup.put("worldSoldiers", soldiers());
+                if (query != null) {
+                    var counters = stats();
+                    cleanup.put("pending", counters.get("pending"));
+                    cleanup.put("queued", counters.get("queued"));
+                }
+            } catch (Exception | LinkageError error) {
+                cleanup.put("error", error.getClass().getSimpleName());
+            }
         }
 
         void emit(String reason) {

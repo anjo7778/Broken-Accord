@@ -43,6 +43,30 @@ The updated launcher streams only diagnostic markers. Look for registration, cli
 
 Require a clean launch and exit, `BA_SPECTATOR_DONE`, exactly one validated sample, the expected targeting path, a stable round and spectator-only role counts. Archive only `evidence/spectator-<variant>/`. The script deliberately cannot write a five-minute comparison record. This short trial tests the observer and the loaded mods. Its automatic camera does not test manual flight, input, or rendered effects. Results on the software renderer do not predict desktop FPS.
 
+### Combat and cleanup evidence for the short comparison
+
+After the timing window freezes and any observed transfer reaches its deadline, the
+short hosted driver checks the same match and private disposable session, then uses
+Main's ordinary `/ba stop`. It reads `BrokenAccord.lastRound` on the server thread
+before the client exits. Manual observer sessions and the terrain pilot do not issue
+this stop. The 60-second result and any timed queue backlog remain unchanged.
+
+In `BA_PROFILE_RESULT`, inspect `cleanup` separately from `battle`. Cleanup records
+whole-round totals including warmup and any transfer follow-up. All eight slots on
+both sides must have deployed. Require recorded soldier deaths and TaCZ shots, zero
+arrows, zero weapon fallbacks and zero targeting bridge failures. Require the same
+match ID, a manual stop with winner `NONE`, an inactive battle, zero remaining tracked
+soldiers and arrows and an independent count of zero living built-in soldiers.
+The two provider variants must also report zero pending batches and queued tasks
+after stop. A pending batch at the earlier timing boundary can be valid.
+
+Compare targeting against the baseline and both mods against Lithium on the same
+commit, workflow run and attempt. Inspect provider use, fallback scans, queue streaks,
+expirations, frame and tick tails, CPU and memory alongside battle progress. Archive
+the four traces, validation receipts and comparison JSON. Earlier trials without
+cleanup fields remain historical observations. A successful short comparison alone
+does not establish a supported M3 size, a desktop result or a visual improvement.
+
 ## Verified short baseline and next comparison
 
 The [first complete twelve-sector diagnostic](https://github.com/anjo7778/Broken-Accord/actions/runs/52928803136/job/163866300313) on `1dba91d` recorded 60.050 seconds, 1,202 server ticks and 1,697 frame intervals. Over battle ticks 200 to 1402 the front moved from sector one to six. Both the battle roster and world count recovered to 16 exactly 20 ticks after each transfer. The five empty polls all fell inside those windows. The game made 1,978 local scans, acquiring 1,804 targets. The provider and Lithium were absent.

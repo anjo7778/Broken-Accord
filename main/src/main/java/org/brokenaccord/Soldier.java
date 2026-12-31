@@ -46,17 +46,25 @@ final class Soldier extends Pillager {
     }
 
     void order(Vec3 destination, LivingEntity enemy, Weapons weapons) {
-        if (distanceToSqr(destination) > 3) getNavigation().moveTo(destination.x, destination.y, destination.z, 1.05);
-        else getNavigation().stop();
+        order(destination, enemy, weapons, false, false);
+    }
+
+    boolean order(Vec3 destination, LivingEntity enemy, Weapons weapons, boolean cover, boolean repath) {
+        boolean moving = false;
+        if (distanceToSqr(destination) > (cover ? 0.25 : 3.0)) {
+            if (repath) getNavigation().stop();
+            moving = getNavigation().moveTo(destination.x, destination.y, destination.z, 1.05);
+        } else getNavigation().stop();
         setTarget(enemy);
         cooldown -= Battle.STEP;
-        if (enemy == null || cooldown > 0) return;
+        if (enemy == null || cooldown > 0) return moving;
         Vec3 aim = enemy.getBoundingBox().getCenter().subtract(getEyePosition());
         setYRot((float)Math.toDegrees(Math.atan2(-aim.x, aim.z)));
         setYHeadRot(getYRot());
         setXRot((float)-Math.toDegrees(Math.atan2(aim.y, aim.horizontalDistance())));
         cooldown = rifle ? 10 : 25;
         weapons.fire(this, enemy);
+        return moving;
     }
 
     void arrow(LivingEntity enemy) {

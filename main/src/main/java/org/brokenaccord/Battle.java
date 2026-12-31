@@ -8,6 +8,7 @@ import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.projectile.Arrow;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.Vec3;
+import org.brokenaccord.squadruntime.SquadRuntime;
 
 final class Battle {
     static final int STEP = 5;
@@ -20,6 +21,8 @@ final class Battle {
     final Round round;
     final Weapons weapons;
     final Targeting targeting;
+    // Assigned only by the opt-in hosted squad GameTest before its first tick.
+    SquadRuntime squads;
     final Set<Arrow> arrows = new HashSet<>();
     final Map<UUID, Side> players = new HashMap<>();
     final Rifleman rifleman = new Rifleman();
@@ -278,6 +281,7 @@ final class Battle {
     }
 
     private void orders(List<LivingEntity> actors) {
+        List<SquadRuntime.Input<Soldier>> inputs = squads == null ? null : new ArrayList<>();
         Map<LivingEntity, LivingEntity> decisions = new IdentityHashMap<>();
         Set<LivingEntity> present = new HashSet<>(actors);
         int[] teams = actors.stream().mapToInt(actor -> team(actor).ordinal()).toArray();
@@ -308,7 +312,17 @@ final class Battle {
             }
             ordersIssued++;
             Vec3 point = Vec3.atBottomCenterOf(front().center().relative(front().forward().getClockWise(), slot.number % 3 - 1));
-            bot.order(point, target, weapons);
+            if (inputs == null) bot.order(point, target, weapons);
+            else inputs.add(new SquadRuntime.Input<>(bot, slot.side == Side.NATO, slot.number,
+                    point, front().contains(bot), target));
+        }
+        // Empty passes also retire history after a wipe. Never select a second target here.
+        if (inputs != null) {
+            squads.orders(ticks, round.index(), front().center(), front().radius(), round.state(),
+                    round.seconds(), round.tickets(), inputs,
+                    (bot, destination, target, cover, repath) -> bot.order(destination,
+                            target != null && present.contains(target) && enemy(bot, target) ? target : null,
+                            weapons, cover, repath));
         }
     }
 
@@ -394,8 +408,12 @@ final class Battle {
         if (closed) return;
         closed = true;
         message(reason);
-        targeting.close();
-        release();
+        try {
+            if (squads != null) squads.close();
+        } finally {
+            targeting.close();
+            release();
+        }
         BrokenAccord.LOG.info("Broken Accord ended [{}] {} {}", reason, status(), evidence());
         players.clear();
         watchers.clear();

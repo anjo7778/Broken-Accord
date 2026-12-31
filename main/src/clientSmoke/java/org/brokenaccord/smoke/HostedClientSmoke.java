@@ -33,6 +33,9 @@ import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import org.brokenaccord.BattleMenu.*;
 import org.brokenaccord.BrokenAccord;
 import org.brokenaccord.HostedIsolatedScene;
+import org.brokenaccord.HostedControlScene;
+import org.brokenaccord.smoke.control.HostedRagdollControl;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import org.brokenaccord.HostedShotScene;
 import org.brokenaccord.client.BattleClient;
 import org.brokenaccord.client.BattleMap;
@@ -58,7 +61,7 @@ public final class HostedClientSmoke {
         SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
-        ISOLATED_SWITCH, ISOLATED_SAMPLE,
+        ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
@@ -92,9 +95,12 @@ public final class HostedClientSmoke {
     private static final java.util.concurrent.ArrayBlockingQueue<Range> ranges =
             new java.util.concurrent.ArrayBlockingQueue<>(128);
     private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));
+    private static final boolean CONTROL_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_RAGDOLL_CONTROL"));
+    private static final HostedRagdollControl CONTROL = new HostedRagdollControl();
+    private static HostedControlScene controlScene;
     private static final HostedIsolatedScene ISOLATED = new HostedIsolatedScene();
     private static final HostedLateObservation LATE = new HostedLateObservation();
-    private static final Settings DUEL = new Settings(1, 30, 30);
+    private static final Settings DUEL = new Settings(CONTROL_MODE ? 0 : 1, 30, 30);
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
     private static long visibleSince;
@@ -172,11 +178,16 @@ public final class HostedClientSmoke {
             } catch (RuntimeException | LinkageError cleanup) {
                 e.addSuppressed(cleanup);
             }
+            try {
+                CONTROL.close();
+            } catch (RuntimeException | LinkageError cleanup) {
+                e.addSuppressed(cleanup);
+            }
             if (step == Step.ASCEND) mc.options.keyJump.setDown(false);
             if (walk != null) mc.options.keyUp.setDown(false);
             try {
                 saveReplayOpening();
-                if (MODS && (step == Step.REPLAY_RESULT || step == Step.ISOLATED_SAMPLE)) visualDefaults(mc);
+                if (MODS && (step == Step.REPLAY_RESULT || step == Step.ISOLATED_SAMPLE || step == Step.CONTROL_SAMPLE)) visualDefaults(mc);
             } catch (IOException | RuntimeException cleanup) {
                 e.addSuppressed(cleanup);
             }
@@ -187,16 +198,16 @@ public final class HostedClientSmoke {
                 LOG.warn("BA_CLIENT failure frame unavailable", frameError);
             }
             step = Step.DONE;
-            if (scene != null) {
+            if (scene != null || controlScene != null) {
                 try {
-                    scene.closeAsync().orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    (controlScene != null ? controlScene.closeAsync() : scene.closeAsync()).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                             .whenComplete((unused, problem) -> mc.execute(() -> {
-                                if (problem != null) LOG.error("BA_CLIENT FAIL shot cleanup", problem);
+                                if (problem != null) LOG.error("BA_CLIENT FAIL scene cleanup", problem);
                                 mc.stop();
                             }));
                     return;
                 } catch (RuntimeException | LinkageError cleanup) {
-                    LOG.error("BA_CLIENT FAIL scheduling shot cleanup", cleanup);
+                    LOG.error("BA_CLIENT FAIL scheduling scene cleanup", cleanup);
                 }
             }
             mc.stop();
@@ -446,7 +457,8 @@ public final class HostedClientSmoke {
                             && view.freeSlots() == initialFree && !BattleClient.pending(), "Isolated teardown failed");
                     step = Step.DONE;
                     visualDefaults(mc);
-                    LOG.info("BA_CLIENT ISOLATED END captured={} cleaned=true", ISOLATED.captured());
+                    if (CONTROL_MODE) LOG.info("BA_CLIENT CONTROL END captured={} cleaned=true", CONTROL.captured());
+                    else LOG.info("BA_CLIENT ISOLATED END captured={} cleaned=true", ISOLATED.captured());
                     mc.stop();
                     return;
                 }
@@ -475,8 +487,13 @@ public final class HostedClientSmoke {
             }
             case MODE -> {
                 if (!visible(mc, "") || mc.player == null || !mc.player.isSpectator()) return;
-                KeyMapping.click(menu.getDefaultKey());
-                next(Step.OBSERVER_SETUP);
+                if (CONTROL_MODE) {
+                    controlScene = new HostedControlScene(mc, CONTROL);
+                    next(Step.CAMERA);
+                } else {
+                    KeyMapping.click(menu.getDefaultKey());
+                    next(Step.OBSERVER_SETUP);
+                }
             }
             case OBSERVER_SETUP -> {
                 if (!visible(mc, "BattleSetupScreen") || !paused(mc)) return;
@@ -509,10 +526,15 @@ public final class HostedClientSmoke {
                 // Arm during the soldiers' initial 20-tick cooldown. A full second of UI
                 // dwell plus PNG encoding can otherwise hide the opening exchange.
                 boolean observing = MODS && step == Step.REPLAY_ACTIVE;
+                if (CONTROL_MODE && !controlScene.configured()) return;
                 if (!visible(mc, "", ISOLATED_MODE ? 0 : observing ? 150 : 1000)
                         || mc.isPaused() || mc.player == null) return;
                 View view = read();
                 if (view == null) return;
+                if (CONTROL_MODE) {
+                    require(view.route().size() == 1 && view.route().getFirst().radius() == 6, "Unexpected control sector");
+                    observerRoute = view.route();
+                }
                 require(view.stage() == Stage.ACTIVE && view.role() == Role.SPECTATE && view.spectatorCamera()
                         && view.settings().equals(ISOLATED_MODE ? DUEL : new Settings(8, 30, 10))
                         && view.objective() != null
@@ -527,6 +549,12 @@ public final class HostedClientSmoke {
                 if (ISOLATED_MODE) {
                     require(step == Step.CAMERA && Util.getMillis() - started < 5_000, "Isolated camera timeout");
                     if (!centered || Math.abs(mc.player.getXRot() - 38) > 0.25) return;
+                    if (CONTROL_MODE) {
+                        CONTROL.begin(mc);
+                        controlScene.place();
+                        next(Step.CONTROL_SAMPLE);
+                        return;
+                    }
                     ISOLATED.begin(mc, view, 1L);
                     LATE.begin(mc);
                     next(Step.ISOLATED_SAMPLE);
@@ -553,6 +581,12 @@ public final class HostedClientSmoke {
                 } else {
                     next(Step.REPLAY_RESULT);
                 }
+            }
+            case CONTROL_SAMPLE -> {
+                if (controlScene.tick(mc)) return;
+                CONTROL.close();
+                KeyMapping.click(menu.getDefaultKey());
+                next(Step.MENU);
             }
             case ISOLATED_SAMPLE -> {
                 if (ISOLATED.tick(mc)) return;
@@ -745,6 +779,12 @@ public final class HostedClientSmoke {
             LOG.info("BA_CLIENT DEATH tick={} cause={}", server.getTickCount(), event.getSource().getMsgId());
     }
 
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void controlFrame(RenderLevelStageEvent event) {
+        if (step == Step.CONTROL_SAMPLE && (event.getStage() == RenderLevelStageEvent.Stage.AFTER_SKY
+                || event.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL)) CONTROL.frame(event);
+    }
+
     // A server-side Soldier may appear as a vanilla Pillager on the client. Count the
     // public render events without changing them or identifying any mod as their cause.
     private static final class RenderTrace {
@@ -775,7 +815,7 @@ public final class HostedClientSmoke {
     }
 
     private static void renderTrace(RenderLivingEvent<?, ?> event, boolean pre, boolean canceled) {
-        if (!MODS || (step != Step.REPLAY_RESULT && step != Step.ISOLATED_SAMPLE)
+        if (!MODS || (step != Step.REPLAY_RESULT && step != Step.ISOLATED_SAMPLE && step != Step.CONTROL_SAMPLE)
                 || !(event.getEntity() instanceof net.minecraft.world.entity.monster.Pillager actor)) return;
         UUID id = actor.getUUID();
         RenderTrace trace = renderTraces.get(id);
@@ -894,6 +934,7 @@ public final class HostedClientSmoke {
                 && row.remainingSoldiers() == 0 && row.remainingArrows() == 0
                 && row.soldierFallbacks() == 0 && row.targetingFailures() == 0
                 && (!MODS || row.arrowsFired() == 0)
+                && (!CONTROL_MODE || row.rifleShots() == 0)
                 && (winner == Role.NONE || row.spectatorSeconds() > 0 && row.natoPlayerSeconds() == 0
                         && row.edcPlayerSeconds() == 0 && row.watcherSeconds() == 0),
                 "Unexpected final observations " + row);

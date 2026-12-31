@@ -26,6 +26,7 @@ JUNIT_MINIMUMS = {
     "battlefield.BattlefieldPlanTest": 7, "battlefield.PresetTest": 4,
     "battlefield.SpawnPreviewTest": 4, "infantry.InfantryTacticsTest": 14,
     "infantry.SquadOrdersTest": 6, "squadcontroller.SquadControllerTest": 23,
+    "squadruntime.SquadSessionTest": 10, "squadruntime.WalkingTerrainTest": 7,
     "client.editor.BattlefieldDraftTest": 10,
     "client.BattleMapTest": 9, "editorpreview.EditorPreviewServiceTest": 20,
     "editorgateway.EditorSessionGatewayTest": 25, "griddeployment.GridDeploymentTest": 20,
@@ -117,6 +118,8 @@ def inspect_jar(project):
                 "botreload/BotReloadController", "botreload/ReloadAdapter", "botreload/ReloadAdapter$Observation",
                 "pathrecovery/PathRecovery", "pathrecovery/PathRecovery$Memory", "pathrecovery/PathRecovery$Terrain",
                 "squadcontroller/SquadController", "squadcontroller/SquadController$Order",
+                "squadruntime/SquadRuntime", "squadruntime/SquadRuntime$Stats",
+                "squadruntime/SquadSession", "squadruntime/WalkingTerrain",
                 "cover/CoverSelector", "cover/CoverSelector$Memory",
                 "coversampling/CoverSampler", "coversampling/CoverSampler$TerrainSnapshot",
                 "firelane/FireLaneGuard", "firelane/FriendlyBody", "firelane/LaneDecision",
@@ -147,6 +150,8 @@ def inspect_jar(project):
             require(not name.startswith(("org/brokenaccord/BattleGameTest",
                                          "org/brokenaccord/HostedShotScene",
                                          "org/brokenaccord/HostedIsolatedScene",
+                                         "org/brokenaccord/HostedControlScene",
+                                         "org/brokenaccord/HostedSquadTrial",
                                          "org/brokenaccord/HostedBotReload",
                                          "org/brokenaccord/smoke/",
                                          "org/brokenaccord/locomotion/Drive",
@@ -433,11 +438,11 @@ def heavy(log):
 
 
 def smoke_outputs(build):
-    scenes = ("HostedShotScene", "HostedIsolatedScene")
+    scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
         ordinary = build / "classes/java" / source_set / package
-        require(not ordinary.exists() and not any(path for scene in (*scenes, "HostedBotReload")
+        require(not ordinary.exists() and not any(path for scene in (*scenes, "HostedBotReload", "HostedSquadTrial")
                                                   for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
@@ -448,7 +453,8 @@ def smoke_outputs(build):
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
                  "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
                  "reload/ReloadReader", "isolated/IsolatedReview",
-                 "late/HostedLateObservation", "late/LateReview", *scenes):
+                 "late/HostedLateObservation", "late/LateReview",
+                 "control/HostedRagdollControl", "control/ControlReview", *scenes):
         folder = package.parent if name in scenes else package
         path = build / "clientSmoke/classes" / folder / f"{name}.class"
         require(path.is_file() and path.stat().st_size > 0,

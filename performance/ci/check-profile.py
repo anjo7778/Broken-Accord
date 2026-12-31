@@ -76,6 +76,22 @@ elif automatic:
         sys.exit("Unexpected automatic spectator window")
     if workers and str(data["candidates"]) != os.getenv("BA_PROFILE_CANDIDATES", "1"):
         sys.exit("Observed candidate count differs from the requested short trial")
+    # Whole-round combat and manual stop are independent of the measured deltas.
+    stopped = data.get("cleanup")
+    zero = ("targetingFailures", "soldierFallbacks", "arrowsFired",
+            "remainingSoldiers", "remainingArrows", "worldSoldiers")
+    if workers:
+        zero += ("pending", "queued")
+    counts = (*zero, "matchId", "natoDeployed", "edcDeployed", "rifleShots", "soldierDeaths")
+    if (not isinstance(stopped, dict) or "error" in stopped
+            or any(type(stopped.get(k)) is not int for k in counts)
+            or stopped["matchId"] != data["matchId"] or stopped.get("winner") != "NONE"
+            or stopped.get("inactive") is not True
+            or stopped["natoDeployed"] != 8 or stopped["edcDeployed"] != 8
+            or stopped["rifleShots"] <= 0 or stopped["soldierDeaths"] <= 0
+            or any(stopped[k] != 0 for k in zero)
+            or (not workers and ("pending" in stopped or "queued" in stopped))):
+        sys.exit("Incomplete spectator combat or cleanup evidence")
     labels = {"ROLE": "spectator"}
 elif output:
     if seconds != 300:

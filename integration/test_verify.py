@@ -216,9 +216,11 @@ class EvidenceTests(unittest.TestCase):
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
                         "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
                         "reload/ReloadReader", "isolated/IsolatedReview",
-                        "late/HostedLateObservation", "late/LateReview", "HostedShotScene", "HostedIsolatedScene")
+                        "late/HostedLateObservation", "late/LateReview",
+                        "control/HostedRagdollControl", "control/ControlReview",
+                        "HostedShotScene", "HostedIsolatedScene", "HostedControlScene")
             for name in expected:
-                folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene") else isolated
+                folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene") else isolated
                 path = folder / f"{name}.class"
                 path.parent.mkdir(exist_ok=True)
                 with self.assertRaisesRegex(ValueError, name):
@@ -234,7 +236,8 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):
                     verify.smoke_outputs(build)
                 leaked.rmdir()
-                for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedBotReload"):
+                for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
+                              "HostedBotReload", "HostedSquadTrial"):
                     nested = leaked.parent / f"{scene}$Placement.class"
                     nested.touch()
                     with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):
@@ -422,7 +425,7 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 541)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 558)
             fire = directory / "TEST-firelane.FireLaneGuardTest.xml"
             original = fire.read_text()
             # Six methods can share the same two labels. Preserve the class
@@ -461,6 +464,7 @@ class EvidenceTests(unittest.TestCase):
                         "cover.CoverSelectorTest", "spawnreview.SpawnReviewTest",
                         "coversampling.CoverSamplerTest", "firelane.FireLaneGuardTest",
                         "squadcontroller.SquadControllerTest",
+                        "squadruntime.SquadSessionTest", "squadruntime.WalkingTerrainTest",
                         "lanesampling.FriendlyLaneSamplerTest", "locomotion.KinematicsTest",
                         "locomotion.LocomotionTest", "locomotion.RigidPoseTest",
                         "client.BattleMapTest", "terrainsampling.SamplingPolicyTest", "villageadapter.VillageAdapterTest"):
