@@ -174,6 +174,7 @@ public final class HostedClientSmoke {
             }
             case GUNPLAY -> {
                 if (GUNPLAY.tick(mc)) return;
+                capture(mc);
                 KeyMapping.click(menu.getDefaultKey());
                 next(Step.MENU);
             }

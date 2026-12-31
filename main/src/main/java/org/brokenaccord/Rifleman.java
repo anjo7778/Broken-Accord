@@ -6,15 +6,26 @@ import java.util.UUID;
 final class Rifleman {
     private UUID active;
     private UUID supplied;
+    private UUID arriving;
+    private long generation;
 
     void enlist(UUID player) { active = player; }
     void leave(UUID player) {
         if (player.equals(active)) active = null;
+        if (arriving(player)) arriving = null;
     }
-    boolean pending(UUID player) { return player.equals(active) && !player.equals(supplied); }
+    boolean arriving(UUID player) { return player.equals(arriving); }
+    boolean pending(UUID player) { return player.equals(active) && !player.equals(supplied) && !arriving(player); }
     void issued(UUID player) { supplied = player; }
-    void respawn(UUID player, boolean keepInventory) {
+    long beginRespawn(UUID player, boolean keepInventory) {
+        arriving = player;
         if (!keepInventory && player.equals(supplied)) supplied = null;
+        return ++generation;
+    }
+    boolean finishRespawn(UUID player, long expected) {
+        if (expected != generation || !arriving(player)) return false;
+        arriving = null;
+        return true;
     }
 
     record Slots(int weapon, int ammunition) {}

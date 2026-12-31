@@ -127,17 +127,18 @@ public final class BrokenAccord {
         match.traceRespawn("event", player, "queued");
         var server = player.serverLevel().getServer();
         boolean keep = match.level.getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY);
+        long generation = match.rifleman.beginRespawn(player.getUUID(), keep);
         server.tell(new net.minecraft.server.TickTask(server.getTickCount(), () -> {
             if (server.isPublished() || battle != match || match.closed || match.round.winner() != null
-                    || server.getPlayerList().getPlayer(player.getUUID()) != player || player.isRemoved()
+                    || !match.rifleman.finishRespawn(player.getUUID(), generation)) return;
+            menu.invalidate();
+            if (server.getPlayerList().getPlayer(player.getUUID()) != player || player.isRemoved()
                     || !player.isAlive() || match.team(player) == null) return;
-            redeployAfterDeath(match, player, keep);
+            redeployAfterDeath(match, player);
         }));
     }
 
-    private void redeployAfterDeath(Battle match, ServerPlayer player, boolean keep) {
-        menu.invalidate();
-        match.rifleman.respawn(player.getUUID(), keep);
+    private void redeployAfterDeath(Battle match, ServerPlayer player) {
         boolean deployed = match.deploy(player);
         match.traceRespawn("deferred", player, Boolean.toString(deployed));
         if (!deployed) {

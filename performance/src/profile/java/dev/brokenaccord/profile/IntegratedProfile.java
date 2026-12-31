@@ -73,7 +73,7 @@ public final class IntegratedProfile {
 
     private void pre(ServerTickEvent.Pre event) {
         var sample = active;
-        if (sample != null) {
+        if (sample != null && !sample.finished) {
             if (sample.started == 0) {
                 System.out.println("BA_PROFILE_FIRST_PRE");
                 sample.begin();
@@ -85,15 +85,17 @@ public final class IntegratedProfile {
 
     private void post(ServerTickEvent.Post event) {
         var s = active;
-        if (s == null || s.tickStart == 0) return;
+        if (s == null || (!s.finished && s.tickStart == 0)) return;
         long now = System.nanoTime();
-        s.ticks.add(now - s.tickStart);
-        s.tickStart = 0;
-        if (s.ticks.count == 1) System.out.println("BA_PROFILE_FIRST_POST");
-        if (now - s.started >= s.nextTrace) {
-            System.out.printf("BA_PROFILE_SERVER elapsedMs=%d ticks=%d paused=%s%n",
-                    (now - s.started) / 1_000_000L, s.ticks.count, s.paused);
-            s.nextTrace += 10_000_000_000L;
+        if (!s.finished) {
+            s.ticks.add(now - s.tickStart);
+            s.tickStart = 0;
+            if (s.ticks.count == 1) System.out.println("BA_PROFILE_FIRST_POST");
+            if (now - s.started >= s.nextTrace) {
+                System.out.printf("BA_PROFILE_SERVER elapsedMs=%d ticks=%d paused=%s%n",
+                        (now - s.started) / 1_000_000L, s.ticks.count, s.paused);
+                s.nextTrace += 10_000_000_000L;
+            }
         }
         // The timing and counter intervals both include this entire server tick.
         var server = event.getServer();
@@ -104,6 +106,12 @@ public final class IntegratedProfile {
         var player = server.getPlayerList().getPlayers().getFirst();
         if (player.level() != s.level || !s.mode.equals(player.gameMode.getGameModeForPlayer().getName())) {
             finish(s, "mode_or_level_changed");
+            return;
+        }
+        if (s.finished) {
+            // The measured result is already frozen. Only observe the pending transfer.
+            s.roster.observe(s.readBattle(), -1, s::soldiers);
+            if (!s.roster.needsRecovery()) finish(s, "elapsed");
             return;
         }
         var counters = s.stats();
@@ -124,7 +132,7 @@ public final class IntegratedProfile {
             if (worldPoll == 0) s.emptyPolls++;
         }
         // LOWEST Post sees Main's completed tick. Keep the raw polling cadence unchanged.
-        if (s.roster.tracking()) s.roster.observe(s.readBattle(), worldPoll, s::soldiers);
+        s.roster.observe(s.readBattle(), worldPoll, s::soldiers);
         if (now - s.started >= SECONDS * 1_000_000_000L) finish(s, "elapsed");
     }
 
@@ -143,11 +151,19 @@ public final class IntegratedProfile {
     }
 
     private void finish(Sample sample, String reason) {
-        active = null;
-        System.out.println("BA_PROFILE_REPORT entering reason=" + reason);
         try {
-            sample.report(reason);
+            if (!sample.finished) {
+                sample.freeze();
+                if ("elapsed".equals(reason) && sample.roster.needsRecovery()) {
+                    System.out.println("BA_PROFILE_BOUNDARY " + sample.roster.boundary());
+                    return;
+                }
+            }
+            active = null;
+            System.out.println("BA_PROFILE_REPORT entering reason=" + reason);
+            sample.emit(reason);
         } catch (RuntimeException | LinkageError failure) {
+            active = null;
             System.err.println("BA_PROFILE_REPORT failed=" + failure.getClass().getName());
             if (diagnostic != null) diagnostic.finished("report_failed");
             throw failure;
@@ -208,7 +224,9 @@ public final class IntegratedProfile {
         long firstFrame;
         private long nextTrace = 10_000_000_000L;
         volatile boolean paused;
-        boolean finished, displayChanged;
+        volatile boolean finished;
+        boolean displayChanged;
+        private final Map<String, Object> out = new LinkedHashMap<>();
 
         Sample(ServerLevel level, ServerPlayer player) {
             this.level = level;
@@ -239,7 +257,7 @@ public final class IntegratedProfile {
 
         void begin() {
             initialBattle = readBattle();
-            roster.begin(initialBattle);
+            roster.begin(initialBattle, this::soldiers);
             before = stats();
             observeBacklog(before);
             initialCpu = ProcessHandle.current().info().totalCpuDuration();
@@ -323,11 +341,10 @@ public final class IntegratedProfile {
             previousFrame = now;
         }
 
-        synchronized void report(String reason) {
+        synchronized void freeze() {
             finished = true;
             long endNanos = System.nanoTime();
             var after = stats();
-            var out = new LinkedHashMap<String,Object>();
             out.put("battleWindow", battleDelta(out));
             out.put("sampleId", UUID.randomUUID().toString());
             out.put("variant", variant);
@@ -348,7 +365,6 @@ public final class IntegratedProfile {
             out.put("heapLimit", Runtime.getRuntime().maxMemory());
             out.put("java", System.getProperty("java.version"));
             out.put("requestedSeconds", SECONDS);
-            out.put("end", reason);
             out.put("seconds", started == 0 ? 0 : (endNanos-started) / 1.0e9);
             out.put("paused", paused);
             out.put("ticks", ticks.count);
@@ -377,7 +393,7 @@ public final class IntegratedProfile {
             out.put("sampledHeapBytes", heap);
             out.put("peakSoldiers", peakSoldiers);
             out.put("emptyPolls", emptyPolls);
-            roster.report(out, emptyPolls);
+            roster.closeWindow();
             observeBacklog(after);
             out.put("initialPending", before.getOrDefault("pending", 0L));
             out.put("finalPending", after.getOrDefault("pending", 0L));
@@ -400,6 +416,12 @@ public final class IntegratedProfile {
                     "brokenaccord_performance","sodium","immediatelyfast","entityculling","ferritecore"))
                 out.put(id, ModList.get().getModContainerById(id)
                         .map(mod -> mod.getModInfo().getVersion().toString()).orElse("absent"));
+        }
+
+        void emit(String reason) {
+            // A stop, changed session or interrupted follow-up must remain a failure.
+            out.put("end", reason);
+            roster.report(out, emptyPolls);
             System.out.println("BA_PROFILE_RESULT " + new Gson().toJson(out));
         }
     }

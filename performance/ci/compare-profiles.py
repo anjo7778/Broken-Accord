@@ -63,6 +63,7 @@ for variant in variants:
         "processCpuSeconds": [row.get("processCpuSeconds") for row in rows],
         "rosterEvidence": [{k: row.get(k) for k in ("sampleId", "matchId", "rosterTrace",
                             "startBattleTick", "endBattleTick", "startSector", "endSector",
+                            "rosterBoundary", "postWindowTicks", "rosterObservedThroughTick",
                             "emptyPolls", "emptyPollTicks", "redeploymentPolls",
                             "unexpectedEmptyPolls", "redeployments")} for row in rows],
         "medianOnePercentLowFps": median(row["onePercentLowFps"] for row in rows),

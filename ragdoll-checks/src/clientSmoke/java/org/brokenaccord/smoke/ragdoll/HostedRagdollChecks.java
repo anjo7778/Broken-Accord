@@ -104,9 +104,13 @@ public final class HostedRagdollChecks implements AutoCloseable {
     private record Death(Subject subject, Vec3 center, long time, int tick) {}
     private record Pending(Pillager bot, Death death) {}
     private record Pixel(int x, int y) {}
-    private record Seen(Vec3 center, Pixel pixel) {}
+    private record Seen(Vec3 center, Pixel pixel, boolean hurt, boolean separated) {}
     private record Frame(NativeImage image, long time, int tick, Map<Subject, Seen> visible,
                          String state, int renders) {}
+    private record Choice(Death death, Pixel anchor, Frame previous, Frame latest,
+                          boolean separated, boolean hurt) {
+        int rank() { return (separated ? 2 : 0) + (hurt ? 0 : 1); }
+    }
 
     /** Registered only while armed. Server callbacks publish immutable facts, never entities. */
     public static final class Session {
@@ -129,6 +133,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
         private Matrix4f transform;
         private Death death;
         private Pixel anchor;
+        private boolean separated, preHurt;
         private int reads, deaths, visibleFrames;
         private long lastRead;
 
@@ -224,10 +229,24 @@ public final class HostedRagdollChecks implements AutoCloseable {
 
         private void sample(Minecraft mc, float partial) {
             long now = System.nanoTime();
+            // Compare every eligible casualty available at this render. Never wait for a
+            // better one at the cost of losing the first post-event pose.
+            Choice best = null;
             Death next;
             while ((next = confirmed.poll()) != null) {
                 deaths++;
-                if (death == null) select(next, now);
+                if (death != null) continue;
+                Choice choice = assess(next, now, partial);
+                if (choice != null && (best == null || choice.rank() > best.rank())) best = choice;
+            }
+            if (best != null) {
+                while (frames.peekFirst() != best.previous) frames.removeFirst().image.close();
+                while (frames.peekLast() != best.latest) frames.removeLast().image.close();
+                anchor = best.anchor;
+                death = best.death;
+                separated = best.separated;
+                preHurt = best.hurt;
+                lastRead = best.latest.time;
             }
             if (death == null) {
                 if (reads != 0 && now - lastRead < 50 * MS) return;
@@ -263,10 +282,10 @@ public final class HostedRagdollChecks implements AutoCloseable {
 
         // Keep only two adjacent pre-event frames. The client may learn about a kill one
         // frame later, so a still-live render after the server event is never a baseline.
-        private void select(Death candidate, long now) {
-            if (now < candidate.time || now - candidate.time >= 300 * MS) return;
+        private Choice assess(Death candidate, long now, float partial) {
+            if (now < candidate.time || now - candidate.time >= 300 * MS) return null;
             Pixel pixel = project(candidate.center);
-            if (pixel == null || !clear(candidate.center)) return;
+            if (pixel == null || !clear(candidate.center)) return null;
             Frame previous = null;
             Frame latest = null;
             for (Frame frame : frames) {
@@ -275,17 +294,27 @@ public final class HostedRagdollChecks implements AutoCloseable {
                 latest = frame;
             }
             if (previous == null || candidate.time - previous.time > 350 * MS
-                    || candidate.time - latest.time > 200 * MS) return;
+                    || candidate.time - latest.time > 200 * MS) return null;
+            boolean isolated = true, hurt = false;
             for (Frame frame : List.of(previous, latest)) {
                 Seen seen = frame.visible.get(candidate.subject);
                 if (seen == null || seen.center.distanceToSqr(candidate.center) > 2.5 * 2.5
-                        || Math.hypot(seen.pixel.x - pixel.x, seen.pixel.y - pixel.y) > 70) return;
+                        || Math.hypot(seen.pixel.x - pixel.x, seen.pixel.y - pixel.y) > 70) return null;
+                isolated &= seen.separated;
+                hurt |= seen.hurt;
             }
-            while (frames.peekFirst() != previous) frames.removeFirst().image.close();
-            while (frames.peekLast() != latest) frames.removeLast().image.close();
-            anchor = pixel;
-            death = candidate;
-            lastRead = latest.time;
+            for (var entity : level.entitiesForRendering()) {
+                if (entity instanceof Pillager bot && !bot.getUUID().equals(candidate.subject.uuid)
+                        && rendered.containsKey(bot.getUUID())) {
+                    Pixel other = project(bot.getPosition(partial).add(0, bot.getBbHeight() * 0.5, 0));
+                    if (other != null && nearby(pixel, other)) isolated = false;
+                }
+            }
+            return new Choice(candidate, pixel, previous, latest, isolated, hurt);
+        }
+
+        private static boolean nearby(Pixel a, Pixel b) {
+            return Math.abs(b.x - a.x) < 48 && Math.abs(b.y - a.y) < 64;
         }
 
         private Map<Subject, Seen> visibleSoldiers(float partial) {
@@ -301,11 +330,13 @@ public final class HostedRagdollChecks implements AutoCloseable {
                         || rendered.get(bot.getUUID()) != 1 || !clear(center)
                         || !clear(center.add(0, 0.6, 0)) || !clear(center.add(0, -0.6, 0))) continue;
                 String side = bot.getCustomName().getString();
-                visible.put(new Subject(bot.getUUID(), bot.getId(), side), new Seen(center, pixel));
+                visible.put(new Subject(bot.getUUID(), bot.getId(), side), new Seen(center, pixel, bot.hurtTime > 0, false));
             }
             // Ignore overlapping silhouettes even if both entities were submitted to the renderer.
             visible.values().removeIf(a -> others.stream().anyMatch(b -> b != a.pixel
                     && Math.abs(b.x - a.pixel.x) < 22 && Math.abs(b.y - a.pixel.y) < 38));
+            visible.replaceAll((key, a) -> new Seen(a.center, a.pixel, a.hurt,
+                    others.stream().noneMatch(b -> b != a.pixel && nearby(a.pixel, b))));
             return visible;
         }
 
@@ -325,8 +356,8 @@ public final class HostedRagdollChecks implements AutoCloseable {
 
         private void save() throws IOException {
             Subject who = death.subject;
-            LOG.info("BA_CLIENT RAGDOLL subject={} id={} side={} match={} deathTick={} x={} y={} reads={} candidates={}",
-                    who.uuid, who.id, who.side, match, death.tick, anchor.x, anchor.y, reads, deaths);
+            LOG.info("BA_CLIENT RAGDOLL subject={} id={} side={} match={} deathTick={} x={} y={} reads={} candidates={} separatedAtSelection={} preHurt={}",
+                    who.uuid, who.id, who.side, match, death.tick, anchor.x, anchor.y, reads, deaths, separated, preHurt);
             int i = 0;
             for (Frame frame : frames) {
                 Path path = Files.createFile(output.resolve("ragdoll-" + i + ".png"));

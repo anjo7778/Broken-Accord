@@ -85,12 +85,17 @@ require_shot() {
 if [[ "$variant" == mods ]]; then
   require_shot tacz tacz:m4a1 NATO
   require_shot tacz tacz:ak47 EDC
+  weapons=("$output/0-GUNPLAY.png" "$output/1-GUNPLAY.png")
   expected_shots=2
 else
   require_shot bow minecraft:bow EDC
+  weapons=("$output/1-GUNPLAY.png")
   expected_shots=1
 fi
 [[ $(grep -Fc 'BA_CLIENT GUNPLAY PASS ' "$output/steps.log") == "$expected_shots" ]] || exit 1
+echo "::group::Equipped weapons after player shots"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --gunplay "${weapons[@]}"
+echo "::endgroup::"
 [[ $(grep -Fc 'BA_CLIENT SUMMARY ' "$output/steps.log") == 5 ]] || exit 1
 grep -Fq 'BA_CLIENT OBSERVER PASS ascent=true results=2 replay=1 issuedSlots=0' "$output/steps.log" || exit 1
 observer=()

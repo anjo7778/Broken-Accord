@@ -127,13 +127,28 @@ there is no active battle in this level. Include the following keys as longs.
   It resets on every advance. Record the actual recovery tick even when it misses the deadline.
 - `liveSoldiers` counts living AI in the current match's slots. Players do not count.
 
+Main supplies six optional Long values for the first invalid roster observation.
+
+- `unprocessedDeaths` counts dead bots still in their slots before the next five-tick roster update.
+- `pendingReplacements` counts processed soldier deaths awaiting the first spawn attempt.
+  Exclude sector transfers, unexplained removals and retries.
+- `nextReplacementTick` and `lastReplacementTick` are the earliest and latest pending casualty
+  deadlines, zero when none. NATO waits 80 ticks and EDC waits 140 after processing.
+- `spawnRetries` counts failed spawns awaiting another attempt.
+- `soldierDeaths` counts all bot deaths observed at roster updates, regardless of cause. It gives no kill attribution.
+
+These fields provide diagnostic context only. They cannot authorize an empty roster or a late recovery.
+
 The six redeployment fields are an additive observation contract with Main. The observer
 reads them at LOWEST priority on ServerTickEvent.Post after Main's update. It requires the
 same match ID, consecutive battle ticks and a witnessed one-sector transition. Every tick
 in [advance, due) needs zero live slots and an independent empty world count. Recovery on
 the due tick needs an observed restoration on both sides and matching positive world and
-slot counts. Unwitnessed, interrupted, repeated or late gaps invalidate the sample. Records
-without this evidence still require zero empty polls. See [the evidence checks](INTEGRATED.md#sector-redeployment).
+slot counts. An already witnessed transfer can finish in a separate observation interval,
+bounded by its original deadline. Main keeps running normally. The frozen timing window,
+orders, role counters and targeting deltas exclude all follow-up ticks. Unwitnessed,
+interrupted, repeated or late gaps invalidate the sample. Records without this evidence
+still require zero empty polls. See [the evidence checks](INTEGRATED.md#sector-redeployment).
 
 The development observer looks up this method by reflection for all four variants. It reads
 both Main and provider counters immediately before the first measured tick and after the last.

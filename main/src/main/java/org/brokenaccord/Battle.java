@@ -47,7 +47,7 @@ final class Battle {
         Soldier soldier;
         int due;
         int lastGeneration = -1;
-        boolean reached;
+        boolean reached, casualty, retry;
         Slot(Side side, int number) { this.side = side; this.number = number; }
     }
 
@@ -62,8 +62,20 @@ final class Battle {
     }
 
     Map<String, Long> profileCounters() {
-        long liveSoldiers = 0;
-        for (Slot slot : slots) if (slot.soldier != null && slot.soldier.isAlive()) liveSoldiers++;
+        long liveSoldiers = 0, unprocessedDeaths = 0, pendingReplacements = 0, spawnRetries = 0;
+        long nextReplacementTick = 0, lastReplacementTick = 0;
+        for (Slot slot : slots) {
+            if (slot.soldier != null) {
+                if (slot.soldier.isAlive()) liveSoldiers++;
+                else if (slot.soldier.isDeadOrDying()) unprocessedDeaths++;
+            } else if (slot.retry) {
+                spawnRetries++;
+            } else if (slot.casualty) {
+                pendingReplacements++;
+                if (nextReplacementTick == 0 || slot.due < nextReplacementTick) nextReplacementTick = slot.due;
+                lastReplacementTick = Math.max(lastReplacementTick, slot.due);
+            }
+        }
         return Map.ofEntries(
                 Map.entry("matchId", matchId), Map.entry("botsPerSide", (long) slots.size() / Side.values().length),
                 Map.entry("orders", ordersIssued), Map.entry("fallbackScans", fallbackScans),
@@ -73,7 +85,10 @@ final class Battle {
                 Map.entry("battleTick", (long) ticks), Map.entry("sector", round.index() + 1L),
                 Map.entry("lastAdvanceTick", (long) lastAdvanceTick),
                 Map.entry("redeployDueTick", lastAdvanceTick == 0 ? 0L : (long) lastAdvanceTick + REDEPLOY_DELAY),
-                Map.entry("rosterRestoredTick", (long) rosterRestoredTick), Map.entry("liveSoldiers", liveSoldiers));
+                Map.entry("rosterRestoredTick", (long) rosterRestoredTick), Map.entry("liveSoldiers", liveSoldiers),
+                Map.entry("pendingReplacements", pendingReplacements), Map.entry("unprocessedDeaths", unprocessedDeaths),
+                Map.entry("nextReplacementTick", nextReplacementTick), Map.entry("lastReplacementTick", lastReplacementTick),
+                Map.entry("spawnRetries", spawnRetries), Map.entry("soldierDeaths", (long) deaths));
     }
 
     BrokenAccord.RoundSummary summary() {
@@ -102,6 +117,7 @@ final class Battle {
                 if (!slot.soldier.isRemoved()) remainingSoldiers++;
             }
             slot.soldier = null;
+            slot.casualty = slot.retry = false;
             slot.due = ticks + REDEPLOY_DELAY;
         }
         for (Arrow arrow : arrows) {
@@ -167,7 +183,7 @@ final class Battle {
     boolean deploy(ServerPlayer player) {
         Side side = team(player);
         if (side == null || !player.isAlive() || player.isSpectator() || player.level() != level
-                || player.connection == null || player.connection.player != player) return false;
+                || rifleman.arriving(player.getUUID()) || player.connection == null || player.connection.player != player) return false;
         Vec3 pos = front().spawn(level, side, 2);
         if (pos == null) return false;
         Vec3 aim = Vec3.atBottomCenterOf(front().center()).subtract(pos);
@@ -181,6 +197,7 @@ final class Battle {
         Side side = team(player);
         if (side == null || player.level() != level || player.isSpectator() || player.isCreative() || !player.isAlive())
             return "Join in Survival or Adventure in the battle dimension.";
+        if (rifleman.arriving(id)) return BattleMenu.RESPAWN_PENDING;
         if (!override && !rifleman.pending(id)) return "No pending rifleman kit.";
         var inventory = player.getInventory();
         boolean[] empty = new boolean[inventory.items.size()];
@@ -202,11 +219,14 @@ final class Battle {
 
     private void spawn(Slot slot) {
         Vec3 point = front().spawn(level, slot.side, slot.number);
+        slot.casualty = false;
+        slot.retry = true;
         slot.due = ticks + 40;
         if (point == null) return;
         Soldier bot = new Soldier(this, slot.side);
         bot.moveTo(point.x, point.y, point.z, 0, 0);
         if (!level.addFreshEntity(bot)) return;
+        slot.retry = false;
         slot.soldier = bot;
         weapons.equip(bot);
         if (slot.lastGeneration == -1) {
@@ -224,7 +244,8 @@ final class Battle {
         for (Slot slot : slots) {
             Soldier bot = slot.soldier;
             if (bot != null && !bot.isAlive()) {
-                if (bot.isDeadOrDying()) {
+                slot.casualty = bot.isDeadOrDying();
+                if (slot.casualty) {
                     round.death(slot.side);
                     deaths++;
                 }

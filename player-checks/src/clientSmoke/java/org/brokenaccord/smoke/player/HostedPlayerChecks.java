@@ -29,7 +29,7 @@ import org.slf4j.Logger;
  */
 public final class HostedPlayerChecks {
     private static final Logger LOG = LogUtils.getLogger();
-    private enum Phase { DAMAGE, DEATH_SCREEN, RESPAWN, VERIFY }
+    private enum Phase { DAMAGE, DEATH_SCREEN, RESPAWN, ATTACHMENT, VERIFY }
     private int completed;
     private Phase phase;
     private LocalPlayer original;
@@ -88,6 +88,15 @@ public final class HostedPlayerChecks {
                     if (mc.screen != null || mc.getOverlay() != null || mc.player == null || mc.player == original
                             || !mc.player.isAlive() || mc.isPaused()) return true;
                     require(mc.player.getUUID().equals(trial.owner), "Local player identity changed");
+                    phase = Phase.ATTACHMENT;
+                }
+                case ATTACHMENT -> {
+                    if (pending == null) pending = trial.server.submit(trial::ready);
+                    if (!pending.isDone()) return true;
+                    if (!pending.join()) {
+                        pending = null;
+                        return true;
+                    }
                     pending = trial.server.submit(trial::verify);
                     phase = Phase.VERIFY;
                 }
@@ -123,6 +132,8 @@ public final class HostedPlayerChecks {
         final View deployment;
         final long deadline = System.nanoTime() + 45_000_000_000L;
         private ServerPlayer dead;
+        private ServerPlayer replacement;
+        private int attachedTick;
         private boolean ruleChanged;
 
         Trial(MinecraftServer server, UUID owner, View deployment) {
@@ -199,11 +210,34 @@ public final class HostedPlayerChecks {
             return true;
         }
 
+        // Client replacement can precede the queued server deployment. Cross a server tick
+        // after attachment without using position or kit contents as readiness signals.
+        boolean ready() {
+            View live = read();
+            ServerPlayer player = server.getPlayerList().getPlayer(owner);
+            if (replacement == null) {
+                if (player == dead || !player.isAlive() || player.isRemoved()
+                        || player.connection == null || player.connection.player != player) return false;
+                replacement = player;
+                attachedTick = server.getTickCount();
+                LOG.info("BA_CLIENT PLAYER attached role={} tick={}", role, attachedTick);
+                return false;
+            }
+            require(player == replacement && player.connection.player == player, "Lost attached replacement");
+            if (server.getTickCount() == attachedTick) return false;
+            if (BattleMenu.RESPAWN_PENDING.equals(live.reason(Action.REDEPLOY))) {
+                require(!live.allows(Action.SUPPLY), "Supply enabled during pending deployment");
+                return false;
+            }
+            return true;
+        }
+
         boolean verify() {
             try {
                 View live = read();
                 ServerPlayer player = server.getPlayerList().getPlayer(owner);
-                require(player != dead && player.isAlive() && !player.isRemoved()
+                require(player == replacement && player.connection.player == player
+                        && player != dead && player.isAlive() && !player.isRemoved()
                         && live.allows(Action.REDEPLOY) && !live.revision().equals(deployment.revision()),
                         "No live replacement on the same side");
                 require(player.serverLevel().getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY) == keep,

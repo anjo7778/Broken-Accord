@@ -19,9 +19,10 @@ public final class FrameReview {
             return;
         }
         boolean observer = args.length == 10 && "--observer".equals(args[0]);
-        if (observer) args = Arrays.copyOfRange(args, 1, args.length);
+        boolean gunplay = (args.length == 2 || args.length == 3) && "--gunplay".equals(args[0]);
+        if (observer || gunplay) args = Arrays.copyOfRange(args, 1, args.length);
         else if (args.length != 19)
-            throw new IllegalArgumentException("Expected 19 hosted smoke frames or nine observer frames");
+            throw new IllegalArgumentException("Expected 19 smoke, nine observer or one to two gunplay frames");
         int[] previous = null;
         for (String file : args) {
             Path path = Path.of(file);
@@ -47,7 +48,7 @@ public final class FrameReview {
                 }
             }
             if (max - min < 32) throw new IllegalStateException("Blank smoke frame " + name);
-            printPreview(observer ? "BA_OBSERVER" : "BA_FRAME", name, preview);
+            printPreview(gunplay ? "BA_WEAPON" : observer ? "BA_OBSERVER" : "BA_FRAME", name, preview);
         }
     }
 

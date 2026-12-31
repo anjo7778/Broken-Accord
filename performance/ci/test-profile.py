@@ -116,6 +116,28 @@ class ProfileEvidence(unittest.TestCase):
         self.record(example("both", 2) | trace | dict(endSector=3, emptyPolls=2, redeploymentPolls=2,
                     emptyPollTicks=[279, 519], redeployments=[gap, second]), repeat=2)
 
+    def test_boundary_recovery(self):
+        gap = {"matchId": 9, "from": 1, "to": 2, "advance": 6199, "due": 6219,
+               "restored": 6219, "live": 16, "world": 16, "emptyTicks": 20, "polls": 1}
+        edge = dict(tick=6200, advance=6199, due=6219, live=0, world=0, restored=0)
+        row = example("baseline", 1) | dict(
+            rosterTrace="verified", matchId=9, rosterMatchId=9, startBattleTick=200, endBattleTick=6200,
+            startSector=1, endSector=2, emptyPolls=1, emptyPollTicks=[6200], redeploymentPolls=1,
+            unexpectedEmptyPolls=0, redeployments=[gap], rosterObservedThroughTick=6219,
+            postWindowTicks=19, rosterBoundary=edge)
+        for bad in (dict(postWindowTicks=0), dict(postWindowTicks=18), dict(rosterObservedThroughTick=6220),
+                    dict(postWindowTicks=20, rosterObservedThroughTick=6220,
+                         rosterBoundary=edge | dict(advance=6200, due=6220)),
+                    dict(emptyPollTicks=[6201]), dict(rosterBoundary=None), dict(firstRosterFault={}),
+                    dict(rosterBoundary=edge | dict(world=1)), dict(rosterBoundary=edge | dict(tick=6201)),
+                    dict(redeployments=[gap | dict(restored=6220)]),
+                    dict(redeployments=[gap | dict(live=15)]), dict(rosterTrace="unfinished_gap")):
+            with self.subTest(change=bad):
+                self.record(row | bad, failure="active battle")
+        self.record(row)
+        self.record(row | dict(sampleId="no-edge-poll", emptyPolls=0, emptyPollTicks=[],
+                               redeploymentPolls=0, redeployments=[gap | dict(polls=0)]))
+
     def test_automatic_spectator(self):
         log = self.root / "automatic.log"
         for variant in VARIANTS:
@@ -160,10 +182,17 @@ class ProfileEvidence(unittest.TestCase):
         script = "compare-spectators.py"
         for folder in folders:
             write(folder)
-        write(folders[-1], tickP95Ms=10)
+        # A front advance on the final measured tick requires the full 20-tick follow-up.
+        gap = {"matchId": 1, "from": 1, "to": 2, "advance": 1400, "due": 1420,
+               "restored": 1420, "live": 16, "world": 16, "emptyTicks": 20, "polls": 0}
+        write(folders[-1], tickP95Ms=10, endSector=2, redeployments=[gap],
+              rosterObservedThroughTick=1420, postWindowTicks=20,
+              rosterBoundary=dict(tick=1400, advance=1400, due=1420, live=0, world=0, restored=0))
         result = json.loads(self.invoke(script, *reversed(folders)))
         self.assertEqual(result["observedDeltaMs"]["both_minus_lithium"]["tickP95Ms"], -2)
         self.assertEqual(result["variants"]["targeting"]["battle"]["providerTargets"], 900)
+        self.assertEqual(result["variants"]["both"]["postWindowTicks"], 20)
+        self.assertEqual(result["variants"]["both"]["ticks"], 1200)
         self.invoke(script, *folders[:-1], folders[0], failure="Duplicate spectator")
         for key, value in (("workers", 3), ("frameLimit", 60), ("lithium", "changed")):
             write(folders[-1], **{key: value})

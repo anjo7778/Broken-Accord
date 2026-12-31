@@ -23,12 +23,35 @@ final class RiflemanTest {
         state.leave(id);
         state.enlist(id);
         assertFalse(state.pending(id));
-        state.respawn(id, true);
+        long kept = state.beginRespawn(id, true);
+        assertTrue(state.finishRespawn(id, kept));
         assertFalse(state.pending(id));
-        state.respawn(UUID.fromString(id.toString()), false);
+        long lost = state.beginRespawn(UUID.fromString(id.toString()), false);
+        assertTrue(state.arriving(id));
+        assertFalse(state.pending(id));
+        assertTrue(state.finishRespawn(id, lost));
         assertTrue(state.pending(id));
         state.leave(id);
         assertFalse(state.pending(id));
+    }
+
+    @Test void respawnCompletionIsSingleUseAndCannotCrossAnEnlistment() {
+        Rifleman state = new Rifleman();
+        UUID id = UUID.randomUUID();
+        state.enlist(id);
+        long old = state.beginRespawn(id, false);
+        long current = state.beginRespawn(id, false);
+        assertFalse(state.finishRespawn(id, old));
+        assertFalse(state.finishRespawn(UUID.randomUUID(), current));
+        assertTrue(state.arriving(id));
+        assertTrue(state.finishRespawn(id, current));
+        assertFalse(state.finishRespawn(id, current));
+        long cancelled = state.beginRespawn(id, false);
+        state.leave(id);
+        state.enlist(id);
+        assertFalse(state.arriving(id));
+        assertFalse(state.finishRespawn(id, cancelled));
+        assertTrue(state.pending(id));
     }
 
     @Test void compassUsesMinecraftAxes() {

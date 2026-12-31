@@ -189,5 +189,5 @@ tasks.named('processResources') {
 }
 tasks.named('jar') {
     exclude 'org/brokenaccord/smoke/**'
-    exclude 'org/brokenaccord/BattleGameTest.class', 'data/brokenaccord/structure/arena.nbt'
+    exclude 'org/brokenaccord/BattleGameTest*.class', 'data/brokenaccord/structure/arena.nbt'
 }

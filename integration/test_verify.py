@@ -20,6 +20,7 @@ COMBINED = (
 LIVE = """PASS targeting geometry, lifecycle
 PASS indexed ranking, pressure
 PASS redeployment timing, identity, continuity and world recovery
+PASS frozen timing boundary and first roster fault
 BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2
 BA_VALIDATION passed {}
 BA_SYNC rounds=20
@@ -61,7 +62,7 @@ class EvidenceTests(unittest.TestCase):
             package = Path("org/brokenaccord/smoke")
             isolated = build / "clientSmoke/classes" / package
             isolated.mkdir(parents=True)
-            expected = ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks",
+            expected = ("HostedClientSmoke", "HostedBootTrace", "FrameReview", "accessibility/HostedMenuChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview")
             for name in expected:
@@ -80,6 +81,25 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):
                     verify.smoke_outputs(build)
                 leaked.rmdir()
+
+    def test_controlled_combat(self):
+        replacement = "[server] BA_REPLACEMENT PASS deaths=2 pending=2 natoDelay=80 edcDelay=140 cost=1\n"
+        rifle = ("[server] BA_VOLLEY PASS compat=true blocked=true damage=163.25 shots=31 "
+                 "arrows=0 ammo=30-29-0-30-29 resupplies=1 delay=50\n")
+        bow = ("[server] BA_VOLLEY PASS compat=false blocked=true damage=3.0 shots=0 "
+               "arrows=1 ammo=bow resupplies=0 delay=0\n")
+        log = replacement + rifle
+        for suite in ("mods", "combined"):
+            verify.controlled_combat(log, suite)
+        verify.controlled_combat(replacement + bow, "main")
+        for old, new in (("delay=50", "delay=49"), ("blocked=true", "blocked=false"),
+                         ("edcDelay=140", "edcDelay=80"), ("cost=1", "cost=0"),
+                         ("30-29-0", "30-29-1"), ("163.25", "0"), ("arrows=0", "arrows=1"),
+                         (rifle, bow), (rifle, ""), (replacement, ""), (rifle, rifle * 2)):
+            with self.subTest(change=new), self.assertRaises(ValueError):
+                verify.controlled_combat(log.replace(old, new), "mods")
+        with self.assertRaises(ValueError):
+            verify.controlled_combat(replacement + bow.replace("arrows=1", "arrows=0"), "main")
 
     def test_game_count(self):
         log = "1 tests are now running at position 0, 1, 2!\n========= 1 GAME TESTS COMPLETE IN 2 s"
@@ -123,6 +143,7 @@ class EvidenceTests(unittest.TestCase):
         for log, marker in ((LIVE, "BA_TARGETING PASS mode=disabled workers=0"),
                             (LIVE.replace("invalidated=6", "invalidated=0"), ACTIVE),
                             (LIVE.replace("PASS redeployment", "SKIP redeployment"), ACTIVE),
+                            (LIVE.replace("PASS frozen", "SKIP frozen"), ACTIVE),
                             (LIVE.replace("BA_SYNC", "SKIPPED"), ACTIVE)):
             with self.assertRaises(ValueError):
                 verify.targeting(log, marker)
@@ -135,7 +156,7 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 123)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 124)
             cues = directory / "TEST-tacmap.SectorCuesTest.xml"
             original = cues.read_text()
             cues.write_text(original.replace('name="9"', 'name="8"'))

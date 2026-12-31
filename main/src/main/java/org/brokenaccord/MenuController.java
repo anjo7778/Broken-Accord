@@ -75,6 +75,7 @@ final class MenuController {
         if (playing) disabled.put(Action.SPECTATE, "Leave your faction before watching.");
         String blocked = !sameLevel ? "Return to the dimension containing your sector plan."
                 : !alive ? "Respawn before deploying."
+                : active && match.rifleman.arriving(p.getUUID()) ? BattleMenu.RESPAWN_PENDING
                 : !active && p.level().getDifficulty() == Difficulty.PEACEFUL ? "Choose Easy, Normal or Hard to deploy soldiers."
                 : active && (match.closed || match.round.winner() != null) ? "The round is ending." : "";
         if (!blocked.isEmpty()) {

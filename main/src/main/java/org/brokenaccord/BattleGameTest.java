@@ -116,7 +116,202 @@ public final class BattleGameTest {
         }
     }
 
-    // Separate batch because both fixtures exercise the same singleton round lifecycle.
+    // Keep the actual targeting, visibility, operator, projectile and damage paths running.
+    // Only the two soldiers' poses, the obstruction and the target's health are controlled.
+    @GameTest(template = "arena", batch = "brokenaccord.volley", timeoutTicks = 980)
+    public static void controlledVolley(GameTestHelper helper) {
+        helper.assertTrue(BrokenAccord.battle == null, "Overlapping volley");
+        var trial = new WeaponTrial(helper);
+        BrokenAccord.battle = trial.match;
+        helper.runAfterDelay(9, trial::arrange);
+        helper.runAfterDelay(59, trial::openLane);
+        helper.onEachTick(trial::observe);
+        helper.runAfterDelay(940, () -> {
+            throw new IllegalStateException("Volley incomplete " + trial.match.status()
+                    + " spent=" + trial.spent + " empty=" + trial.empty + " refilled=" + trial.refilled);
+        });
+    }
+
+    private static final class WeaponTrial {
+        final GameTestHelper helper;
+        final Battle match;
+        final boolean compat = Boolean.getBoolean("brokenaccord.expectCompat");
+        Soldier shooter, target;
+        boolean open, spent, empty, refilled;
+        long last = System.nanoTime();
+        int ticks, refillTick, delay;
+        float damage;
+        java.lang.reflect.Method magazine, chamber;
+
+        WeaponTrial(GameTestHelper helper) {
+            this.helper = helper;
+            match = new Battle(helper.getLevel(), route(helper), 1, 30, 60);
+        }
+
+        void arrange() {
+            for (var soldier : helper.getLevel().getEntitiesOfClass(Soldier.class,
+                    new AABB(match.front().center()).inflate(28), s -> s.battle == match)) {
+                if (soldier.side == Side.NATO) shooter = soldier;
+                else target = soldier;
+                soldier.setNoAi(true);
+                soldier.getNavigation().stop();
+                soldier.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+                var pos = helper.absolutePos(new BlockPos(soldier.side == Side.NATO ? 19 : 27, 1, 9));
+                soldier.moveTo(pos.getX() + 0.5, pos.getY(), pos.getZ() + 0.5, 0, 0);
+            }
+            helper.assertTrue(shooter != null && target != null && shooter.rifle == compat && target.rifle == compat,
+                    "Missing expected volley equipment");
+            shooter.cooldown = 0;
+            target.cooldown = Integer.MAX_VALUE;
+            target.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MAX_HEALTH).setBaseValue(1000);
+            target.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.KNOCKBACK_RESISTANCE).setBaseValue(1);
+            target.setHealth(1000);
+            wall(true);
+            helper.assertTrue(!shooter.hasLineOfSight(target), "Invalid obstruction");
+            if (compat) {
+                try {
+                    var api = Class.forName("com.tacz.guns.api.item.IGun");
+                    var stack = net.minecraft.world.item.ItemStack.class;
+                    magazine = api.getMethod("getCurrentAmmoCount", stack);
+                    chamber = api.getMethod("hasBulletInBarrel", stack);
+                } catch (ReflectiveOperationException error) {
+                    throw new IllegalStateException("Missing TaCZ ammunition reader", error);
+                }
+                helper.assertTrue(rounds() == 30, "Incorrect initial magazine plus chamber");
+            }
+        }
+
+        void wall(boolean solid) {
+            for (int y = 1; y <= 3; y++) for (int z = 8; z <= 10; z++)
+                helper.setBlock(new BlockPos(23, y, z), solid ? net.minecraft.world.level.block.Blocks.STONE
+                        : net.minecraft.world.level.block.Blocks.AIR);
+        }
+
+        int rounds() {
+            var held = shooter.getMainHandItem();
+            try {
+                return ((Number) magazine.invoke(held.getItem(), held)).intValue()
+                        + ((Boolean) chamber.invoke(held.getItem(), held) ? 1 : 0);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Cannot observe TaCZ ammunition", error);
+            }
+        }
+
+        void openLane() {
+            helper.assertTrue(shooter.getTarget() == null && !shooter.hasLineOfSight(target)
+                    && match.weapons.shots == 0 && match.weapons.arrows == 0 && match.hits == 0
+                    && target.getHealth() == 1000 && (!compat || rounds() == 30), "Shot through a solid wall");
+            wall(false);
+            helper.assertTrue(shooter.hasLineOfSight(target), "Firing lane did not clear");
+            open = true;
+        }
+
+        void observe() {
+            ticks++;
+            if (compat && System.getProperty("brokenaccord.evidence") != null) {
+                long remaining = 50_000_000L - (System.nanoTime() - last);
+                if (remaining > 0) java.util.concurrent.locks.LockSupport.parkNanos(remaining);
+                last = System.nanoTime();
+            }
+            var weapons = match.weapons;
+            if (match.closed && damage > 0 && BrokenAccord.battle == null) {
+                var result = BrokenAccord.lastRound(helper.getLevel()).orElseThrow();
+                helper.assertTrue(result.remainingArrows() == 0 && result.remainingSoldiers() == 0, "Dirty volley cleanup");
+                BrokenAccord.LOG.info("BA_VOLLEY PASS compat={} blocked=true damage={} shots={} arrows={} ammo={} resupplies={} delay={}",
+                        compat, damage, weapons.shots, weapons.arrows, compat ? "30-29-0-30-29" : "bow",
+                        weapons.resupplies, delay);
+                helper.succeed();
+                return;
+            }
+            if (!open) return;
+            helper.assertTrue(!match.closed && shooter.isAlive() && target.isAlive() && match.spawns == 2
+                    && weapons.fallbacks == 0 && match.targeting.failures == 0, "Lost controlled combatants");
+            if (compat) {
+                helper.assertTrue(weapons.arrows == 0 && shooter.rifle && weapons.resupplies <= 1,
+                        "Unexpected rifle fallback or resupply");
+                int left = rounds();
+                if (!refilled && weapons.resupplies == 0) {
+                    if (weapons.shots == 1 && left == 29) spent = true;
+                    if (weapons.shots == 30 && left == 0) empty = true;
+                    return;
+                }
+                if (!refilled) {
+                    helper.assertTrue(spent && empty && weapons.shots == 30 && left == 30,
+                            "Resupply without measured magazine exhaustion");
+                    refilled = true;
+                    refillTick = ticks;
+                }
+                if (weapons.shots < 31 || left != 29) return;
+                helper.assertTrue(weapons.shots == 31 && ticks - refillTick >= 50,
+                        "Firing delay skipped after resupply");
+            } else if (weapons.arrows == 0 || weapons.shots != 0) return;
+            if (match.hits == 0 || target.getHealth() >= 1000) return;
+            helper.assertTrue(shooter.getTarget() == target && target.getHealth() < target.getMaxHealth(),
+                    "No damage to the intended target");
+            damage = target.getMaxHealth() - target.getHealth();
+            delay = compat ? ticks - refillTick : 0;
+            open = false;
+            match.close("Controlled volley");
+        }
+    }
+
+    // Controlled loss of every slot distinguishes replacement waits from front transfers.
+    @GameTest(template = "arena", batch = "brokenaccord.replacement", timeoutTicks = 210)
+    public static void replacementDeadlines(GameTestHelper helper) {
+        helper.assertTrue(BrokenAccord.battle == null, "Overlapping replacement check");
+        var level = helper.getLevel();
+        var match = new Battle(level, route(helper), 1, 10, 30);
+        BrokenAccord.battle = match;
+        long[] due = new long[2];
+        helper.runAfterDelay(9, () -> {
+            var actors = level.getEntitiesOfClass(Soldier.class, new AABB(match.front().center()).inflate(28),
+                    s -> s.battle == match && s.isAlive());
+            helper.assertTrue(actors.size() == 2, "Missing initial replacement actors");
+            for (Soldier soldier : actors) soldier.setHealth(0);
+            var before = BrokenAccord.profileCounters(level);
+            helper.assertTrue(before.get("unprocessedDeaths") == 2 && before.get("liveSoldiers") == 0
+                    && before.get("pendingReplacements") == 0 && before.get("nextReplacementTick") == 0,
+                    "Lost unprocessed casualties");
+            long update = (before.get("battleTick") / Battle.STEP + 1) * Battle.STEP;
+            due[0] = update + 80;
+            due[1] = update + 140;
+        });
+        helper.runAfterDelay(19, () -> {
+            var empty = BrokenAccord.profileCounters(level);
+            helper.assertTrue(empty.get("unprocessedDeaths") == 0 && empty.get("soldierDeaths") == 2
+                    && empty.get("pendingReplacements") == 2 && empty.get("spawnRetries") == 0
+                    && empty.get("liveSoldiers") == 0 && empty.get("lastAdvanceTick") == 0
+                    && empty.get("nextReplacementTick") == due[0] && empty.get("lastReplacementTick") == due[1]
+                    && match.round.tickets() == 9, "Unexpected replacement delays or ticket cost");
+        });
+        helper.runAfterDelay(99, () -> {
+            var first = BrokenAccord.profileCounters(level);
+            helper.assertTrue(first.get("liveSoldiers") == 1 && first.get("pendingReplacements") == 1
+                    && first.get("nextReplacementTick") == due[1] && first.get("lastReplacementTick") == due[1],
+                    "NATO replacement missed its wave");
+            for (Soldier bot : level.getEntitiesOfClass(Soldier.class, new AABB(match.front().center()).inflate(28),
+                    s -> s.battle == match && s.isAlive())) {
+                helper.assertTrue(bot.side == Side.NATO, "Wrong first replacement faction");
+                bot.cooldown = Integer.MAX_VALUE;
+            }
+        });
+        helper.runAfterDelay(159, () -> {
+            var both = BrokenAccord.profileCounters(level);
+            helper.assertTrue(both.get("liveSoldiers") == 2 && both.get("pendingReplacements") == 0
+                    && both.get("nextReplacementTick") == 0 && both.get("lastReplacementTick") == 0
+                    && both.get("spawnRetries") == 0 && both.get("soldierDeaths") == 2 && match.replacements == 2,
+                    "EDC replacement or bookkeeping failed");
+            match.close("Controlled replacements");
+        });
+        helper.runAfterDelay(165, () -> {
+            helper.assertTrue(BrokenAccord.battle == null, "Replacement round not closed");
+            assertClear(helper, match.front().center());
+            BrokenAccord.LOG.info("BA_REPLACEMENT PASS deaths=2 pending=2 natoDelay=80 edcDelay=140 cost=1");
+            helper.succeed();
+        });
+    }
+
+    // Separate batch because all fixtures exercise the same singleton round lifecycle.
     // These placements prove event timing and scoring, not autonomous tactical performance.
     @GameTest(template = "arena", batch = "brokenaccord.lifecycle", timeoutTicks = 480)
     public static void controlledFront(GameTestHelper helper) {
@@ -155,7 +350,9 @@ public final class BattleGameTest {
                     && gap.get("lastAdvanceTick") <= gap.get("battleTick")
                     && gap.get("redeployDueTick") - gap.get("lastAdvanceTick") == 20
                     && gap.get("battleTick") < gap.get("redeployDueTick")
-                    && gap.get("rosterRestoredTick") == 0 && gap.get("liveSoldiers") == 0,
+                    && gap.get("rosterRestoredTick") == 0 && gap.get("liveSoldiers") == 0
+                    && gap.get("pendingReplacements") == 0 && gap.get("nextReplacementTick") == 0
+                    && gap.get("lastReplacementTick") == 0 && gap.get("spawnRetries") == 0,
                     "Unaccounted sector transfer gap");
             assertClear(helper, first);
         });

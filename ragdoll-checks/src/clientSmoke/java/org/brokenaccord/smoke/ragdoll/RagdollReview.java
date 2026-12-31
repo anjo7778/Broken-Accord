@@ -1,6 +1,7 @@
 package org.brokenaccord.smoke.ragdoll;
 
 import java.awt.image.BufferedImage;
+import java.awt.RenderingHints;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -100,6 +101,31 @@ public final class RagdollReview {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         require(ImageIO.write(crop, "jpg", bytes), "Missing preview encoder");
         System.out.println("BA_RAGDOLL " + file.getFileName() + " " + Base64.getEncoder().encodeToString(bytes.toByteArray()));
+        context(file, frame);
+    }
+
+    // The full view shows approaching soldiers that can enter the fixed crop. Keep each
+    // additional log line under 48 KiB even when terrain is unusually detailed.
+    private static void context(Path file, BufferedImage frame) throws IOException {
+        for (int width : new int[] {480, 384, 320, 224, 160}) {
+            int height = width * 9 / 16;
+            BufferedImage view = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+            var graphics = view.createGraphics();
+            try {
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                graphics.drawImage(frame, 0, 0, width, height, null);
+            } finally {
+                graphics.dispose();
+            }
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            require(ImageIO.write(view, "jpg", bytes), "Missing context encoder");
+            if (bytes.size() <= 36_000) {
+                System.out.println("BA_RAGDOLL_CONTEXT " + file.getFileName() + " "
+                        + Base64.getEncoder().encodeToString(bytes.toByteArray()));
+                return;
+            }
+        }
+        throw new IOException("Full view exceeds log budget for " + file.getFileName());
     }
 
     private static void require(boolean condition, String reason) {

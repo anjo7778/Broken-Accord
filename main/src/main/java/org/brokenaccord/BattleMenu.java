@@ -7,6 +7,7 @@ import net.minecraft.server.level.ServerPlayer;
 /** Shared immutable data only. No client class references on a GameTest server. */
 public final class BattleMenu {
     private BattleMenu() {}
+    public static final String RESPAWN_PENDING = "Respawn deployment pending.";
     public enum Role { NONE, NATO, EDC, SPECTATE }
     public enum Action { READ, NATO, EDC, SPECTATE, REDEPLOY, SUPPLY, LEAVE, END }
     public enum Stage { UNAVAILABLE, SETUP, ACTIVE, RESULT }

@@ -21,7 +21,7 @@ PROVIDER = "brokenaccord-performance-1.0.0.jar"
 BLOCKOUT = "assets/brokenaccord/equipment/blockout.properties"
 # Minimum distinct methods from the full candidate, independent of Gradle discovery.
 JUNIT_MINIMUMS = {
-    "ShotPolicyTest": 3, "BattleMenuTest": 4, "RiflemanTest": 3,
+    "ShotPolicyTest": 3, "BattleMenuTest": 4, "RiflemanTest": 4,
     "battlefield.BattlefieldPlanTest": 7, "battlefield.PresetTest": 4,
     "battlefield.SpawnPreviewTest": 4, "infantry.InfantryTacticsTest": 14,
     "infantry.SquadOrdersTest": 6,
@@ -184,9 +184,29 @@ def battle(suite, marker):
     return v
 
 
+def controlled_combat(log, suite):
+    replacement = "BA_REPLACEMENT PASS deaths=2 pending=2 natoDelay=80 edcDelay=140 cost=1"
+    require(re.findall(r"\bBA_REPLACEMENT PASS [^\r\n]*", log) == [replacement],
+            "Expected one verified casualty replacement cycle")
+    volleys = re.findall(r"\bBA_VOLLEY PASS [^\r\n]*", log)
+    require(len(volleys) == 1, "Expected one controlled volley")
+    v = fields(volleys[0])
+    require(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", v.get("damage", "")) is not None
+            and 0 < float(v["damage"]) < 1000, "Missing live damage to the surviving target")
+    if suite == "main":
+        expect(v, compat="false", blocked="true", shots=0, ammo="bow", resupplies=0, delay=0)
+        require(number(v, "arrows") > 0, "No controlled arrow")
+    else:
+        expect(v, compat="true", blocked="true", shots=31, ammo="30-29-0-30-29", arrows=0,
+               resupplies=1)
+        require(number(v, "delay") >= 50, "Rifle fired before the resupply delay")
+    return {"replacement": fields(replacement), "volley": v}
+
+
 def targeting(log, marker):
     require("PASS targeting geometry," in log and "PASS indexed ranking," in log
-            and "PASS redeployment timing, identity, continuity and world recovery" in log,
+            and "PASS redeployment timing, identity, continuity and world recovery" in log
+            and "PASS frozen timing boundary and first roster fault" in log,
             "Missing targetingCheck output")
     require("BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2" in log
             and "BA_VALIDATION passed " in log and re.search(r"\bBA_SYNC rounds=20\b", log),
@@ -233,7 +253,7 @@ def smoke_outputs(build):
         require(not (build / "classes/java" / source_set / package).exists(),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
-    for name in ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks",
+    for name in ("HostedClientSmoke", "HostedBootTrace", "FrameReview", "accessibility/HostedMenuChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview"):
         path = build / "clientSmoke/classes" / package / f"{name}.class"
@@ -294,10 +314,11 @@ def review(suite, compat, record):
         record["metrics"] = targeting(log, marker)
     else:
         lifecycle = Path(path).with_name("lifecycle.txt").read_text(encoding="utf-8").strip()
-        require(record["game_tests"] >= 2 and lifecycle in log
+        require(record["game_tests"] >= 4 and lifecycle in log
                 and lifecycle == "BA_LIFECYCLE PASS controlled=true sectors=2 restarts=3",
                 "Missing controlled sector transfer and three restarts")
         record["controlled_restarts"] = 3
+        record["controlled_combat"] = controlled_combat(log, suite)
         record["metrics"] = battle(suite, marker)
         if not record["metrics"]["autonomousSweep"]:
             print("::notice::EDC held the line. No autonomous two-sector capture on this leg.")

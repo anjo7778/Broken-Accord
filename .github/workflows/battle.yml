@@ -173,6 +173,57 @@ jobs:
                   raise SystemExit(f'{suite}: incomplete')
               print(suite, 'verified')
           PY
+  packaged-soak:
+    # Opt in on a candidate push. Keep jars off this public repository's artifacts.
+    # The launcher requires byte identity with the reconciled Main and Performance records.
+    needs: [reconcile, client]
+    if: >-
+      github.repository == 'anjo7778/Broken-Accord' &&
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[packaged-soak]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    env:
+      START_SCALE: full
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: evidence-*-${{ github.run_attempt }}
+          path: records
+      - name: Reproduce both first-party jars on this runner
+        run: |
+          mkdir "$RUNNER_TEMP/packaged-jars"
+          for project in main performance; do
+            (cd "$project" && bash gradlew --no-daemon --max-workers=2 -PbaWorkers=2 jar)
+          done
+          cp main/build/libs/brokenaccord-0.1.0.jar \
+            performance/build/libs/brokenaccord-performance-1.0.0.jar "$RUNNER_TEMP/packaged-jars/"
+          (cd "$RUNNER_TEMP/packaged-jars" && sha256sum *.jar)
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0
+      - name: Verify same-attempt digests and observe 30 active minutes
+        run: bash main/hosted-soak.sh combined full "$RUNNER_TEMP/packaged-jars" records run
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-combined-full-${{ github.run_attempt }}
+          path: |
+            evidence/soak-combined-full/steps.log
+            evidence/soak-combined-full/partial.json
+            evidence/soak-combined-full/trace.json
+            evidence/soak-combined-full/validation.log
+          retention-days: 14
+          if-no-files-found: error
   promote:
     needs: [reconcile, client]
     if: github.ref == 'refs/heads/integration/next' && github.repository == 'anjo7778/Broken-Accord'
