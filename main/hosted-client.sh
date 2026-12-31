@@ -36,14 +36,19 @@ rc=0
   cd main
   timeout -k 30s 16m xvfb-run -a -s '-screen 0 2048x1152x24' bash gradlew --no-daemon \
     --max-workers=2 -PbaClientSmoke "${args[@]}" runClient
-) > "$BA_CLIENT_HOME/launch.log" 2>&1 || rc=$?
+) 2>&1 | tee "$BA_CLIENT_HOME/launch.log" | awk '/BA_CLIENT / { print; fflush() }' | tee "$output/steps.log" || rc=$?
 # Publish only the driver trace and its own frames, never the save, downloaded mods or raw launcher log.
-grep 'BA_CLIENT ' "$BA_CLIENT_HOME/launch.log" | tee "$output/steps.log" || true
 shopt -s nullglob
 frames=("$BA_CLIENT_HOME"/frames/*.png)
 if (( ${#frames[@]} )); then cp "${frames[@]}" "$output/"; fi
 if (( rc != 0 )) || ! grep -Fq "BA_CLIENT PASS compat=$compat roles=NATO,EDC,HUD stops=3" "$output/steps.log"; then
-  grep -Ei 'error:|exception|outofmemory|failure:|^\* What went wrong:|^> |xvfb-run:' "$BA_CLIENT_HOME/launch.log" | tail -45 || true
+  # Keep useful failure categories without printing raw launcher commands or classpaths.
+  awk '/OutOfMemoryError|GC overhead limit|Cannot allocate memory/ {oom=1}
+       /xvfb-run: error/ {display=1}
+       match($0, /[[:alnum:]_]+\.java:[0-9]+: error:/) {print substr($0, RSTART, RLENGTH); compile=1}
+       match($0, /[[:alnum:]_.$]+(Exception|Error)(:|$)/) {print substr($0, RSTART, RLENGTH)}
+       END {printf "BA_CLIENT_LAUNCH oom=%d compile=%d display=%d\n", oom, compile, display}' \
+       "$BA_CLIENT_HOME/launch.log" | tail -45
   echo "::error::Hosted client failed or did not finish ($variant, exit $rc)"
   exit 1
 fi
@@ -71,6 +76,21 @@ echo "::group::Menu accessibility frames for remote review"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --layouts "${layouts[@]}"
 echo "::endgroup::"
 grep -Fq 'BA_CLIENT PLAYER PASS scripted=true roles=NATO,EDC allyBlocked=2 enemyHurt=2 deaths=2 respawns=2 ticketCosts=1,0 duplicateKits=0' "$output/steps.log" || exit 1
+# A player-owned projectile and a matching server-side ammo change are both mandatory.
+require_shot() {
+  local shot="BA_CLIENT GUNPLAY PASS weapon=$1 item=$2 role=$3 "
+  [[ $(grep -F "$shot" "$output/steps.log" | grep -Fc ' syntheticInput=true hitVerified=false') == 1 ]] ||
+    { echo "::error::Missing or duplicate shot evidence for $3 ($2)"; exit 1; }
+}
+if [[ "$variant" == mods ]]; then
+  require_shot tacz tacz:m4a1 NATO
+  require_shot tacz tacz:ak47 EDC
+  expected_shots=2
+else
+  require_shot bow minecraft:bow EDC
+  expected_shots=1
+fi
+[[ $(grep -Fc 'BA_CLIENT GUNPLAY PASS ' "$output/steps.log") == "$expected_shots" ]] || exit 1
 [[ $(grep -Fc 'BA_CLIENT SUMMARY ' "$output/steps.log") == 5 ]] || exit 1
 grep -Fq 'BA_CLIENT OBSERVER PASS ascent=true results=2 replay=1 issuedSlots=0' "$output/steps.log" || exit 1
 observer=()
@@ -81,4 +101,15 @@ done
 echo "::group::Spectator and replay frames for remote review"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --observer "${observer[@]}"
 echo "::endgroup::"
+casualty=("$output"/ragdoll-*.png)
+if [[ "$variant" == mods ]]; then
+  [[ ${#casualty[@]} == 8 && $(grep -Fc 'BA_CLIENT RAGDOLL CAPTURE frames=8 review=pending' "$output/steps.log") == 1 ]] ||
+    { echo "::error::Incomplete soldier death sequence"; exit 1; }
+  echo "::group::Soldier death sequence for visual review"
+  java -Djava.awt.headless=true ragdoll-checks/src/clientSmoke/java/org/brokenaccord/smoke/ragdoll/RagdollReview.java "$output"
+  echo "::endgroup::"
+elif (( ${#casualty[@]} != 0 )) || grep -Fq 'BA_CLIENT RAGDOLL ' "$output/steps.log"; then
+  echo "::error::Unexpected standalone ragdoll evidence"
+  exit 1
+fi
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

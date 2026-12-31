@@ -1,0 +1,347 @@
+package org.brokenaccord.smoke.ragdoll;
+
+import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.logging.LogUtils;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
+import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import org.brokenaccord.BattleMenu.*;
+import org.brokenaccord.BrokenAccord;
+import org.joml.Matrix4f;
+import org.joml.Vector4f;
+import org.slf4j.Logger;
+
+/** One passive observation during the stationary spectator replay. Capture never certifies motion. */
+public final class HostedRagdollChecks implements AutoCloseable {
+    private static final Logger LOG = LogUtils.getLogger();
+    private static final int[] AFTER_MS = {0, 85, 175, 325, 600, 1150};
+    private static final int WIDTH = 1280, HEIGHT = 720;
+    private static final long MS = 1_000_000L;
+    private Session session;
+
+    public void begin(Minecraft mc, View view, long match) throws IOException {
+        require(session == null && Boolean.getBoolean("brokenaccord.clientSmoke")
+                && Boolean.getBoolean("brokenaccord.expectCompat")
+                && "true".equals(System.getenv("GITHUB_ACTIONS"))
+                && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                && "Linux".equals(System.getenv("RUNNER_OS"))
+                && ModList.get().isLoaded("tacz") && ModList.get().isLoaded("activeragdoll"), "Hosted mods only");
+        Path home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
+        Path frames = home.resolve("frames");
+        var server = mc.getSingleplayerServer();
+        require(server != null && home.equals(mc.gameDirectory.toPath().toRealPath())
+                && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
+                && home.getFileName().toString().startsWith("ba-client-")
+                && home.resolve("saves").equals(server.getWorldPath(LevelResource.ROOT).toRealPath().getParent())
+                && Files.isDirectory(frames, LinkOption.NOFOLLOW_LINKS), "Outside disposable client");
+        require(match > 0 && view.stage() == Stage.ACTIVE && view.ragdoll()
+                && view.role() == Role.SPECTATE && view.spectatorCamera()
+                && view.objective() != null && view.objective().sector() == 1
+                && mc.player != null && mc.level != null, "Expected active spectator replay");
+        Session next = new Session(server, match, frames, mc.level, mc.player);
+        next.checkClient(mc);
+        session = next;
+        NeoForge.EVENT_BUS.register(session);
+        LOG.info("BA_CLIENT RAGDOLL begin match={} sector=1 tacz=true activeragdoll=true", match);
+    }
+
+    /** Called before the driver waits for the replay result. No input or server mutation. */
+    public boolean tick(Minecraft mc) throws IOException {
+        if (session == null) return false;
+        try {
+            Session s = session;
+            if (s.failure != null) throw s.failure;
+            s.checkClient(mc);
+            if (s.frames.size() < 8 || s.death == null) return true;
+            s.save();
+            close();
+            return false;
+        } catch (IOException | RuntimeException e) {
+            close();
+            throw e;
+        }
+    }
+
+    @Override public void close() {
+        Session s = session;
+        if (s == null) return;
+        session = null;
+        try {
+            NeoForge.EVENT_BUS.unregister(s);
+        } finally {
+            s.frames.forEach(f -> f.image.close());
+            s.frames.clear();
+        }
+    }
+
+    private record Subject(UUID uuid, int id, String side) {}
+    private record Death(Subject subject, Vec3 center, long time, int tick) {}
+    private record Pending(Pillager bot, Death death) {}
+    private record Pixel(int x, int y) {}
+    private record Seen(Vec3 center, Pixel pixel) {}
+    private record Frame(NativeImage image, long time, int tick, Map<Subject, Seen> visible,
+                         String state, int renders) {}
+
+    /** Registered only while armed. Server callbacks publish immutable facts, never entities. */
+    public static final class Session {
+        private final MinecraftServer server;
+        private final UUID owner;
+        private final long match;
+        private final long start = System.nanoTime();
+        private final List<Pending> pending = new ArrayList<>(); // server thread
+        private final ArrayBlockingQueue<Death> confirmed = new ArrayBlockingQueue<>(32);
+        private volatile RuntimeException failure;
+        private volatile int verifiedTick = -1;
+
+        // The render thread owns everything below.
+        private final Path output;
+        private final ClientLevel level;
+        private final LocalPlayer camera;
+        private final ArrayDeque<Frame> frames = new ArrayDeque<>();
+        private final Map<UUID, Integer> rendered = new HashMap<>();
+        private Vec3 eye;
+        private Matrix4f transform;
+        private Death death;
+        private Pixel anchor;
+        private int reads, deaths, visibleFrames;
+        private long lastRead;
+
+        private Session(MinecraftServer server, long match, Path output, ClientLevel level, LocalPlayer camera) {
+            this.server = server;
+            this.owner = camera.getUUID();
+            this.match = match;
+            this.output = output;
+            this.level = level;
+            this.camera = camera;
+        }
+
+        @SubscribeEvent(priority = EventPriority.LOWEST)
+        public void dying(LivingDeathEvent event) {
+            if (!(event.getEntity() instanceof Pillager bot) || bot.level().isClientSide()
+                    || !server.isSameThread() || bot.level() != server.overworld()
+                    || !bot.getClass().getName().equals("org.brokenaccord.Soldier")
+                    || bot.getCustomName() == null || verifiedTick < 0) return;
+            String side = bot.getCustomName().getString();
+            if (!side.equals("NATO") && !side.equals("EDC")) return;
+            if (pending.size() >= 32) {
+                failure = new IllegalStateException("RAGDOLL death burst exceeded limit");
+                return;
+            }
+            Subject key = new Subject(bot.getUUID(), bot.getId(), side);
+            pending.add(new Pending(bot, new Death(key, bot.getBoundingBox().getCenter(),
+                    System.nanoTime(), server.getTickCount())));
+        }
+
+        @SubscribeEvent(priority = EventPriority.LOWEST)
+        public void afterTick(ServerTickEvent.Post event) {
+            if (event.getServer() != server || failure != null) return;
+            try {
+                var viewer = server.getPlayerList().getPlayer(owner);
+                var counters = BrokenAccord.profileCounters(server.overworld());
+                require(server.isSingleplayer() && !server.isPublished() && server.getPlayerCount() == 1
+                        && "Broken Accord Demo".equals(server.getWorldData().getLevelName())
+                        && viewer != null && viewer.isSpectator() && server.isSingleplayerOwner(viewer.getGameProfile())
+                        && viewer.level() == server.overworld() && counters.getOrDefault("matchId", -1L) == match
+                        && counters.getOrDefault("sector", -1L) == 1L, "Lost private replay or first front");
+                verifiedTick = server.getTickCount();
+                // A death callback alone can precede cancellation. Check the actual victim after simulation.
+                pending.removeIf(p -> {
+                    if (p.bot.isDeadOrDying() && p.bot.getHealth() <= 0 && p.bot.deathTime > 0) {
+                        require(confirmed.offer(p.death), "Death queue overflow");
+                        return true;
+                    }
+                    // A lethal hit after the victim's tick will not advance deathTime until the next tick.
+                    return server.getTickCount() - p.death.tick >= 2;
+                });
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+        }
+
+        private void checkClient(Minecraft mc) {
+            require(mc.getSingleplayerServer() == server && mc.level == level && mc.player == camera
+                    && camera.isSpectator() && mc.getCameraEntity() == camera && mc.options.getCameraType().isFirstPerson()
+                    && !mc.isPaused() && mc.screen == null && mc.getOverlay() == null
+                    && System.nanoTime() - start < 12_000 * MS,
+                    "Replay interrupted or timed out, reads=" + reads + " visibleFrames=" + visibleFrames
+                            + " confirmed=" + deaths + " selected=" + (death != null));
+        }
+
+        @SubscribeEvent
+        public void rendered(RenderLivingEvent.Post<?, ?> event) {
+            if (event.getEntity() instanceof Pillager bot && bot.level() == level)
+                rendered.merge(bot.getUUID(), 1, Integer::sum);
+        }
+
+        @SubscribeEvent(priority = EventPriority.LOWEST)
+        public void scene(RenderLevelStageEvent event) {
+            if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_SKY) rendered.clear();
+            if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL || verifiedTick < 0
+                    || failure != null || frames.size() == 8) return;
+            try {
+                Minecraft mc = Minecraft.getInstance();
+                checkClient(mc);
+                var target = mc.getMainRenderTarget();
+                Vec3 position = event.getCamera().getPosition();
+                Matrix4f matrix = new Matrix4f(event.getProjectionMatrix()).mul(event.getModelViewMatrix());
+                if (eye == null) {
+                    eye = position;
+                    transform = matrix;
+                }
+                require(target.width == WIDTH && target.height == HEIGHT && eye.distanceToSqr(position) < 0.0001
+                        && transform.equals(matrix, 0.0001f), "Camera, projection or framebuffer changed");
+                sample(mc, event.getPartialTick().getGameTimeDeltaPartialTick(false));
+            } catch (RuntimeException e) {
+                failure = e;
+            }
+        }
+
+        private void sample(Minecraft mc, float partial) {
+            long now = System.nanoTime();
+            Death next;
+            while ((next = confirmed.poll()) != null) {
+                deaths++;
+                if (death == null) select(next, now);
+            }
+            if (death == null) {
+                if (reads != 0 && now - lastRead < 50 * MS) return;
+                Map<Subject, Seen> visible = visibleSoldiers(partial);
+                if (!visible.isEmpty()) visibleFrames++;
+                if (frames.size() == 6) frames.removeFirst().image.close();
+                capture(mc, visible, "alive", 1);
+                return;
+            }
+
+            long elapsed = now - death.time;
+            int index = frames.size() - 2;
+            require(elapsed < 1800 * MS, "Post-death sequence stalled");
+            if (elapsed < AFTER_MS[index] * MS || now - lastRead < 40 * MS) return;
+            var entity = level.getEntity(death.subject.id);
+            require(entity == null || entity.getUUID().equals(death.subject.uuid), "Reused casualty ID");
+            if (entity instanceof Pillager bot && bot.isAlive()) {
+                require(index == 0 && elapsed < 300 * MS, "Client did not lose the live soldier");
+                return;
+            }
+            require(index != 0 || elapsed < 350 * MS, "Missed death transition");
+            capture(mc, Map.of(), entity == null ? "absent" : "dead",
+                    rendered.getOrDefault(death.subject.uuid, 0));
+        }
+
+        private void capture(Minecraft mc, Map<Subject, Seen> visible, String state, int renders) {
+            require(++reads <= 192, "Readback limit reached");
+            int tick = verifiedTick;
+            NativeImage image = Screenshot.takeScreenshot(mc.getMainRenderTarget());
+            lastRead = System.nanoTime();
+            frames.addLast(new Frame(image, lastRead, tick, visible, state, renders));
+        }
+
+        // Keep only two adjacent pre-event frames. The client may learn about a kill one
+        // frame later, so a still-live render after the server event is never a baseline.
+        private void select(Death candidate, long now) {
+            if (now < candidate.time || now - candidate.time >= 300 * MS) return;
+            Pixel pixel = project(candidate.center);
+            if (pixel == null || !clear(candidate.center)) return;
+            Frame previous = null;
+            Frame latest = null;
+            for (Frame frame : frames) {
+                if (frame.time >= candidate.time) break;
+                previous = latest;
+                latest = frame;
+            }
+            if (previous == null || candidate.time - previous.time > 350 * MS
+                    || candidate.time - latest.time > 200 * MS) return;
+            for (Frame frame : List.of(previous, latest)) {
+                Seen seen = frame.visible.get(candidate.subject);
+                if (seen == null || seen.center.distanceToSqr(candidate.center) > 2.5 * 2.5
+                        || Math.hypot(seen.pixel.x - pixel.x, seen.pixel.y - pixel.y) > 70) return;
+            }
+            while (frames.peekFirst() != previous) frames.removeFirst().image.close();
+            while (frames.peekLast() != latest) frames.removeLast().image.close();
+            anchor = pixel;
+            death = candidate;
+            lastRead = latest.time;
+        }
+
+        private Map<Subject, Seen> visibleSoldiers(float partial) {
+            Map<Subject, Seen> visible = new HashMap<>();
+            List<Pixel> others = new ArrayList<>();
+            for (var entity : level.entitiesForRendering()) {
+                if (!(entity instanceof Pillager bot) || !rendered.containsKey(bot.getUUID())) continue;
+                Vec3 center = bot.getPosition(partial).add(0, bot.getBbHeight() * 0.5, 0);
+                Pixel pixel = project(center);
+                if (pixel == null) continue;
+                others.add(pixel);
+                if (!bot.isAlive() || bot.isInvisible() || bot.getCustomName() == null
+                        || rendered.get(bot.getUUID()) != 1 || !clear(center)
+                        || !clear(center.add(0, 0.6, 0)) || !clear(center.add(0, -0.6, 0))) continue;
+                String side = bot.getCustomName().getString();
+                visible.put(new Subject(bot.getUUID(), bot.getId(), side), new Seen(center, pixel));
+            }
+            // Ignore overlapping silhouettes even if both entities were submitted to the renderer.
+            visible.values().removeIf(a -> others.stream().anyMatch(b -> b != a.pixel
+                    && Math.abs(b.x - a.pixel.x) < 22 && Math.abs(b.y - a.pixel.y) < 38));
+            return visible;
+        }
+
+        private boolean clear(Vec3 point) {
+            return level.clip(new ClipContext(eye, point, ClipContext.Block.VISUAL,
+                    ClipContext.Fluid.NONE, camera)).getType() == HitResult.Type.MISS;
+        }
+
+        private Pixel project(Vec3 center) {
+            Vec3 d = center.subtract(eye);
+            Vector4f v = transform.transform(new Vector4f((float) d.x, (float) d.y, (float) d.z, 1));
+            if (!(v.w > 0 && Math.abs(v.z) < v.w && d.lengthSqr() <= 30 * 30)) return null;
+            int x = Math.round((1 + v.x / v.w) * WIDTH / 2);
+            int y = Math.round((1 - v.y / v.w) * HEIGHT / 2);
+            return x >= 96 && x <= WIDTH - 96 && y >= 96 && y <= HEIGHT - 96 ? new Pixel(x, y) : null;
+        }
+
+        private void save() throws IOException {
+            Subject who = death.subject;
+            LOG.info("BA_CLIENT RAGDOLL subject={} id={} side={} match={} deathTick={} x={} y={} reads={} candidates={}",
+                    who.uuid, who.id, who.side, match, death.tick, anchor.x, anchor.y, reads, deaths);
+            int i = 0;
+            for (Frame frame : frames) {
+                Path path = Files.createFile(output.resolve("ragdoll-" + i + ".png"));
+                frame.image.writeToFile(path);
+                Seen seen = frame.visible.get(who);
+                LOG.info("BA_CLIENT RAGDOLL frame={} subject={} dtUs={} tick={} state={} renders={} x={} y={} sha256={}",
+                        i++, who.uuid, Math.floorDiv(frame.time - death.time, 1000L), frame.tick,
+                        frame.state, frame.renders, seen == null ? anchor.x : seen.pixel.x,
+                        seen == null ? anchor.y : seen.pixel.y, RagdollReview.digest(path));
+            }
+            LOG.info("BA_CLIENT RAGDOLL CAPTURE frames=8 review=pending");
+        }
+    }
+
+    private static void require(boolean condition, String reason) {
+        if (!condition) throw new IllegalStateException("RAGDOLL " + reason);
+    }
+}

@@ -68,6 +68,6 @@ The [infantry review](../INFANTRY.md) covers a potential NPC provider. The curre
 
 ### Scope
 
-One in-memory battle and sector plan in the current single-player world. No terrain building, saved matches, loadout rollback or automatic return to the original location. Removal at a sector change is a redeployment, not a casualty. Friendly damage is canceled for attacks attributed to participants. Environmental damage, unrelated mobs, delayed projectiles, loot and other mods may still affect the world. Use an isolated arena. Opening to LAN and dedicated-server play are outside this release.
+One in-memory battle and sector plan in the current single-player world. No terrain building, saved matches, loadout rollback or automatic return to the original location. At a sector change the old roster is removed without charging tickets. The first replacement wave is due 20 server ticks later, subject to free space. Friendly damage is canceled for attacks attributed to participants. Environmental damage, unrelated mobs, delayed projectiles, loot and other mods may still affect the world. Use an isolated arena. Opening to LAN and dedicated-server play are outside this release.
 
 All verification belongs on GitHub Actions. See the [integration policy](../INTEGRATION.md) for evidence requirements and the [menu checklist](MENU.md) for player checks.

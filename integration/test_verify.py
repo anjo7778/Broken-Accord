@@ -2,9 +2,11 @@
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import verify
+from client_failure import summarize
 
 verify.hosted()
 
@@ -28,6 +30,31 @@ ACTIVE = ("BA_TARGETING PASS mode=active roster=160 rounds=20 applied=3202 misma
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_launch_summary(self):
+        lines = ["> Task :runClient", "[Render thread/ERROR] unprinted message",
+                 "java.nio.file.FileSystemNotFoundException: unprinted message",
+                 "    at loader@1/module.example.Reader.open(Reader.java:42) ~[hidden.jar]",
+                 "Caused by: example.LoadError: unprinted detail", "BA_CLIENT FAIL unprinted"]
+        self.assertEqual(summarize(lines), [
+            "BA_LAUNCH_SUMMARY task=runClient markers=1 errors=1",
+            "BA_LAUNCH_TRACE java.nio.file.FileSystemNotFoundException module.example.Reader.open:42",
+            "BA_LAUNCH_TRACE example.LoadError"])
+        self.assertEqual(len(summarize(lines * 10)), 7)
+
+    def test_gunplay_api(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("verify.subprocess.run") as javap:
+            path = Path(tmp) / "tacz.jar"
+            with ZipFile(path, "w") as jar:
+                jar.writestr("assets/tacz/lang/en_us.json", '{"key.tacz.shoot.desc":"Shoot"}')
+            javap.return_value.stdout = (
+                "  public int getCurrentAmmoCount(net.minecraft.world.item.ItemStack);\n"
+                "  public boolean hasBulletInBarrel();\n"
+                "  public int getGunId(net.minecraft.world.item.ItemStack, int);\n")
+            with patch("builtins.print"):
+                result = verify.gunplay_api(path)
+            self.assertEqual(result, {"directItemStackMethods": ["getCurrentAmmoCount"],
+                                      "shootTranslation": True})
+
     def test_smoke_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp)
@@ -35,7 +62,8 @@ class EvidenceTests(unittest.TestCase):
             isolated = build / "clientSmoke/classes" / package
             isolated.mkdir(parents=True)
             expected = ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks",
-                        "player/HostedPlayerChecks")
+                        "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
+                        "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview")
             for name in expected:
                 path = isolated / f"{name}.class"
                 path.parent.mkdir(exist_ok=True)
@@ -107,7 +135,13 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 92)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 123)
+            cues = directory / "TEST-tacmap.SectorCuesTest.xml"
+            original = cues.read_text()
+            cues.write_text(original.replace('name="9"', 'name="8"'))
+            with self.assertRaisesRegex(ValueError, "SectorCuesTest"):
+                verify.junit(directory)
+            cues.write_text(original)
             village = directory / "TEST-village.VillageBlueprintTest.xml"
             complete = village.read_text()
             village.write_text(complete.replace('name="12"', 'name="11"'))

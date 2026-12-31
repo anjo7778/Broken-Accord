@@ -1,6 +1,6 @@
 # Single-player performance comparison
 
-**Pending hosted measurement.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
+**One short hosted baseline verified. Four-way comparison pending.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
 
 ## Why measure Lithium first
 
@@ -42,6 +42,21 @@ The [first hosted baseline](https://github.com/anjo7778/Broken-Accord/actions/ru
 The updated launcher streams only diagnostic markers. Look for registration, client phases, first server pre/post, periodic render and server progress, entry and return from report, and completion. Elapsed counters use each thread's own start. A pause during the automated window invalidates it immediately. During client ticks, a stage stalled for 180 seconds reports screen type, overlay type, player presence, pause, game mode and integrated server availability before exiting. If the game stops ticking entirely, the outer launcher timeout still applies. Keep the full JVM log private to the runner.
 
 Require a clean launch and exit, `BA_SPECTATOR_DONE`, exactly one validated sample, the expected targeting path, a stable round and spectator-only role counts. Archive only `evidence/spectator-<variant>/`. The script deliberately cannot write a five-minute comparison record. This short trial tests the observer and the loaded mods. Its automatic camera does not test manual flight, input, or rendered effects. Results on the software renderer do not predict desktop FPS.
+
+## Verified short baseline and next comparison
+
+The [first complete twelve-sector diagnostic](https://github.com/anjo7778/Broken-Accord/actions/runs/52928803136/job/163866300313) on `1dba91d` recorded 60.050 seconds, 1,202 server ticks and 1,697 frame intervals. Over battle ticks 200 to 1402 the front moved from sector one to six. Both the battle roster and world count recovered to 16 exactly 20 ticks after each transfer. The five empty polls all fell inside those windows. The game made 1,978 local scans, acquiring 1,804 targets. The provider and Lithium were absent.
+
+| Hosted software renderer at 1280×720, 30 FPS cap | p50 | p95 | p99 | Over 50 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Integrated tick | 1.7 ms | 8.0 ms | 14.9 ms | 1 |
+| Frame interval | 34.5 ms | 42.8 ms | 62.0 ms | 41 |
+
+This observation used four visible processors, a 4,190,109,696-byte heap limit, 182.75 process CPU seconds and 1,625,055,176 bytes of peak sampled heap. The hosted 1% low was 13.46 FPS. No optimizer effect or desktop result can be inferred from this sample.
+
+For one short comparison, run the four variants in fresh jobs on the same GitHub-hosted Linux image, SHA, run and attempt. Keep the same software renderer configuration. Archive each variant's trace and validation log separately. After clean client exit and successful validation the launcher appends a receipt for that attempt. Keep the original baseline for reference and collect a fresh baseline with the group.
+
+In a dependent hosted job on the same checkout, download the four successful artifacts into separate directories and use `python3 -B performance/ci/compare-spectators.py <baseline-dir> <lithium-dir> <targeting-dir> <both-dir>`. Each argument points directly to a folder containing `trace.log` and `validation.log`. The script revalidates all traces, checks receipts, distinct identities, warmup, roster continuity, common settings and loaded versions. Keep the JSON output separate from promotion evidence. It reports signed p95 differences in milliseconds alongside the individual workloads and raw observations. Compare orders, sector progress, redeployments, queue occupancy and stalls before interpreting any difference. Host processors, scheduling and battle outcomes may vary even under matched settings. A single group is diagnostic only. The five-minute protocol below remains independent.
 
 ## Separate optimizer trials
 

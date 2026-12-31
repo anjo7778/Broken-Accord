@@ -28,6 +28,7 @@ JUNIT_MINIMUMS = {
     "client.editor.BattlefieldDraftTest": 10,
     "village.VillageBlueprintTest": 13,
     "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
+    "tacmap.TacticalMapTest": 14, "tacmap.SectorCuesTest": 10, "tacmap.RegroupTest": 7,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
 }
 
@@ -78,6 +79,7 @@ def inspect_jar(project):
                 "client/editor/BattlefieldEditorScreen", "client/editor/BattlefieldMap",
                 "client/editor/BattlefieldDraft", "client/editor/EditorGateway",
                 "village/VillageBlueprint", "village/VillageBlueprint$Material",
+                "tacmap/TacticalMap", "tacmap/SectorCues", "tacmap/Regroup",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
                ("TargetingApi", "TargetingEngine", "PerformancePolicy", "TargetSearch",
                 "TacticalPlan", "VisibilityMemo"))
@@ -232,7 +234,8 @@ def smoke_outputs(build):
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
     for name in ("HostedClientSmoke", "FrameReview", "accessibility/HostedMenuChecks",
-                 "player/HostedPlayerChecks"):
+                 "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
+                 "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview"):
         path = build / "clientSmoke/classes" / package / f"{name}.class"
         require(path.is_file() and path.stat().st_size > 0,
                 f"Missing compileClientSmoke output for {name}")
@@ -240,10 +243,27 @@ def smoke_outputs(build):
     return outputs
 
 
+def gunplay_api(path):
+    """Read the pinned jar without loading it. Only the client can prove the binding works."""
+    api = "com.tacz.guns.api.item.IGun"
+    output = subprocess.run(["javap", "-public", "-classpath", str(path), api],
+                            capture_output=True, text=True, timeout=30, check=True).stdout
+    methods = ("getIGunOrNull", "getGunId", "getCurrentAmmoCount", "hasBulletInBarrel", "getFireMode")
+    stack = "(net.minecraft.world.item.ItemStack)"
+    direct = [name for name in methods if f" {name}{stack}" in output]
+    with ZipFile(path) as jar:
+        language = "assets/tacz/lang/en_us.json"
+        translated = language in jar.namelist() and b'"key.tacz.shoot.desc"' in jar.read(language)
+    # Inherited methods and untranslated keys can still resolve at runtime.
+    print(f"BA_GUNPLAY_API direct={','.join(direct)} shootTranslation={translated}")
+    return {"directItemStackMethods": direct, "shootTranslation": translated}
+
+
 def review(suite, compat, record):
     if suite in ("downloads", "mods", "combined"):
         record["compat"] = check_compat(suite, compat)
     if suite == "downloads":
+        record["gunplay_api"] = gunplay_api(compat / "tacz.jar")
         return
     log = (EVIDENCE / "full.log").read_text(encoding="utf-8", errors="replace")
     require(not any((EVIDENCE / f"{s}.log").exists() for s in ("small", "tiny")),

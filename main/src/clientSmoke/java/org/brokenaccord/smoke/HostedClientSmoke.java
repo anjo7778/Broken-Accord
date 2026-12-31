@@ -23,6 +23,8 @@ import org.brokenaccord.BrokenAccord;
 import org.brokenaccord.client.BattleClient;
 import org.brokenaccord.smoke.accessibility.HostedMenuChecks;
 import org.brokenaccord.smoke.player.HostedPlayerChecks;
+import org.brokenaccord.smoke.gunplay.HostedGunplayChecks;
+import org.brokenaccord.smoke.ragdoll.HostedRagdollChecks;
 import org.slf4j.Logger;
 
 /** GitHub Actions development client only. Drives real widgets and observes the local server. */
@@ -30,7 +32,7 @@ import org.slf4j.Logger;
 public final class HostedClientSmoke {
     private static final Logger LOG = LogUtils.getLogger();
     private enum Step {
-        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED, MENU, END, STOPPED,
+        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED, GUNPLAY, MENU, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN, DONE
     }
@@ -38,6 +40,8 @@ public final class HostedClientSmoke {
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
     private static final HostedMenuChecks ACCESS = new HostedMenuChecks();
     private static final HostedPlayerChecks PLAYER = new HostedPlayerChecks();
+    private static final HostedGunplayChecks GUNPLAY = new HostedGunplayChecks();
+    private static final HostedRagdollChecks RAGDOLL = new HostedRagdollChecks();
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
     private static long visibleSince;
@@ -63,7 +67,17 @@ public final class HostedClientSmoke {
                 throw new IllegalStateException("Timed out in " + step + " with screen " + mc.screen);
             }
             advance(mc, run < ROLES.length ? ROLES[run] : Role.SPECTATE);
-        } catch (Exception e) {
+        } catch (Exception | LinkageError e) {
+            try {
+                GUNPLAY.abort(mc);
+            } catch (RuntimeException | LinkageError cleanup) {
+                e.addSuppressed(cleanup);
+            }
+            try {
+                RAGDOLL.close();
+            } catch (RuntimeException | LinkageError cleanup) {
+                e.addSuppressed(cleanup);
+            }
             if (step == Step.ASCEND) mc.options.keyJump.setDown(false);
             LOG.error("BA_CLIENT FAIL step={} run={} screen={} reason={}", step, run, mc.screen, e.toString(), e);
             try {
@@ -149,6 +163,17 @@ public final class HostedClientSmoke {
                 if (view == null) return;
                 require(view.stage() == Stage.ACTIVE && view.role() == role && view.allows(Action.REDEPLOY)
                         && !view.allows(Action.SUPPLY), "Lost the respawned role or kit");
+                // Kit checks require untouched stacks. Only fire once those checks finish.
+                if (GUNPLAY.applies(role)) {
+                    GUNPLAY.begin(mc, view);
+                    next(Step.GUNPLAY);
+                    return;
+                }
+                KeyMapping.click(menu.getDefaultKey());
+                next(Step.MENU);
+            }
+            case GUNPLAY -> {
+                if (GUNPLAY.tick(mc)) return;
                 KeyMapping.click(menu.getDefaultKey());
                 next(Step.MENU);
             }
@@ -231,7 +256,10 @@ public final class HostedClientSmoke {
                 if (step == Step.CAMERA) {
                     mc.options.keyJump.setDown(true);
                     next(Step.ASCEND);
-                } else next(Step.REPLAY_RESULT);
+                } else {
+                    if (MODS) RAGDOLL.begin(mc, view, previousMatch + 1);
+                    next(Step.REPLAY_RESULT);
+                }
             }
             case ASCEND -> {
                 require(mc.player != null && mc.player.isSpectator() && mc.screen == null,
@@ -251,6 +279,7 @@ public final class HostedClientSmoke {
                 next(Step.RESULT);
             }
             case RESULT, REPLAY_RESULT -> {
+                if (step == Step.REPLAY_RESULT && MODS && RAGDOLL.tick(mc)) return;
                 if (!visible(mc, "BattleResultScreen") || !paused(mc)) return;
                 View view = read();
                 if (view == null) return;

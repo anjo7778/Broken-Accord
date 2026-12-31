@@ -37,6 +37,7 @@ jobs:
         if: matrix.suite == 'downloads'
         run: |
           bash -n main/hosted-client.sh
+          bash -n main/hosted-soak.sh
           bash -n performance/ci/stage-profile.sh
           bash -n performance/ci/spectator.sh
           python3 -B performance/ci/test-profile.py
@@ -45,6 +46,14 @@ jobs:
         run: python3 -B integration/verify.py ${{ matrix.suite }}
         env:
           START_SCALE: ${{ inputs.scale || 'full' }}
+      - name: Compile the isolated observer against the inspected gameplay jar
+        if: matrix.suite == 'main'
+        run: |
+          bash main/hosted-soak.sh standalone full main/build/libs evidence compile
+          for class in PackagedEvidence PackagedObserver SoakSession SoakWindows; do
+            test -s "main/packaged/build/classes/java/main/org/brokenaccord/soak/$class.class"
+          done
+          echo "BA_SOAK_COMPILE PASS classes=4 launch=false"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -73,7 +82,11 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0
       - name: Exercise single-player deployment and three stops
+        id: exercise
         run: bash main/hosted-client.sh ${{ matrix.variant }}
+      - name: Report bounded startup diagnostics on client failure
+        if: failure() && steps.exercise.outcome == 'failure'
+        run: python3 -B integration/client_failure.py
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -86,6 +99,10 @@ jobs:
     if: github.ref == 'refs/heads/integration/next' && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, lithium, targeting, both]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,13 +116,37 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0
-      - name: Observe a fixed-seed spectator battle without optimizers
-        run: bash performance/ci/spectator.sh baseline
+      - name: Observe a fixed-seed spectator battle
+        run: bash performance/ci/spectator.sh ${{ matrix.variant }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: spectator-baseline-${{ github.run_attempt }}
-          path: evidence/spectator-baseline/
+          name: spectator-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: evidence/spectator-${{ matrix.variant }}/
+          retention-days: 14
+          if-no-files-found: error
+  compare-spectators:
+    needs: spectator
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: spectator-*-${{ github.run_attempt }}
+          path: samples
+      - name: Compare four validated windows from this attempt
+        shell: bash
+        run: |
+          python3 -B performance/ci/compare-spectators.py \
+            samples/spectator-{baseline,lithium,targeting,both}-"$GITHUB_RUN_ATTEMPT" \
+            | tee comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparison-${{ github.run_attempt }}
+          path: comparison.json
           retention-days: 14
           if-no-files-found: error
   reconcile:

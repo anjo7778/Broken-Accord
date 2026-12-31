@@ -35,6 +35,8 @@ if (smoke) {
     sourceSets.main.java.srcDir 'src/clientSmoke/java'
     sourceSets.main.java.srcDir '../accessibility/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../player-checks/src/clientSmoke/java'
+    sourceSets.main.java.srcDir '../gunplay/src/clientSmoke/java'
+    sourceSets.main.java.srcDir '../ragdoll-checks/src/clientSmoke/java'
 }
 
 def compatDir = providers.gradleProperty('compatDir')
@@ -50,6 +52,7 @@ neoForge {
             }
             if (smoke) {
                 systemProperty 'brokenaccord.clientSmoke', 'true'
+                systemProperty 'brokenaccord.gunplaySmoke', 'true'
                 systemProperty 'brokenaccord.expectCompat', compatDir.isPresent().toString()
             }
         }
@@ -103,6 +106,8 @@ if (!smoke) {
         source fileTree('src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../accessibility/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../player-checks/src/clientSmoke/java') { include '**/*.java' }
+        source fileTree('../gunplay/src/clientSmoke/java') { include '**/*.java' }
+        source fileTree('../ragdoll-checks/src/clientSmoke/java') { include '**/*.java' }
         classpath = sourceSets.main.output + sourceSets.main.compileClasspath
         destinationDirectory = layout.buildDirectory.dir('clientSmoke/classes')
         javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(21) }

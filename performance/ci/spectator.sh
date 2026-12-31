@@ -57,4 +57,6 @@ if (( rc != 0 )) || grep -q 'BA_SPECTATOR_FAILED' "$log" ||
     exit 1
 fi
 python3 -B performance/ci/check-profile.py "$variant" "$log" | tee "$out/validation.log"
+printf 'BA_SPECTATOR_VERIFIED %s %s %s %s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$variant" \
+    >> "$out/validation.log"
 echo "Hosted 60-second spectator diagnostic passed ($variant). No M3 acceptance." >> "$GITHUB_STEP_SUMMARY"

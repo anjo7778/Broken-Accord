@@ -132,6 +132,53 @@ class ProfileEvidence(unittest.TestCase):
             self.invoke("check-profile.py", variant, log, automatic=True,
                         failure="Unexpected automatic spectator window")
 
+    def test_short_comparison(self):
+        folders = [self.root / v for v in VARIANTS]
+        for folder in folders:
+            folder.mkdir()
+
+        def write(folder, **changes):
+            variant = folder.name
+            row = example(variant, 1) | dict(
+                seed="21010074", dimension="minecraft:overworld", requestedSeconds=60, seconds=60.01,
+                width=1280, height=720, frameLimit=30, ticks=1200, frames=1697, rosterTrace="verified",
+                matchId=1, rosterMatchId=1, startBattleTick=200, endBattleTick=1400, startSector=1,
+                endSector=1, emptyPollTicks=[], redeployments=[], redeploymentPolls=0,
+                unexpectedEmptyPolls=0) | changes
+            row["battle"]["spectatorSeconds"] = 60
+            trace = folder / "trace.log"
+            trace.write_text("BA_SPECTATOR_FRONT sector=1 sectors=12\n"
+                             f"BA_PROFILE_BEGIN variant={variant} mode=spectator seconds=60\n"
+                             "BA_PROFILE_RESULT " + json.dumps(row) + "\n"
+                             "BA_SPECTATOR_DONE bots=8 sectors=12 warmup=200 lastSector=1 end=elapsed\n",
+                             encoding="utf-8")
+            validation = self.invoke("check-profile.py", variant, trace, automatic=True)
+            receipt = (f"BA_SPECTATOR_VERIFIED {os.environ['GITHUB_SHA']} {os.environ['GITHUB_RUN_ID']} "
+                       f"{os.environ['GITHUB_RUN_ATTEMPT']} {variant}\n")
+            (folder / "validation.log").write_text(validation + receipt, encoding="utf-8")
+
+        script = "compare-spectators.py"
+        for folder in folders:
+            write(folder)
+        write(folders[-1], tickP95Ms=10)
+        result = json.loads(self.invoke(script, *reversed(folders)))
+        self.assertEqual(result["observedDeltaMs"]["both_minus_lithium"]["tickP95Ms"], -2)
+        self.assertEqual(result["variants"]["targeting"]["battle"]["providerTargets"], 900)
+        self.invoke(script, *folders[:-1], folders[0], failure="Duplicate spectator")
+        for key, value in (("workers", 3), ("frameLimit", 60), ("lithium", "changed")):
+            write(folders[-1], **{key: value})
+            self.invoke(script, *folders, failure="different " + key)
+        write(folders[-1], startBattleTick=201, endBattleTick=1401)
+        self.invoke(script, *folders, failure="after warmup")
+        write(folders[-1])
+        validation = folders[-1] / "validation.log"
+        validation.write_text(validation.read_text(encoding="utf-8").replace(
+            "BA_SPECTATOR_VERIFIED ", "BA_SPECTATOR_VERIFIED wrong-"), encoding="utf-8")
+        self.invoke(script, *folders, failure="validation or attempt differs")
+        with (folders[-1] / "trace.log").open("a", encoding="utf-8") as log:
+            log.write("BA_SPECTATOR_FAILED\n")
+        self.invoke(script, *folders, failure="Incomplete spectator launch")
+
     def test_paired_evidence(self):
         files = [self.record(example(v, r), r) for v in VARIANTS for r in range(1, 4)]
         report = json.loads(self.invoke("compare-profiles.py", *files))
