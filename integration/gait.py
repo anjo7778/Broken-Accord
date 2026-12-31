@@ -41,7 +41,8 @@ def review_pose(records, frames, rifles):
                     and view["reduced"] == str(phase == "REDUCED").lower()
                     and frame["same"] in ("true", "false") and skipped >= 0
                     and draws in (0, 1) and vanilla in (0, 1)
-                    and (draws == skipped == 0 if phase == "VANILLA" else vanilla == 0),
+                    and ((phase != "VANILLA" and not vanilla) or draws == skipped == 0)
+                    and (not vanilla or phase in ("VANILLA", "DEATH")),
                     "invalid weapon draw " + phase)
             present = frame["same"] == "true"
             alive = view["clientAlive"] == "true"
@@ -49,6 +50,11 @@ def review_pose(records, frames, rifles):
                     and (not alive or present), "invalid life state " + phase)
             pair = draws == 1 and skipped == 0 and present
             held = view["held"] == "true"
+            if vanilla and phase == "DEATH":
+                # The roster can release the same dead actor before its client model disappears.
+                # This is neither a rifle pose nor a sample of the separate vanilla control.
+                require(present and not alive and view["item"] != "unobserved",
+                        "invalid post-roster death draw")
             require(view["paired"] == str(pair).lower() and (not held or rifles and draws == 1 and alive),
                     "incorrect weapon pairing " + phase)
             if draws and rifles:
@@ -63,7 +69,7 @@ def review_pose(records, frames, rifles):
                 armed += held
             if phase == "DEATH":
                 death_holds += held
-            unrelated += int(present and vanilla == 1)
+            unrelated += int(phase == "VANILLA" and present and vanilla == 1)
             frame["weapon"] = view
         require(check == dict(phase=phase, paired=str(paired), armed=str(armed),
                               unrelated=str(unrelated), bad="0"), "weapon totals " + phase)

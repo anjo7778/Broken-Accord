@@ -190,13 +190,14 @@ public final class HostedGait {
             return values;
         }
 
-        private void equipment(Pillager actor) {
+        private void equipment(Pillager actor, boolean ownedDraw) {
             var stack = actor.getMainHandItem();
             item = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
             if (!rifles || frame.phase == Phase.VANILLA) return;
             try {
                 Object equipped = gun.invoke(null, stack);
                 if (equipped != null) item = gunId.invoke(equipped, stack).toString();
+                if (!ownedDraw) return;
                 aiming = (float) progress.invoke(actor);
                 if (!Float.isFinite(aiming) || aiming < 0 || aiming > 1) counts.get(frame.phase).bad++;
             } catch (ReflectiveOperationException | RuntimeException failure) {
@@ -216,7 +217,7 @@ public final class HostedGait {
                 case ORIGINAL -> {
                     step(0);
                     original = snapshot(root);
-                    equipment(actor);
+                    equipment(actor, true);
                 }
                 case DRAW -> {
                     step(1);
@@ -241,11 +242,17 @@ public final class HostedGait {
             if (!tracks(actor)) return;
             HostedGait.this.sample(actor, root, stage, result, reducedMotion);
             var c = counts.get(frame.phase);
-            if (reduced != reducedMotion) c.bad++;
+            // A wrapper can return before setupAnim. No preference was sampled on that path.
+            boolean bypass = stage == RiflemanRenderer.Stage.RESTORED && result == null;
+            if (!bypass && reduced != reducedMotion) c.bad++;
             switch (stage) {
                 case VANILLA -> {
-                    if (phase != 0 || frame.phase != Phase.VANILLA) c.bad++;
-                    equipment(actor);
+                    // The live roster can retire the subject before Minecraft removes its death model.
+                    // tracks() above still requires the exact frame UUID and entity id.
+                    boolean retired = frame.phase == Phase.DEATH && !actor.isAlive() && actor.isDeadOrDying();
+                    if (phase != 0 || result != Outcome.NOT_SOLDIER || held || complete != 0 || skipped != 0
+                            || (!retired && frame.phase != Phase.VANILLA)) c.bad++;
+                    equipment(actor, false);
                     vanilla++;
                 }
                 case BEFORE -> {
@@ -274,6 +281,8 @@ public final class HostedGait {
             boolean live = s.phase != Phase.DEATH && s.phase != Phase.VANILLA;
             boolean paired = phase == 0 && complete == 1 && skipped == 0 && vanilla == 0 && present;
             if (complete > 1 || phase != 0 || vanilla > 1 || complete > 0 && vanilla > 0) c.bad++;
+            if (s.phase == Phase.DEATH && vanilla == 1
+                    && (!present || clientAlive || held || complete != 0 || skipped != 0 || aiming != -1)) c.bad++;
             if (paired && live) {
                 boolean nato = s.phase == Phase.NATO || s.phase == Phase.REDUCED;
                 String expected = rifles ? (nato ? "tacz:m4a1" : "tacz:ak47") : "minecraft:bow";
@@ -366,11 +375,16 @@ public final class HostedGait {
     }
 
     private void camera(boolean nato) {
+        camera(nato, false);
+    }
+
+    private void camera(boolean nato, boolean sprint) {
         var forward = battle.front().forward();
         var across = nato ? forward.getCounterClockWise() : forward.getClockWise();
-        var site = point.relative(forward, nato ? -11 : 10).relative(across, -6);
+        // Center the wider sprint view on the runner's path. Keep the close view for all other poses.
+        var site = point.relative(forward, sprint ? 8 : nato ? -11 : 10).relative(across, sprint ? -9 : -6);
         var camera = Vec3.atBottomCenterOf(site);
-        player.teleportTo(battle.level, camera.x, camera.y, camera.z, across.toYRot(), 6);
+        player.teleportTo(battle.level, camera.x, camera.y, camera.z, across.toYRot(), sprint ? 4 : 6);
     }
 
     private void place(Pillager actor, int offset) {
@@ -492,6 +506,7 @@ public final class HostedGait {
                 var walker = nato ? ally : subject;
                 int t = age % 60;
                 if (t == 0) {
+                    if (phase == Phase.SPRINT || phase == Phase.CROUCH) camera(false, phase == Phase.SPRINT);
                     place(walker, nato ? -17 : 17);
                     if (nato) {
                         float yaw = battle.front().forward().toYRot();

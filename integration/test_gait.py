@@ -168,6 +168,33 @@ class PoseEvidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 review(self.folder)
 
+    def test_post_roster_death_requires_the_same_dead_actor_and_no_pose(self):
+        self.make()
+        rows = self.text.splitlines()
+        i = next(i for i, s in enumerate(rows) if "RIFLE_VIEW" in s and "phase=DEATH " in s)
+        dead = rows[i].split("item=")[0] + (
+            "item=tacz:modern_kinetic_gun progress=na reduced=false livePhase=false clientAlive=false "
+            "held=false paired=false draws=0 bypassed=0 vanilla=1 bad=0")
+        rows[i] = dead
+        valid = "\n".join(rows)
+        self.log.write_text(valid)
+        result = review(self.folder, pose=True)
+        self.assertEqual(result["DEATH"][0]["weapon"]["vanilla"], "1")
+        for old, new in (("clientAlive=false", "clientAlive=true"), ("progress=na", "progress=0.0"),
+                         ("draws=0", "draws=1"), ("bypassed=0", "bypassed=1"), ("held=false", "held=true"),
+                         ("paired=false", "paired=true"), ("livePhase=false", "livePhase=true"),
+                         (str(UUID(int=1)), str(UUID(int=3))), ("tacz:modern_kinetic_gun", "unobserved")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.log.write_text(valid.replace(dead, dead.replace(old, new)))
+                review(self.folder, pose=True)
+        for changed in (valid.replace(rows[i+1], rows[i+1].replace("same=true", "same=false")),
+                        valid.replace("DEATH paired=0 armed=0 unrelated=0", "DEATH paired=0 armed=0 unrelated=1"),
+                        valid.replace("VANILLA paired=0 armed=0 unrelated=1", "VANILLA paired=0 armed=0 unrelated=0"),
+                        valid.replace("bypassed=1 vanilla=0", "bypassed=0 vanilla=1", 1)):
+            with self.assertRaises(ValueError):
+                self.log.write_text(changed)
+                review(self.folder, pose=True)
+
     def test_broken_draw_links_and_insufficient_evidence(self):
         self.make()
         for old, new in (("render=2002", "render=2000"), ("phase=NATO age=12", "phase=NATO age=13"),
