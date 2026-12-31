@@ -8,18 +8,20 @@ import org.brokenaccord.BattleMenu.Action;
 import org.brokenaccord.BattleMenu.Settings;
 import org.brokenaccord.BattleMenu.View;
 
-/** Common panel, notice line, view updates and guarded submission. */
+/** Full-screen shell with a heading bar, notice line, view updates and guarded submission. */
 abstract class BattleScreen extends Screen {
     protected final Screen parent;
     protected int left;
-    protected int top;
     protected int right;
-    protected int bottom;
-    /** Content area between the heading and the notice line. */
+    /** Content area between the heading bar and the notice line. */
     protected int contentTop;
     protected int contentBottom;
     private Component notice = Component.empty();
     private int seen = -1;
+    private Component heroTitle;
+    private Component heroLine;
+    private int heroLeft;
+    private int heroBottom;
 
     protected BattleScreen(Component title, Screen parent) {
         super(title);
@@ -32,18 +34,19 @@ abstract class BattleScreen extends Screen {
     protected abstract void update();
     /** Presentation-only screens return false and never contact the server. */
     protected boolean readsBattle() { return true; }
+    /** True draws the checkpoint artwork. False keeps the player's world visible behind the controls. */
+    protected boolean scene() { return Minecraft.getInstance().level == null; }
 
     @Override public void added() {
         if (readsBattle()) BattleFeed.request();
     }
 
     @Override protected final void init() {
-        left = 8;
-        top = 8;
-        right = Math.min(width - 8, left + 460);
-        bottom = height - 8;
-        contentTop = top + 24;
-        contentBottom = bottom - 52;
+        left = width >= 480 ? 12 : 0;
+        right = Math.min(width - left, left + 900);
+        contentTop = height >= 300 ? 44 : 30;
+        contentBottom = height - 56;
+        heroTitle = null;
         layout();
         seen = BattleFeed.version();
         update();
@@ -59,6 +62,23 @@ abstract class BattleScreen extends Screen {
 
     protected final View view() { return BattleFeed.view(); }
 
+    /** Width of the left control column as a share of the content, capped for large windows. */
+    protected final int column(int percent) { return Math.min(230, (right - left - 24) * percent / 100); }
+
+    /**
+     * Reserves room for a large heading over the artwork and returns the y where content may start.
+     * Small windows skip it, because the text below carries the warnings.
+     */
+    protected final int hero(int x, Component heading, Component line) {
+        int room = contentBottom - contentTop;
+        if (right - left < 400 || room < 150) return contentTop;
+        heroTitle = heading;
+        heroLine = room < 200 ? null : line;
+        heroLeft = x;
+        heroBottom = contentTop + (room < 200 ? 26 : room / 3);
+        return heroBottom;
+    }
+
     protected final BattleButton button(int x, int y, int width, Component label, Runnable action) {
         return addRenderableWidget(new BattleButton(x, y, width, label, action, this::say));
     }
@@ -66,8 +86,8 @@ abstract class BattleScreen extends Screen {
     /** Evenly spaced position along the bottom row. */
     protected final BattleButton footer(int slot, int slots, Component label, Runnable action) {
         int room = right - left - 16 - (slots - 1) * 6;
-        int each = room / slots;
-        return button(left + 8 + slot * (each + 6), bottom - 27, each, label, action);
+        int each = Math.min(180, room / slots);
+        return button(left + 8 + slot * (each + 6), height - 27, each, label, action);
     }
 
     protected final void go(Screen next) { Minecraft.getInstance().setScreen(next); }
@@ -112,14 +132,38 @@ abstract class BattleScreen extends Screen {
     protected final Component notice() { return notice; }
 
     @Override public void renderBackground(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
-        if (Minecraft.getInstance().level == null) BattleTheme.backdrop(g, width, height);
+        if (scene()) BattleScene.checkpoint(g, width, height);
         else g.fill(0, 0, width, height, 0x80101315);
-        BattleTheme.panel(g, left, top, right, bottom);
-        g.drawString(font, title, left + 8, top + 8, BattleTheme.TEXT, false);
-        g.fill(left + 8, top + 19, left + 32, top + 20, BattleTheme.AMBER);
+
+        boolean tall = height >= 300;
+        int bar = contentTop - 8;
+        int foot = contentBottom + 3;
+        BattleTheme.scrim(g, bar, width * 3 / 4, foot);
+        g.fill(0, 0, width, bar, BattleTheme.PANEL);
+        g.fill(0, bar, width, bar + 1, BattleTheme.LINE);
+        g.fill(0, foot, width, height, BattleTheme.PANEL);
+        g.fill(0, foot, width, foot + 1, BattleTheme.LINE);
+
+        int x = left + 8;
+        int brand = font.width("BROKEN ACCORD");
+        boolean branded = right - left >= 400;
+        BattleTheme.large(g, font, title, x, tall ? 10 : 7, tall ? 2 : 1,
+                right - 8 - x - (branded ? brand + 16 : 0), BattleTheme.TEXT);
+        g.fill(x, bar - 2, x + 32, bar, BattleTheme.AMBER);
+        if (branded) g.drawString(font, "BROKEN ACCORD", right - 8 - brand, (bar - 8) / 2, BattleTheme.MUTED, false);
+
+        if (heroTitle != null) {
+            boolean large = heroLine != null;
+            int y = heroBottom - (large ? 46 : 22);
+            g.fillGradient(heroLeft, y - 8, right - 8, heroBottom, 0x00101315, 0xC0101315);
+            BattleTheme.large(g, font, heroTitle, heroLeft + 6, y, large ? 3 : 2, right - heroLeft - 20, BattleTheme.TEXT);
+            if (large) BattleTheme.large(g, font, heroLine, heroLeft + 6, heroBottom - 14, 1,
+                    right - heroLeft - 20, BattleTheme.TEXT);
+        }
+
         var lines = font.split(notice, right - left - 16);
         for (int i = 0; i < Math.min(2, lines.size()); i++)
-            g.drawString(font, lines.get(i), left + 8, bottom - 49 + i * 10, BattleTheme.AMBER, false);
+            g.drawString(font, lines.get(i), x, height - 49 + i * 10, BattleTheme.AMBER, false);
     }
 
     @Override public void onClose() { go(parent); }

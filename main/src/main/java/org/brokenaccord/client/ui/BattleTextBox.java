@@ -59,7 +59,7 @@ final class BattleTextBox extends AbstractWidget {
         int y = getY();
         int right = x + getWidth();
         int bottom = y + getHeight();
-        g.fill(x, y, right, bottom, 0x90101315);
+        g.fill(x, y, right, bottom, 0xE0101315);
         g.renderOutline(x, y, getWidth(), getHeight(), isFocused() ? BattleTheme.AMBER : BattleTheme.LINE);
         g.enableScissor(x + 1, y + 1, right - 1, bottom - 1);
         for (int i = 0; i < lines.size(); i++) {

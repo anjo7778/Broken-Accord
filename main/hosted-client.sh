@@ -105,14 +105,19 @@ awk '
   /BA_CLIENT ACCESS / && !access {access=NR}
   END {exit !(passes==1 && pages==6 && editor>0 && editor<access)}
 ' "$output/steps.log" || { echo "::error::Expected all six editor pages before accessibility checks"; exit 1; }
-grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=24 cancellations=12 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
+grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=36 cancellations=12 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
+issued=minecraft:bow
+if [[ "$variant" == mods ]]; then issued=tacz:m4a1; fi
+[[ $(grep -Fc "BA_CLIENT ACCESS selected=NATO inspected=EDC submitted=NATO issued=$issued" "$output/steps.log") == 1 ]] ||
+  { echo "::error::Missing or duplicate issued weapon confirmation"; exit 1; }
 grep -Fq 'BA_CLIENT ACCESS UNSUPPORTED 1280x720-g4 calculatedMax=3 separateCase=1920x1080-g4' "$output/steps.log" || exit 1
 layouts=()
 for size in 1280x720-g2 1280x720-g3 1920x1080-g4 1280x960-g2 1280x960-g3 1280x960-g4; do
   for pass in title world; do
     grep -Fq "BA_CLIENT ACCESS checked=$pass case=$size back=true escape=true" "$output/steps.log" || exit 1
   done
-  for page in title play setup deploy; do
+  grep -Fq "BA_CLIENT ACCESS weapons case=$size spectatorHidden=true edcBack=true natoEscape=true slotFocus=true" "$output/steps.log" || exit 1
+  for page in title play setup deploy weaponnato weaponedc; do
     [[ -s "$output/access-$size-$page.png" ]] || { echo "::error::Missing access-$size-$page.png"; exit 1; }
     layouts+=("$output/access-$size-$page.png")
   done
@@ -251,6 +256,6 @@ elif (( ${#casualty[@]} != 0 )) || grep -Fq 'BA_CLIENT RAGDOLL ' "$output/steps.
   echo "::error::Unexpected standalone ragdoll evidence"
   exit 1
 fi
-if [[ "$variant" == mods ]]; then expected_frames=79; else expected_frames=69; fi
+if [[ "$variant" == mods ]]; then expected_frames=91; else expected_frames=81; fi
 [[ ${#frames[@]} == "$expected_frames" ]] || { echo "::error::Unexpected frame count for $variant"; exit 1; }
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

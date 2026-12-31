@@ -1,5 +1,6 @@
 package org.brokenaccord.client.ui;
 
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -15,6 +16,7 @@ public final class BattleSetupScreen extends BattleScreen {
     private BattleStepper seconds;
     private BattleTextBox details;
     private BattleButton next;
+    private int column;
 
     public BattleSetupScreen(Screen parent) { this(parent, new BattleDraft()); }
 
@@ -23,9 +25,13 @@ public final class BattleSetupScreen extends BattleScreen {
         this.draft = draft;
     }
 
+    @Override protected boolean scene() { return true; }
+
     @Override protected void layout() {
         int x = left + 8;
-        int column = (right - left - 24) / 2;
+        // Narrow windows give the number rows half the width, so their labels stay readable.
+        column = column(right - left < 400 ? 50 : 40);
+        int boxTop = hero(x + column + 8, BattleTheme.mode(), BattleTheme.modeSummary());
         bots = addRenderableWidget(new BattleStepper(x, contentTop, column,
                 BattleTheme.text("setup.bots", "Bots per side"), 1, org.brokenaccord.BattleMenu.MAX_BOTS_PER_SIDE, 1, 4,
                 value -> edit(new Settings(value, draft.settings.tickets(), draft.settings.secondsPerSector()))));
@@ -35,15 +41,20 @@ public final class BattleSetupScreen extends BattleScreen {
         seconds = addRenderableWidget(new BattleStepper(x, contentTop + 46, column,
                 BattleTheme.text("setup.seconds", "Seconds per sector"), 10, 3600, 10, 60,
                 value -> edit(new Settings(draft.settings.botsPerSide(), draft.settings.tickets(), value))));
-        details = addRenderableWidget(new BattleTextBox(x + column + 8, contentTop,
-                right - 8 - (x + column + 8), contentBottom - contentTop));
+        details = addRenderableWidget(new BattleTextBox(x + column + 8, boxTop,
+                right - 8 - (x + column + 8), contentBottom - boxTop));
         footer(0, 3, BattleTheme.text("back", "Back"), this::onClose);
         footer(1, 3, BattleTheme.text("refresh", "Refresh"), () -> {
             BattleFeed.request();
             update();
         });
         next = footer(2, 3, BattleTheme.text("setup.next", "Choose side"),
-                () -> go(new BattleDeployScreen(this, draft)));
+                () -> go(new BattleDeployScreen(this, draft))).primary();
+    }
+
+    @Override public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        super.render(g, mouseX, mouseY, partialTick);
+        BattleDetails.map(g, font, view().route(), left + 8, contentTop + 72, left + 8 + column, contentBottom);
     }
 
     private void edit(Settings settings) {

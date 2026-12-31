@@ -28,7 +28,7 @@ final class BattleDetails {
     /** North-up plan of the actual objective positions, scaled to the available space. */
     static void map(GuiGraphics g, Font font, List<Point> route, int left, int top, int right, int bottom) {
         if (route.isEmpty() || bottom - top < 34 || right - left < 50) return;
-        g.fill(left, top, right, bottom, 0x90101315);
+        g.fill(left, top, right, bottom, 0xE0101315);
         BattleTheme.contours(g, left, top, right, bottom);
         g.renderOutline(left, top, right - left, bottom - top, BattleTheme.LINE);
         g.drawString(font, "N", right - 10, top + 3, BattleTheme.MUTED, false);

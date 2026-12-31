@@ -14,7 +14,7 @@ public final class FrameReview {
 
     public static void main(String[] args) throws Exception {
         if (!"true".equals(System.getenv("GITHUB_ACTIONS"))) throw new IllegalStateException("Actions only");
-        if (args.length == 25 && "--layouts".equals(args[0])) {
+        if (args.length == 37 && "--layouts".equals(args[0])) {
             for (int i = 1; i < args.length; i++) layout(Path.of(args[i]));
             return;
         }

@@ -14,6 +14,10 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import org.brokenaccord.BattleMenu.*;
@@ -37,7 +41,8 @@ public final class HostedMenuChecks {
             new Size(1280, 720, 2));
     private enum Phase {
         NEW, RESIZE, SCALE, LAYOUT, TITLE_FRAME, PLAY, PLAY_FRAME, PLAY_ESC,
-        DEMO, SETUP_FRAME, DEPLOY, DEPLOY_FRAME, SETUP_BACK, WORLD_BACK,
+        DEMO, SETUP_FRAME, DEPLOY, DEPLOY_FRAME, INSPECT_EDC, EDC_FRAME, NATO_FRAME, RETURN_EDC,
+        INSPECT_NATO, RETURN_NATO, FINAL_OPEN, FINAL_INSPECT, FINAL_RETURN, SETUP_BACK, WORLD_BACK,
         REOPEN, DEPLOY_ESC, SETUP_ESC, WORLD_ESC, RETURN, IDLE_READ, READY, DONE
     }
     private Phase phase = Phase.NEW;
@@ -46,7 +51,7 @@ public final class HostedMenuChecks {
     private View baseline;
     private CompletableFuture<Reply> reading;
     private AbstractWidget focused;
-    private boolean confirming;
+    private boolean confirming, inspectedBeforeSubmit;
     private String unexpected;
 
     // Fail before forwarding an unintended write, even one which the server would have rejected.
@@ -101,6 +106,7 @@ public final class HostedMenuChecks {
     /** Return true while the driver must leave its step, captures and futures alone. */
     public boolean tick(Minecraft mc, KeyMapping menu) throws IOException {
         if (unexpected != null) throw failure(unexpected);
+        if (phase == Phase.READY && enters == 3 && !inspectedBeforeSubmit) next(Phase.FINAL_OPEN);
         if (phase == Phase.NEW || phase == Phase.DEMO || phase == Phase.READY || phase == Phase.DONE) return false;
         Size s = SIZES.get(index);
         var w = mc.getWindow();
@@ -125,8 +131,14 @@ public final class HostedMenuChecks {
             case LAYOUT -> {
                 if (baseline == null) {
                     screen(mc, BattleTitleScreen.class);
-                    checkLayout(mc, "Play Broken Accord", "Minecraft Worlds", "Settings", "Mods",
-                            "Standard title screen", "Quit");
+                    // The narrow 320x240 case deliberately omits the entire mode card.
+                    if (mc.screen.width == 320) {
+                        checkLayout(mc, "Play Broken Accord", "Minecraft Worlds", "Settings", "Mods",
+                                "Standard title screen", "Quit");
+                    } else {
+                        checkLayout(mc, "Play Broken Accord", "Minecraft Worlds", "Settings", "Mods",
+                                "Standard title screen", "Quit", "Set up Breakthrough");
+                    }
                     escape(mc);
                     screen(mc, BattleTitleScreen.class);
                     focus(mc, "Play Broken Accord");
@@ -155,7 +167,7 @@ public final class HostedMenuChecks {
                 frame(mc, "play");
                 enterFocused(mc);
                 screen(mc, BattleTitleScreen.class);
-                press(mc, "Play Broken Accord");
+                press(mc, mc.screen.width == 320 ? "Play Broken Accord" : "Set up Breakthrough");
                 next(Phase.PLAY_ESC);
             }
             case PLAY_ESC -> {
@@ -173,15 +185,47 @@ public final class HostedMenuChecks {
             case DEPLOY -> {
                 screen(mc, BattleDeployScreen.class);
                 if (!ready(mc, "Deploy")) return true;
-                checkLayout(mc, "NATO rifleman", "EDC rifleman", "Watch with HUD", null, "Back", "Refresh", "Deploy");
+                checkLayout(mc, "NATO rifleman", "EDC rifleman", "Watch with HUD", slot(Role.NATO),
+                        null, "Back", "Refresh", "Deploy");
+                selected(mc, Role.NATO, false);
+                press(mc, "Watch with HUD");
+                var hidden = slotWidget(mc);
+                require(!hidden.visible, "spectator has a weapon slot");
+                for (int i = 0; i < mc.screen.children().size(); i++) {
+                    tab(mc);
+                    require(mc.screen.getFocused() != hidden && !hidden.isFocused(), "hidden weapon took focus");
+                }
                 press(mc, "EDC rifleman");
-                screen(mc, BattleDeployScreen.class);
-                require(details(mc).contains("Defend: hold"), "EDC selection did not change preview");
+                selected(mc, Role.EDC, false);
                 focus(mc, "Deploy");
                 next(Phase.DEPLOY_FRAME);
             }
             case DEPLOY_FRAME -> {
                 frame(mc, "deploy");
+                press(mc, slot(Role.EDC));
+                next(Phase.INSPECT_EDC);
+            }
+            case INSPECT_EDC -> {
+                weapon(mc, Role.EDC);
+                checkLayout(mc, "NATO rifleman", "EDC rifleman", null, "Back");
+                focus(mc, "EDC rifleman");
+                next(Phase.EDC_FRAME);
+            }
+            case EDC_FRAME -> {
+                weapon(mc, Role.EDC);
+                frame(mc, "weaponedc");
+                press(mc, "NATO rifleman");
+                next(Phase.NATO_FRAME);
+            }
+            case NATO_FRAME -> {
+                weapon(mc, Role.NATO);
+                frame(mc, "weaponnato");
+                press(mc, "Back");
+                next(Phase.RETURN_EDC);
+            }
+            case RETURN_EDC -> {
+                selected(mc, Role.EDC, true);
+                if (!ready(mc, "Deploy")) return true;
                 press(mc, "Back");
                 next(Phase.SETUP_BACK);
             }
@@ -206,7 +250,34 @@ public final class HostedMenuChecks {
             case DEPLOY_ESC -> {
                 screen(mc, BattleDeployScreen.class);
                 if (!ready(mc, "Deploy")) return true;
-                require(details(mc).contains("Attack: capture"), "expected default NATO after reopening");
+                selected(mc, Role.NATO, false);
+                press(mc, slot(Role.NATO));
+                next(Phase.INSPECT_NATO);
+            }
+            case INSPECT_NATO, FINAL_INSPECT -> {
+                weapon(mc, Role.NATO);
+                press(mc, "EDC rifleman");
+                weapon(mc, Role.EDC);
+                escape(mc);
+                next(phase == Phase.INSPECT_NATO ? Phase.RETURN_NATO : Phase.FINAL_RETURN);
+            }
+            case FINAL_OPEN -> {
+                screen(mc, BattleDeployScreen.class);
+                if (!ready(mc, "Deploy")) return true;
+                selected(mc, Role.NATO, false);
+                press(mc, slot(Role.NATO));
+                next(Phase.FINAL_INSPECT);
+            }
+            case FINAL_RETURN -> {
+                selected(mc, Role.NATO, true);
+                if (!ready(mc, "Deploy") || !readIdle()) return true;
+                inspectedBeforeSubmit = true;
+                next(Phase.READY);
+            }
+            case RETURN_NATO -> {
+                selected(mc, Role.NATO, true);
+                if (!ready(mc, "Deploy")) return true;
+                LOG.info("BA_CLIENT ACCESS weapons case={} spectatorHidden=true edcBack=true natoEscape=true slotFocus=true", s.id());
                 focus(mc, "Deploy");
                 escape(mc);
                 next(Phase.SETUP_ESC);
@@ -255,10 +326,27 @@ public final class HostedMenuChecks {
     /** Called after Main has observed ACTIVE NATO and its issued kit. */
     public void accepted() {
         require(phase == Phase.READY && enters == 4 && submissions == 1 && unexpected == null
-                && frames == 4 * SIZES.size(), "missing evidence or confirmation");
+                && inspectedBeforeSubmit && frames == 6 * SIZES.size(), "missing evidence or confirmation");
+        var stack = Minecraft.getInstance().player.getMainHandItem();
+        String issued;
+        if (ModList.get().isLoaded("tacz")) {
+            try {
+                var api = Class.forName("com.tacz.guns.api.item.IGun");
+                var gun = api.getMethod("getIGunOrNull", ItemStack.class).invoke(null, stack);
+                require(gun != null, "missing NATO rifle");
+                issued = api.getMethod("getGunId", ItemStack.class).invoke(gun, stack).toString();
+                require(issued.equals("tacz:m4a1"), "inspected EDC weapon replaced the selected NATO kit");
+            } catch (ReflectiveOperationException e) {
+                throw failure("cannot inspect issued rifle " + e.getClass().getSimpleName());
+            }
+        } else {
+            require(stack.is(Items.BOW), "missing NATO bow");
+            issued = "minecraft:bow";
+        }
+        LOG.info("BA_CLIENT ACCESS selected=NATO inspected=EDC submitted=NATO issued={}", issued);
         BattleUi.connect(BattleGateway.LIVE);
         next(Phase.DONE);
-        LOG.info("BA_CLIENT ACCESS PASS cases=6 frames=24 cancellations=12 earlyWrites=0 natoEnter=1");
+        LOG.info("BA_CLIENT ACCESS PASS cases=6 frames=36 cancellations=12 earlyWrites=0 natoEnter=1");
     }
 
     private void finishRow(Phase end) {
@@ -335,6 +423,39 @@ public final class HostedMenuChecks {
         }
         LOG.info("BA_CLIENT ACCESS layout={} screen={} gui={}x{} tabStops={} wrapped=true",
                 SIZES.get(index).id(), ui.getClass().getSimpleName(), ui.width, ui.height, widgets.size());
+    }
+
+    private String slot(Role role) {
+        String value = role == Role.NATO ? baseline.natoWeapon() : baseline.edcWeapon();
+        require(!value.isBlank(), "server did not name the issued weapon");
+        return Component.translatable("brokenaccord.ui.slot.value",
+                Component.translatable("brokenaccord.ui.slot.primary"), value).getString();
+    }
+
+    private AbstractButton slotWidget(Minecraft mc) {
+        var child = mc.screen.children().get(3);
+        require(child instanceof AbstractButton && child.getClass().getSimpleName().equals("BattleSlot"),
+                "expected primary weapon after spectator");
+        return (AbstractButton)child;
+    }
+
+    private void selected(Minecraft mc, Role role, boolean returning) {
+        screen(mc, BattleDeployScreen.class);
+        var weapon = slotWidget(mc);
+        require(weapon.visible && weapon.active && weapon.getMessage().getString().equals(slot(role))
+                && details(mc).contains(role == Role.NATO ? "Attack: capture" : "Defend: hold"),
+                "selected role or weapon changed");
+        require(!returning || mc.screen.getFocused() == weapon && weapon.isFocused(), "slot focus lost");
+        require(submissions == 0 && !guard.pending(), "early submit while inspecting");
+    }
+
+    private void weapon(Minecraft mc, Role role) {
+        require(mc.screen != null && mc.screen.getClass().getSimpleName().equals("BattleWeaponScreen"),
+                "expected primary weapon inspection");
+        String expected = Component.translatable("brokenaccord.ui.weapon.issued",
+                Component.translatable(role == Role.NATO ? "brokenaccord.ui.role.nato" : "brokenaccord.ui.role.edc")).getString();
+        require(details(mc).contains(expected) && submissions == 0 && !guard.pending(),
+                "weapon page changed the role or submitted a deployment");
     }
 
     private static boolean isDetails(AbstractWidget a) {
