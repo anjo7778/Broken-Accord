@@ -23,8 +23,18 @@ def fetch(url):
 def obtain(source):
     if source == "unofficial":
         project = json.loads(fetch("https://api.cfwidget.com/1909700"))
-        file = next(f for f in project["files"] if f["name"] == "recruitstaczcompat1.21.1 Neoforge.jar")
-        source = (int(file["id"]), file["name"])
+        files = project["files"]
+        for f in files[:5]:
+            print("Listed", f["id"], repr(f["name"]), repr(f.get("display")), f.get("versions"))
+        if not files:
+            raise ValueError("metadata feed returned no release files")
+        file = next((f for f in files if "1.21.1" in str(f.get("versions")) or "1.21.1" in f["name"]), None)
+        if not file:
+            raise ValueError("no 1.21.1 metadata")
+        name = file["name"]
+        if not re.fullmatch(r"[A-Za-z0-9. _+()-]+[.]jar", name):
+            raise ValueError("unexpected filename")
+        source = (int(file["id"]), name)
     if isinstance(source, tuple):
         file_id, name = source
         return fetch(f"https://edge.forgecdn.net/files/{file_id//1000}/{file_id%1000}/{urllib.parse.quote(name)}")
