@@ -1,0 +1,63 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.149'
+}
+
+group = 'dev.brokenaccord'
+version = '1.0.0'
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+if (providers.gradleProperty('baBuildDir').isPresent()) {
+    layout.buildDirectory.set(file(providers.gradleProperty('baBuildDir').get()))
+}
+
+neoForge {
+    version = '21.1.262'
+    runs {
+        gameTestServer {
+            type = 'gameTestServer'
+            systemProperty 'brokenaccord.workers', providers.gradleProperty('baWorkers').getOrElse('2')
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'minecraft'
+        }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+    }
+    mods {
+        brokenaccord_performance {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.register('targetingCheck', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.output + sourceSets.main.output
+    mainClass = 'dev.brokenaccord.performance.TargetingChecks'
+}
+tasks.register('targetingBenchmark', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.output + sourceSets.main.output
+    mainClass = 'dev.brokenaccord.performance.TargetingBenchmark'
+    systemProperty 'brokenaccord.workers', providers.gradleProperty('baWorkers').getOrElse('2')
+}
+check.dependsOn targetingCheck
+
+if (providers.gradleProperty('baGameTests').isPresent()) {
+    sourceSets.main.java.srcDir 'src/gametest/java'
+    tasks.jar { exclude '**/TargetingGameTests*.class' }
+}
+if (providers.gradleProperty('compatDir').isPresent()) {
+    dependencies {
+        runtimeOnly fileTree(dir: providers.gradleProperty('compatDir').get(), include: '*.jar')
+    }
+}
+// Plain Java assertions are driven by targetingCheck, also when CI invokes test alone.
+test {
+    dependsOn targetingCheck
+    exclude '**/*'
+}

@@ -4,6 +4,8 @@ Target Minecraft 1.21.1, NeoForge 21.1.x, Java 21. This supersedes earlier Forge
 
 The intended gameplay setup includes Gore Ragdoll and TaCZ for NeoForge 1.21.1. Keep a standalone fallback for testing. Record exact versions and prerequisites. Test both mods together with soldier gunfire and deaths, then repeat with parallel targeting enabled. Report runtime compatibility only after observing it.
 
+Follow [the roadmap](ROADMAP.md). All builds and tests, including heavy runs and mod downloads, run on GitHub-hosted Actions only. Record run links in the reporting thread. Reserve HQ chat for roadmap and design decisions.
+
 ## First playable build
 
 1. Main worker owns main/. Two factions share one soldier AI. Prove NATO attackers and EDC defenders can finish a round without a player. Provide faction selection, configurable sectors, respawns, reinforcement tickets and a clean stop/reset. Aim for basic rifle fire before expanding classes. Isolate Breakthrough rules for future modes.

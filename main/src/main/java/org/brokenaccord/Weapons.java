@@ -1,0 +1,111 @@
+package org.brokenaccord;
+
+import java.lang.reflect.Method;
+import java.util.function.Supplier;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.item.*;
+import net.neoforged.fml.ModList;
+
+/** Resolve TaCZ once. No classes from the optional jar occur in our signatures. */
+final class Weapons {
+    private Method gun, gunId, load, chamber, mode, build, ammo, ammoId, count, buildAmmo;
+    private Method operator, draw, shoot;
+    private Object semi;
+    private boolean ready;
+    final boolean ragdoll = ModList.get().isLoaded("activeragdoll");
+    int shots, arrows;
+
+    Weapons() {
+        if (!ModList.get().isLoaded("tacz")) return;
+        try {
+            String api = "com.tacz.guns.api.";
+            Class<?> g = Class.forName(api + "item.builder.GunItemBuilder");
+            Class<?> a = Class.forName(api + "item.builder.AmmoItemBuilder");
+            Class<?> op = Class.forName(api + "entity.IGunOperator");
+            Class<?> f = Class.forName(api + "item.gun.FireMode");
+            semi = f.getField("SEMI").get(null);
+            gun = g.getMethod("create");
+            gunId = g.getMethod("setId", ResourceLocation.class);
+            load = g.getMethod("setAmmoCount", int.class);
+            chamber = g.getMethod("setAmmoInBarrel", boolean.class);
+            mode = g.getMethod("setFireMode", f);
+            build = g.getMethod("build");
+            ammo = a.getMethod("create");
+            ammoId = a.getMethod("setId", ResourceLocation.class);
+            count = a.getMethod("setCount", int.class);
+            buildAmmo = a.getMethod("build");
+            operator = op.getMethod("fromLivingEntity", LivingEntity.class);
+            draw = op.getMethod("draw", Supplier.class);
+            shoot = op.getMethod("shoot", Supplier.class, Supplier.class);
+            ready = true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
+    }
+
+    record Kit(ItemStack weapon, ItemStack supply, boolean rifle) {}
+
+    Kit kit(Side side) {
+        if (ready) {
+            try {
+                Object g = gun.invoke(null);
+                gunId.invoke(g, id(side == Side.NATO ? "m4a1" : "ak47"));
+                mode.invoke(g, semi);
+                load.invoke(g, 29);
+                chamber.invoke(g, true);
+                Object a = ammo.invoke(null);
+                ammoId.invoke(a, id(side == Side.NATO ? "556x45" : "762x39"));
+                count.invoke(a, 30);
+                ItemStack rifle = (ItemStack)build.invoke(g);
+                ItemStack ammoStack = (ItemStack)buildAmmo.invoke(a);
+                if (rifle.isEmpty() || ammoStack.isEmpty()) throw new IllegalStateException("Missing default gun pack");
+                return new Kit(rifle, ammoStack, true);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
+        }
+        return new Kit(new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32), false);
+    }
+
+    private ResourceLocation id(String path) { return ResourceLocation.fromNamespaceAndPath("tacz", path); }
+
+    void equip(Soldier soldier) {
+        Kit kit = kit(soldier.side);
+        soldier.arm(kit.weapon(), kit.rifle());
+        if (kit.rifle()) {
+            try {
+                draw.invoke(operator.invoke(null, soldier), (Supplier<ItemStack>)soldier::getMainHandItem);
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+                disable(error);
+                soldier.arm(new ItemStack(Items.BOW), false);
+            }
+        }
+    }
+
+    void fire(Soldier soldier, LivingEntity target) {
+        if (soldier.rifle && ready) {
+            try {
+                Object op = operator.invoke(null, soldier);
+                String result = shoot.invoke(op, (Supplier<Float>)soldier::getXRot,
+                        (Supplier<Float>)soldier::getYRot).toString();
+                switch (result) {
+                    case "SUCCESS" -> { shots++; soldier.retries = 0; return; }
+                    case "NO_AMMO" -> { equip(soldier); soldier.cooldown = 50; return; }
+                    case "FORGE_EVENT_CANCEL" -> { return; }
+                    default -> {
+                        if (++soldier.retries < 12) return;
+                        throw new IllegalStateException("TaCZ shoot returned " + result);
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
+        }
+        if (soldier.rifle) soldier.arm(new ItemStack(Items.BOW), false);
+        soldier.arrow(target);
+        arrows++;
+    }
+
+    private void disable(Throwable error) {
+        ready = false;
+        BrokenAccord.LOG.warn("TaCZ unavailable, falling back to bows", error);
+    }
+    String status() {
+        return "TaCZ=" + ready + " rifleShots=" + shots + " arrows=" + arrows + " activeragdoll=" + ragdoll;
+    }
+}

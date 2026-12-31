@@ -24,7 +24,13 @@ run_suite() {
     *) return 2 ;;
   esac
 }
-for scale in full small tiny; do
+case "${START_SCALE:-full}" in
+  full) scales="full small tiny" ;;
+  small) scales="small tiny" ;;
+  tiny) scales=tiny ;;
+  *) exit 2 ;;
+esac
+for scale in $scales; do
   export BA_SCALE=$scale
   workers=2
   if [[ $scale != full ]]; then workers=1; fi

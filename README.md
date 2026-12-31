@@ -8,4 +8,4 @@ Gore Ragdoll and TaCZ are planned integrations. Combined gameplay testing is pen
 - performance/ contains optional parallel battle calculations.
 - reports/ tracks the evidence for each milestone.
 
-Development is underway. See [HQ](HQ.md) for the first playable build criteria.
+See the [roadmap and game modes](ROADMAP.md), [milestones](https://github.com/anjo7778/Broken-Accord/milestones) and [hosted tests](https://github.com/anjo7778/Broken-Accord/actions).

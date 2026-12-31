@@ -1,0 +1,28 @@
+package org.brokenaccord;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.Vec3;
+
+record Sector(BlockPos center, Direction forward, int radius) {
+    boolean contains(Entity actor) {
+        Vec3 offset = actor.position().subtract(Vec3.atBottomCenterOf(center));
+        return Math.abs(offset.y) <= 4 && offset.horizontalDistanceSqr() <= radius * radius;
+    }
+
+    Vec3 spawn(ServerLevel level, Side side, int slot) {
+        BlockPos start = center.relative(forward, (side == Side.NATO ? -1 : 1) * (radius + 7))
+                .relative(forward.getClockWise(), (slot % 5 - 2) * 2);
+        for (BlockPos pos : BlockPos.withinManhattan(start, 4, 4, 4)) {
+            if (level.isOutsideBuildHeight(pos.above()) || !level.getWorldBorder().isWithinBounds(pos)) continue;
+            var floor = level.getBlockState(pos.below());
+            if (!floor.isFaceSturdy(level, pos.below(), Direction.UP) || !level.getBlockState(pos).isAir()
+                    || !level.getBlockState(pos.above()).isAir()) continue;
+            if (level.noCollision(new net.minecraft.world.phys.AABB(pos).expandTowards(0, 1, 0)))
+                return Vec3.atBottomCenterOf(pos);
+        }
+        return null;
+    }
+}

@@ -4,6 +4,12 @@ on:
     branches: [main]
     paths: ['main/**', 'performance/**', 'ci/**', '.github/workflows/**']
   workflow_dispatch:
+    inputs:
+      scale:
+        description: Starting workload for memory recovery
+        type: choice
+        options: [full, small, tiny]
+        default: full
 permissions:
   contents: read
 jobs:
@@ -13,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [downloads]
+        suite: [downloads, main, performance, heavy, mods, combined]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,6 +30,8 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
       - run: bash ci/run.sh ${{ matrix.suite }}
+        env:
+          START_SCALE: ${{ inputs.scale || 'full' }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:

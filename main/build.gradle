@@ -1,0 +1,97 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.149'
+}
+
+version = '0.1.0'
+group = 'org.brokenaccord'
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+def compatDir = providers.gradleProperty('compatDir')
+def expectParallel = providers.gradleProperty('expectPerformance').getOrElse('false')
+neoForge {
+    version = '21.1.262'
+    runs {
+        client { client() }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+        gameTestServer {
+            type = 'gameTestServer'
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'brokenaccord'
+            systemProperty 'brokenaccord.expectCompat', compatDir.isPresent().toString()
+            systemProperty 'brokenaccord.expectPerformance', expectParallel
+        }
+    }
+    mods {
+        brokenaccord { sourceSet sourceSets.main }
+    }
+}
+if (compatDir.isPresent()) {
+    dependencies {
+        runtimeOnly fileTree(dir: compatDir.get(), include: '*.jar')
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+tasks.register('rulesTest', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'org.brokenaccord.RoundTest'
+}
+check.dependsOn rulesTest
+
+// Generate an original flat stone arena in the vanilla structure NBT format.
+def gameResources = layout.buildDirectory.dir('generated/arena')
+def generateArena = tasks.register('generateArena') {
+    def output = gameResources.map { it.file('data/brokenaccord/structure/arena.nbt') }
+    outputs.file(output)
+    doLast {
+        def file = output.get().asFile
+        file.parentFile.mkdirs()
+        new DataOutputStream(new java.util.zip.GZIPOutputStream(file.newOutputStream())).withCloseable { out ->
+            def tag = { int type, String key -> out.writeByte(type); out.writeUTF(key) }
+            def vector = { String key, int x, int y, int z ->
+                tag(9, key)
+                out.writeByte(3)
+                out.writeInt(3)
+                out.writeInt(x)
+                out.writeInt(y)
+                out.writeInt(z)
+            }
+            tag(10, '')
+            tag(3, 'DataVersion')
+            out.writeInt(3955)
+            vector('size', 48, 8, 36)
+            tag(9, 'entities')
+            out.writeByte(10)
+            out.writeInt(0)
+            tag(9, 'palette')
+            out.writeByte(10)
+            out.writeInt(1)
+            tag(8, 'Name')
+            out.writeUTF('minecraft:stone')
+            out.writeByte(0)
+            tag(9, 'blocks')
+            out.writeByte(10)
+            out.writeInt(48 * 36)
+            for (int x = 0; x < 48; x++) {
+                for (int z = 0; z < 36; z++) {
+                    vector('pos', x, 0, z)
+                    tag(3, 'state')
+                    out.writeInt(0)
+                    out.writeByte(0)
+                }
+            }
+            out.writeByte(0)
+        }
+    }
+}
+tasks.named('processResources') {
+    dependsOn generateArena
+    from(gameResources)
+}
+tasks.named('jar') {
+    exclude 'org/brokenaccord/BattleGameTest.class', 'data/brokenaccord/structure/arena.nbt'
+}
