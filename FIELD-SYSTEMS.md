@@ -19,7 +19,7 @@ The first custom kit pair should establish the visual standard before expanding 
 | [Lithium 0.15.3](https://modrinth.com/mod/lithium/version/mc1.21.1-0.15.3-neoforge) | General Minecraft optimizations include path-node caching. These differ from the optional parallel target selection over the battle roster. | M3 uses the same terrain, seed, camera and both armies across four configurations. Compare p95 tick and frame times, memory, invalid targets and dropped decisions. Repeat after destruction. No measured benefit claimed. |
 | [Dochi’s Warfare Expanded 0.3.6](https://www.curseforge.com/minecraft/mc-mods/dochi-s-warfare-expanded/files/10610652) | Requires base Warfare and Superb Warfare exactly 0.8.9.1 or 0.8.9.2. [Authored routes](https://github.com/gdochi/DRM/blob/docs-pages/content/en/47a-warfare-expanded-support-actions.md) support clone deployments. Expiry can remove clones. [Command execution](https://github.com/gdochi/DRM/blob/docs-pages/content/en/47b-warfare-expanded-support-run.md) does not establish who spawned or whether scheduled actions can be canceled. | M9 optional scripted reinforcement. Stop a pending wave, test interruption and restart. Never charge tickets for expiry or allow late clones to enter a new round. Keep infantry ownership in Broken Accord. |
 
-## Medical • 0.3
+## Medical • V1 Breakthrough trial, expanded evacuation in V6 Extraction
 
 [First Aid New 1.3.8](https://www.curseforge.com/minecraft/mc-mods/first-aid-new) is the first integration candidate because [Gore Ragdoll](https://www.curseforge.com/minecraft/mc-mods/gore-ragdoll) lists it, it supports solo recovery, and it has a [NeoForge extension API](https://github.com/maoruiQa/FIrst-Aid-New/blob/main/docs/firstaid-extension-neoforge.md) for original treatment items. [First Aid Enhanced 2.0.0](https://www.curseforge.com/minecraft/mc-mods/first-aid-enhanced) is the deeper injury candidate with fractures, bleeding, pain and unconsciousness plus documented TaCZ support. **Both mods declare the same ID, firstaid. Install only one.** The shared ID does not prove equivalent APIs or Gore Ragdoll compatibility.
 
@@ -27,7 +27,7 @@ For an advanced military simulation, track injury location and severity, blood l
 
 Trial players and NPCs separately. If neither candidate can safely support the desired mechanics, build a custom casualty system behind the same interface. Do not maintain two simultaneous health pools for one soldier. A single hit must not trigger duplicate injuries, armor deductions, ticket charges or deaths.
 
-## Destruction • 0.4
+## Destruction • V1 Breakthrough trial, scripted targets in V5 Demolition
 
 Test [Physics Mod 3.0.25](https://www.curseforge.com/minecraft/mc-mods/physics-mod/files/7667903) for visual debris. Gore Ragdoll advertises compatibility and the archive contains a Physics Mod compatibility class. Check for duplicate bodies. Compare [TNT Logic 2.0.0](https://modrinth.com/mod/tnt-logic-realistic-explosion-physics/version/vyCpGiVp) separately for structural collapse. Its [configuration](https://www.curseforge.com/minecraft/mc-mods/tnt-logic-realistic-explosion-physics) limits fall counts and radius. A count limit does not protect a save. Do not enable both collapse systems together.
 
