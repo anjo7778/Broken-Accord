@@ -337,7 +337,8 @@ jobs:
   gait:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
-      contains(github.event.head_commit.message, '[gait]') &&
+      (contains(github.event.head_commit.message, '[gait]') ||
+       contains(github.event.head_commit.message, '[gait-rifle]')) &&
       !contains(github.event.head_commit.message, '[capacity]') &&
       !contains(github.event.head_commit.message, '[capacity-search]')
     runs-on: ubuntu-latest
@@ -345,7 +346,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [standalone, rifle, mods]
+        # A rifle-only diagnostic cannot replace the full renderer comparison.
+        # The full tag always wins when both tags are present.
+        variant: ${{ fromJSON(contains(github.event.head_commit.message, '[gait]') && '["standalone","rifle","mods"]' || '["rifle"]') }}
     steps:
       - uses: actions/checkout@v4
         with:

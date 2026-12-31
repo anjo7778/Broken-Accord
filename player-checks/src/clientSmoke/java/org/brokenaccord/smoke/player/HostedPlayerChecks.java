@@ -19,6 +19,9 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.storage.LevelResource;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.ItemEntityPickupEvent;
 import org.brokenaccord.BattleMenu;
 import org.brokenaccord.BattleMenu.*;
 import org.slf4j.Logger;
@@ -124,7 +127,7 @@ public final class HostedPlayerChecks {
     }
 
     // Only immutable inputs cross to the integrated server. All mutable trial state stays there.
-    private static final class Trial {
+    public static final class Trial {
         final MinecraftServer server;
         final UUID owner;
         final Role role;
@@ -134,7 +137,37 @@ public final class HostedPlayerChecks {
         private ServerPlayer dead;
         private ServerPlayer replacement;
         private int attachedTick;
-        private boolean ruleChanged;
+        private boolean ruleChanged, observingPickups;
+
+        @SubscribeEvent
+        public void pickup(ItemEntityPickupEvent.Post event) {
+            if (!server.isSameThread() || !owner.equals(event.getPlayer().getUUID())) return;
+            var initial = event.getOriginalStack();
+            LOG.info("BA_CLIENT PICKUP role={} tick={} item={} original={} remaining={}", role,
+                    server.getTickCount(), BuiltInRegistries.ITEM.getKey(initial.getItem()),
+                    initial.getCount(), event.getCurrentStack().getCount());
+        }
+
+        // Hosted demo only. Report item IDs and stack sizes, never components or player data.
+        private void auditKit(String phase, ServerPlayer player, int expected, View view) {
+            boolean compat = Boolean.getBoolean("brokenaccord.expectCompat");
+            int weapons = 0, ammo = 0, other = 0;
+            var slots = new java.util.StringJoiner(",", "[", "]");
+            var stock = player.getInventory();
+            for (int i = 0; i < stock.getContainerSize(); i++) {
+                var stack = stock.getItem(i);
+                if (stack.isEmpty()) continue;
+                var id = BuiltInRegistries.ITEM.getKey(stack.getItem());
+                slots.add(i + "=" + id + "*" + stack.getCount());
+                boolean tacz = "tacz".equals(id.getNamespace());
+                if ((compat ? tacz : stack.is(Items.BOW)) && stack.getCount() == 1) weapons++;
+                else if ((compat ? tacz : stack.is(Items.ARROW)) && stack.getCount() == (compat ? 30 : 32)) ammo++;
+                else other++;
+            }
+            LOG.info("BA_CLIENT KIT phase={} role={} tick={} expectedEach={} weapons={} ammo={} other={} slots={} supply={} reason={}",
+                    phase, role, server.getTickCount(), expected, weapons, ammo, other, slots,
+                    view.allows(Action.SUPPLY), view.reason(Action.SUPPLY));
+        }
 
         Trial(MinecraftServer server, UUID owner, View deployment) {
             this.server = server;
@@ -176,7 +209,10 @@ public final class HostedPlayerChecks {
             Pillager enemy = soldier(player, keep ? Role.NATO : Role.EDC);
             if (ally == null || enemy == null) return false;
             require(ally.isAlliedTo(player) && !enemy.isAlliedTo(player), "Incorrect faction recognition");
+            auditKit("before", player, keep ? 2 : 1, before);
             require(kitMatches(player, keep ? 2 : 1), "Unexpected pre-death inventory");
+            NeoForge.EVENT_BUS.register(this);
+            observingPickups = true;
             var rule = player.serverLevel().getGameRules().getRule(GameRules.RULE_KEEPINVENTORY);
             require(!rule.get(), "Demo must start with normal inventory loss");
             float health = player.getHealth();
@@ -202,7 +238,9 @@ public final class HostedPlayerChecks {
             // A larger hit clears the remaining health even with vanilla's same-tick hurt cooldown.
             require(player.hurt(attack, 1000) && player.isDeadOrDying(), "Enemy lethal hit failed");
             dead = player;
-            int remaining = read().objective().tickets();
+            View deathView = read();
+            auditKit("death", player, keep ? 2 : 0, deathView);
+            int remaining = deathView.objective().tickets();
             require(tickets - remaining == (keep ? 0 : 1), "Ticket mismatch " + tickets + " -> " + remaining);
             require(kitMatches(player, keep ? 2 : 0), "Incorrect inventory at death");
             LOG.info("BA_CLIENT PLAYER death role={} source=mobAttack allyBlocked=true health={}->{} tickets={}->{} keepInventory={}",
@@ -220,6 +258,7 @@ public final class HostedPlayerChecks {
                         || player.connection == null || player.connection.player != player) return false;
                 replacement = player;
                 attachedTick = server.getTickCount();
+                auditKit("attached", player, keep ? 2 : 1, live);
                 LOG.info("BA_CLIENT PLAYER attached role={} tick={}", role, attachedTick);
                 return false;
             }
@@ -254,8 +293,11 @@ public final class HostedPlayerChecks {
                 Pillager ally = soldier(player, role);
                 require(ally != null && ally.isAlliedTo(player), "Ally lost the respawned player");
                 int kits = keep ? 2 : 1;
-                require(kitMatches(player, kits) && !live.allows(Action.SUPPLY), "Wrong kit or supply still available");
+                auditKit("verify", player, kits, live);
+                require(kitMatches(player, kits), "Wrong replacement inventory");
+                require(!live.allows(Action.SUPPLY), "Replacement supply still available");
                 Reply retry = BattleMenu.handle(server, owner, live, Action.SUPPLY, live.settings());
+                auditKit("retry", player, kits, retry.view());
                 require(!retry.accepted() && live.revision().equals(retry.view().revision())
                         && retry.message().equals(live.reason(Action.SUPPLY)) && kitMatches(player, kits),
                         "Duplicate supply was not refused cleanly");
@@ -266,6 +308,10 @@ public final class HostedPlayerChecks {
         }
 
         void restore() {
+            if (observingPickups) {
+                NeoForge.EVENT_BUS.unregister(this);
+                observingPickups = false;
+            }
             if (ruleChanged) {
                 server.overworld().getGameRules().getRule(GameRules.RULE_KEEPINVENTORY).set(false, server);
                 ruleChanged = false;

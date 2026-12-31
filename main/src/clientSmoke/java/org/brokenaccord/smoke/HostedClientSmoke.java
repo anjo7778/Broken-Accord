@@ -248,6 +248,10 @@ public final class HostedClientSmoke {
         }
     }
 
+    private static boolean expectedRagdoll() {
+        return GAIT_MODE ? HostedGait.expectsRagdoll(MODS) : MODS;
+    }
+
     private static boolean combatInput(Minecraft mc, String phase) {
         var shoot = Arrays.stream(mc.options.keyMappings)
                 .filter(key -> "key.tacz.shoot.desc".equals(key.getName())).toList();
@@ -266,8 +270,7 @@ public final class HostedClientSmoke {
                 if (!visible(mc, "BattleTitleScreen")) return;
                 require(mc.gameDirectory.toPath().toRealPath().equals(Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath()),
                         "Refusing to use a world outside the isolated client home");
-                boolean expectedGore = GAIT_MODE ? HostedGait.expectsRagdoll(MODS) : MODS;
-                require(ModList.get().isLoaded("tacz") == MODS && ModList.get().isLoaded("activeragdoll") == expectedGore,
+                require(ModList.get().isLoaded("tacz") == MODS && ModList.get().isLoaded("activeragdoll") == expectedRagdoll(),
                         "Unexpected gameplay mods");
                 menu = Arrays.stream(mc.options.keyMappings)
                         .filter(key -> "key.brokenaccord.battle_menu".equals(key.getName())).findFirst().orElseThrow();
@@ -299,7 +302,7 @@ public final class HostedClientSmoke {
                 View view = read();
                 if (view == null) return;
                 require(view.stage() == Stage.SETUP && view.role() == Role.NONE && view.route().size() == 2
-                        && view.settings().equals(Settings.DEFAULT) && view.ragdoll() == MODS,
+                        && view.settings().equals(Settings.DEFAULT) && view.ragdoll() == expectedRagdoll(),
                         "Unexpected setup " + view);
                 require(!mc.player.isCreative() && !mc.player.isSpectator(), "Expected Survival");
                 if (SQUAD_MODE || CAPACITY_MODE) {

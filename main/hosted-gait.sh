@@ -61,6 +61,16 @@ if ((rc != 0)) || grep -Eq '^BA_CLIENT (FAIL|DEATH|CROSS|COMBAT_OBS|CONTROL|ISOL
   exit 1
 fi
 grep -Fqx 'BA_GAIT_LAUNCH oom=0' "$out/steps.log"
+# In the TaCZ-only profile, the normal menu must tolerate absent ragdoll support
+# before we can start the soldier scene. A loaded rifle alone is insufficient.
+if [[ "$variant" == rifle ]]; then
+  awk '
+    /^BA_CLIENT step=SETUP run=0$/ {setup=NR; setups++}
+    /^BA_CLIENT step=ISOLATED_SWITCH run=0$/ {leave=NR; exits++}
+    /^BA_CLIENT GAIT START mods=true .* side=EDC ragdoll=false$/ {start=NR; starts++}
+    END {exit !(setups==1 && exits==1 && starts==1 && setup<leave && leave<start)}
+  ' "$out/steps.log"
+fi
 grep -Eq "^BA_CLIENT GAIT START mods=$mods .* side=EDC ragdoll=$ragdoll$" "$out/steps.log"
 grep -Fxq "BA_CLIENT GAIT PASS mods=$mods cleaned=true ragdoll=$ragdoll" "$out/steps.log"
 for marker in 'START ' 'OUTGOING age=' 'CASUALTY returning=true kills=1 deaths=1 ' 'CONTROL added=true ' 'STOP shots=' 'PASS '; do
