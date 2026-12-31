@@ -383,6 +383,13 @@ class EvidenceTests(unittest.TestCase):
         for method, count in verify.FIRE_LANE_SERIES.items():
             rows.extend(f"FireLaneGuardTest > {method}(int) > [{i}] sample PASSED" for i in range(count))
         self.assertEqual(len(rows), 45)
+        labels = [row.removesuffix(" PASSED").split(" > ")[-1] for row in rows]
+        self.assertEqual(len(verify.fire_lane_cases(labels, "\n".join(rows))), 45)
+        for events in (rows[:-1], rows + [rows[-1]], rows[:-1] + [rows[-2]]):
+            with self.assertRaisesRegex(ValueError, "FireLaneGuardTest"):
+                verify.fire_lane_cases(labels, "\n".join(events))
+        with self.assertRaisesRegex(ValueError, "FireLaneGuardTest"):
+            verify.fire_lane_cases(labels[:-1] + [labels[-2]], "\n".join(rows))
         self.assertEqual(verify.distinct_methods("\n".join(rows), "FireLaneGuardTest", 25, verify.FIRE_LANE_SERIES), 25)
         for index in (1, 15, 31, 44):
             changed = rows.copy()

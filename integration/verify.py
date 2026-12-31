@@ -1,4 +1,5 @@
 """Battle CI evidence checks. Run from the repository root on GitHub-hosted Linux."""
+from collections import Counter
 import hashlib
 import json
 import os
@@ -156,7 +157,24 @@ def inspect_jar(project):
     return {filename: digest(path)}
 
 
-def junit(directory):
+def fire_lane_cases(labels, log):
+    # Gradle's XML can reuse a display name such as "[1] 1" in six methods.
+    # Match the entire multiset against the method-qualified events before counting.
+    cases = set()
+    pattern = re.compile(r"^FireLaneGuardTest > (\w+\([^)]*\))(?: > (.+))? PASSED$")
+    for line in log.splitlines():
+        event = pattern.fullmatch(line.strip())
+        if not event:
+            continue
+        key = (event[1], event[2] or event[1])
+        require(key not in cases, "Duplicate FireLaneGuardTest event")
+        cases.add(key)
+    require(Counter(labels) == Counter(label for _, label in cases),
+            "FireLaneGuardTest XML labels differ from method-qualified passes")
+    return cases
+
+
+def junit(directory, log=""):
     counts = {}
     for path in directory.glob("TEST-*.xml"):
         suite = ET.parse(path).getroot()
@@ -168,7 +186,12 @@ def junit(directory):
             require(not any(case.find(k) is not None for k in ("failure", "error", "skipped")),
                     f"Unsuccessful test in {path.name}")
             name = case.attrib["classname"]
-            counts.setdefault(name, set()).add(case.attrib["name"])
+            counts.setdefault(name, []).append(case.attrib["name"])
+    for name, labels in counts.items():
+        distinct = set(labels)
+        if name == "org.brokenaccord.firelane.FireLaneGuardTest" and (log or len(distinct) != len(labels)):
+            distinct = fire_lane_cases(labels, log)
+        counts[name] = distinct
     for cls, minimum in JUNIT_MINIMUMS.items():
         found = len(counts.get("org.brokenaccord." + cls, ()))
         require(found >= minimum, f"Expected at least {minimum} cases in {cls}, found {found}")
@@ -480,7 +503,7 @@ def review(suite, compat, record):
         return
     if suite == "main":
         require("Broken Accord rules passed 13 checks." in log, "Missing rules pass")
-        record["junit"] = junit(Path("main/build/test-results/test"))
+        record["junit"] = junit(Path("main/build/test-results/test"), log)
         record["spawn_review_methods"] = spawn_review_methods(log)
         record["fire_lane_methods"] = distinct_methods(log, "FireLaneGuardTest", 25, FIRE_LANE_SERIES)
         record["client_smoke_classes"] = smoke_outputs(Path("main/build"))
