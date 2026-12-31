@@ -51,14 +51,15 @@ public final class HostedClientSmoke {
     private static final Logger LOG = LogUtils.getLogger();
     private enum Step {
         TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED,
-        SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, RESTORE_PLAYER, MENU,
+        SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
         ISOLATED_SWITCH, ISOLATED_SAMPLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
-        LOAD_AFTER_QUIT, CHECK_AFTER_QUIT, QUIT_CLEAN, FINAL_TITLE, DONE
+        LOAD_AFTER_QUIT, CHECK_AFTER_QUIT, QUIT_CLEAN, FINAL_TITLE,
+        OPEN_WALK, START_WALK, WALKING, WALK_SUMMARY, WALK_RESULT, WALK_RETURN, WALK_QUIT, WALK_TITLE, DONE
     }
     private static final Role[] ROLES = { Role.NATO, Role.EDC, Role.SPECTATE };
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
@@ -70,11 +71,15 @@ public final class HostedClientSmoke {
     private static final HostedProjectileChecks HIT = new HostedProjectileChecks();
     private static final HostedReloadChecks RELOAD = new HostedReloadChecks();
     private static HostedShotScene scene;
+    private static boolean laneKeySent;
+    private static String laneScreen;
+    private static boolean waitingForReturn;
     private static View shotView;
     private static View pausedView;
     private static MinecraftServer exiting;
     private static Path demo;
     private static HostedMidRoundQuit midRound;
+    private static HostedAdvance walk;
     private static final HostedRagdollChecks RAGDOLL = new HostedRagdollChecks();
     private static NativeImage replayOpening;
     private record Range(int id, int tick, long horizontalCm, long distanceCm) {}
@@ -97,6 +102,27 @@ public final class HostedClientSmoke {
     private static CompletableFuture<BrokenAccord.RoundSummary> summary;
 
     private HostedClientSmoke() {}
+
+    // Queue exactly one binding click in the same post-tick dispatch as BattleUi's normal listener.
+    // No world tick or queued window event can intervene between the click and that listener.
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void laneKey(ClientTickEvent.Post event) {
+        if (step != Step.PAUSE_LANE || laneKeySent || scene == null) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.screen != null || mc.getOverlay() != null || mc.isPaused() || BattleClient.pending()
+                || !scene.sameClient(mc)) return;
+        laneKeySent = true;
+        LOG.info("BA_CLIENT LANE key role={} presses=1 pending=false screen=none health={}",
+                shotView.role(), mc.player.getHealth());
+        KeyMapping.click(menu.getDefaultKey());
+    }
+
+    private static void requestLanePause() {
+        laneKeySent = false;
+        laneScreen = null;
+        waitingForReturn = false;
+        next(Step.PAUSE_LANE);
+    }
 
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) {
@@ -135,6 +161,7 @@ public final class HostedClientSmoke {
                 e.addSuppressed(cleanup);
             }
             if (step == Step.ASCEND) mc.options.keyJump.setDown(false);
+            if (walk != null) mc.options.keyUp.setDown(false);
             try {
                 saveReplayOpening();
                 if (MODS && (step == Step.REPLAY_RESULT || step == Step.ISOLATED_SAMPLE)) visualDefaults(mc);
@@ -292,25 +319,57 @@ public final class HostedClientSmoke {
                 if (RELOAD.applies(role)) {
                     RELOAD.begin(mc);
                     next(Step.RELOAD);
-                } else next(Step.RESTORE_PLAYER);
+                } else requestLanePause();
             }
             case RELOAD -> {
                 if (RELOAD.tick(mc)) return;
                 capture(mc);
+                requestLanePause();
+            }
+            case PAUSE_LANE -> {
+                String screen = mc.screen == null ? "none" : mc.screen.getClass().getSimpleName();
+                if (!screen.equals(laneScreen)) {
+                    laneScreen = screen;
+                    LOG.info("BA_CLIENT LANE screen role={} name={} keySent={} sameLiveClient={} health={} pending={} paused={}",
+                            role, screen, laneKeySent, scene.sameClient(mc), mc.player == null ? -1 : mc.player.getHealth(),
+                            BattleClient.pending(), paused(mc));
+                }
+                require(scene.sameClient(mc) && !"DeathScreen".equals(screen), "Lost player before lane pause");
+                require(Util.getMillis() - started < 10_000, "Lane pause timed out, keySent=" + laneKeySent
+                        + " pending=" + BattleClient.pending() + " screen=" + screen);
+                if (!laneKeySent) return;
+                require(mc.screen == null || "BattlePauseScreen".equals(screen), "Unexpected menu response " + screen);
+                if (!visible(mc, "BattlePauseScreen", 0) || !paused(mc)) return;
+                require(!menu.consumeClick() && !BattleClient.pending() && scene.offset(mc, false) < 3,
+                        "Unexpected binding, pending action or departure from the lane");
+                LOG.info("BA_CLIENT LANE paused role={} screen=BattlePauseScreen consumed=true client=true server=true health={}",
+                        role, mc.player.getHealth());
                 next(Step.RESTORE_PLAYER);
             }
             case RESTORE_PLAYER -> {
-                require(Util.getMillis() - started < 10_000, "Shot lane cleanup timed out");
+                require(scene.sameClient(mc) && paused(mc) && visible(mc, "BattlePauseScreen", 0),
+                        "Lost player or pause during lane cleanup");
+                require(Util.getMillis() - started < 10_000, "Lane return timed out, offset=" + scene.offset(mc, true));
                 var restored = scene.closeAsync();
                 if (!restored.isDone()) return;
                 restored.join();
+                double offset = scene.offset(mc, true);
+                if (offset > 0.1) {
+                    if (!waitingForReturn) LOG.info("BA_CLIENT LANE awaitingClient role={} offset={}", role, offset);
+                    waitingForReturn = true;
+                    return;
+                }
+                LOG.info("BA_CLIENT LANE restored role={} samePlayer=true paused=true offset={} health={}",
+                        role, offset, mc.player.getHealth());
                 scene = null;
                 shotView = null;
-                LOG.info("BA_CLIENT LANE restored role={}", role);
-                KeyMapping.click(menu.getDefaultKey());
                 next(Step.MENU);
             }
             case MENU -> {
+                require(mc.player != null && mc.player.isAlive() && mc.player.getHealth() > 0
+                        && !(mc.screen instanceof net.minecraft.client.gui.screens.DeathScreen), "Unexpected death at battle menu");
+                require(Util.getMillis() - started < 15_000, "Battle menu timed out, pending=" + BattleClient.pending()
+                        + " health=" + mc.player.getHealth() + " paused=" + paused(mc));
                 if (!visible(mc, "BattlePauseScreen") || !paused(mc)) return;
                 if (run != 0) {
                     press(mc, "End battle...", Step.END);
@@ -603,8 +662,45 @@ public final class HostedClientSmoke {
                 if (!visible(mc, "BattleTitleScreen") || !exiting.isStopped()) return;
                 require(mc.level == null && mc.player == null && mc.getSingleplayerServer() == null,
                         "Reopened demo still attached");
-                step = Step.DONE;
                 LOG.info("BA_CLIENT MIDROUND PASS role=NATO sameSave=true stopped=true idle=true minSpanTicks=40 staleActors=0");
+                midRound.reopen(mc, exiting);
+                next(Step.OPEN_WALK);
+            }
+            case OPEN_WALK -> {
+                if (midRound.loaded(mc, exiting)) next(Step.START_WALK);
+            }
+            case START_WALK -> {
+                if (!midRound.poll(midRound::startWalk)) return;
+                walk = new HostedAdvance();
+                next(Step.WALKING);
+            }
+            case WALKING -> {
+                if (walk.tick(mc)) next(Step.WALK_SUMMARY);
+            }
+            case WALK_SUMMARY -> {
+                if (midRound.poll(midRound::finishedWalk)) next(Step.WALK_RESULT);
+            }
+            case WALK_RESULT -> {
+                if (!visible(mc, "BattleResultScreen") || !paused(mc)) return;
+                press(mc, "Return to world", Step.WALK_RETURN);
+            }
+            case WALK_RETURN -> {
+                if (!visible(mc, "") || mc.isPaused() || mc.player == null) return;
+                require(!mc.options.keyUp.isDown() && !BattleClient.pending(), "Walk left input or an action pending");
+                mc.pauseGame(false);
+                next(Step.WALK_QUIT);
+            }
+            case WALK_QUIT -> {
+                if (!visible(mc, "PauseScreen", 200) || !paused(mc)) return;
+                exiting = mc.getSingleplayerServer();
+                press(mc, Component.translatable("menu.returnToMenu").getString(), Step.WALK_TITLE);
+            }
+            case WALK_TITLE -> {
+                if (!visible(mc, "BattleTitleScreen") || !exiting.isStopped()) return;
+                require(mc.level == null && mc.player == null && mc.getSingleplayerServer() == null,
+                        "Walk demo still attached");
+                step = Step.DONE;
+                LOG.info("BA_CLIENT WALK PASS role=NATO botsPerSide=0 syntheticInput=true tickets=31,36 staleRedeploy=blocked regroup=cleared sectors=2 winner=NATO");
                 LOG.info("BA_CLIENT PASS compat={} roles=NATO,EDC,HUD stops=3", MODS);
                 mc.stop();
             }
@@ -620,6 +716,16 @@ public final class HostedClientSmoke {
             require(mc.screen.charTyped(digit, 0), "Could not type " + label);
         require(((AbstractWidget) field).getMessage().getString().equals(label + ": " + value),
                 "Wrong setting for " + label);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void playerDeath(LivingDeathEvent event) {
+        if (!Boolean.getBoolean("brokenaccord.clientSmoke") || !"github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                || !(event.getEntity() instanceof net.minecraft.server.level.ServerPlayer p)) return;
+        var server = p.serverLevel().getServer();
+        if (server.isSameThread() && server.isSingleplayer() && !server.isPublished()
+                && "Broken Accord Demo".equals(server.getWorldData().getLevelName()))
+            LOG.info("BA_CLIENT DEATH tick={} cause={}", server.getTickCount(), event.getSource().getMsgId());
     }
 
     // Match this server observation by entity id and death tick to a sampled
@@ -805,7 +911,7 @@ public final class HostedClientSmoke {
             if (child instanceof AbstractButton button && label.equals(button.getMessage().getString())) chosen = button;
         }
         if (chosen == null || chosen.getTooltip() != null || !chosen.active || !chosen.visible) return;
-        if (step != Step.QUIT_ACTIVE && step != Step.QUIT_CLEAN) capture(mc);
+        if (step != Step.QUIT_ACTIVE && step != Step.QUIT_CLEAN && step != Step.WALK_QUIT) capture(mc);
         if (!ISOLATED_MODE && run == 0 && (step == Step.TITLE || step == Step.PLAY || step == Step.SETUP || step == Step.CONFIRM)) {
             ACCESS.enter(mc, chosen);
         } else {
@@ -824,8 +930,12 @@ public final class HostedClientSmoke {
     }
 
     private static void capture(Minecraft mc) throws IOException {
+        capture(mc, step.name());
+    }
+
+    static void capture(Minecraft mc, String label) throws IOException {
         if (ISOLATED_MODE) return; // Only the independent first-casualty sampler owns this directory.
-        Path output = Path.of(System.getenv("BA_CLIENT_HOME"), "frames", run + "-" + step + ".png");
+        Path output = Path.of(System.getenv("BA_CLIENT_HOME"), "frames", run + "-" + label + ".png");
         try (var frame = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
             frame.writeToFile(output);
         }

@@ -28,12 +28,14 @@ JUNIT_MINIMUMS = {
     "client.editor.BattlefieldDraftTest": 10,
     "client.BattleMapTest": 9, "editorpreview.EditorPreviewServiceTest": 20,
     "editorgateway.EditorSessionGatewayTest": 25, "griddeployment.GridDeploymentTest": 20,
+    "wavesampling.WaveSamplerTest": 22,
     "village.VillageBlueprintTest": 13,
     "villageadapter.VillageAdapterTest": 13, "terrainsampling.SamplingPolicyTest": 15,
     "placement.VillagePlacementTest": 15, "presetcatalog.PresetCatalogTest": 8,
     "botreload.BotReloadControllerTest": 27,
     "pathrecovery.PathRecoveryTest": 21,
     "cover.CoverSelectorTest": 27, "spawnreview.SpawnReviewTest": 24,
+    "coversampling.CoverSamplerTest": 23, "firelane.FireLaneGuardTest": 45,
     "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
     "tacmap.TacticalMapTest": 14, "tacmap.SectorCuesTest": 10, "tacmap.RegroupTest": 7,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
@@ -103,6 +105,7 @@ def inspect_jar(project):
                 "editorpreview/EditorPreviewService$Confirmed",
                 "editorgateway/EditorSessionGateway", "editorgateway/EditorSessionGateway$Session",
                 "griddeployment/GridDeployment", "griddeployment/GridDeployment$Batch",
+                "wavesampling/WaveSampler", "wavesampling/ServerWaveSampler",
                 "village/VillageBlueprint", "village/VillageBlueprint$Material",
                 "villageadapter/VillageAdapter", "villageadapter/ServerArena",
                 "terrainsampling/SamplingPolicy", "terrainsampling/ServerTerrainSampler",
@@ -111,6 +114,9 @@ def inspect_jar(project):
                 "botreload/BotReloadController", "botreload/ReloadAdapter", "botreload/ReloadAdapter$Observation",
                 "pathrecovery/PathRecovery", "pathrecovery/PathRecovery$Memory", "pathrecovery/PathRecovery$Terrain",
                 "cover/CoverSelector", "cover/CoverSelector$Memory",
+                "coversampling/CoverSampler", "coversampling/CoverSampler$TerrainSnapshot",
+                "firelane/FireLaneGuard", "firelane/FriendlyBody", "firelane/LaneDecision",
+                "firelane/LaneSample", "firelane/Point3", "firelane/ShotSegment",
                 "tacmap/TacticalMap", "tacmap/SectorCues", "tacmap/Regroup",
                 "client/mapview/MapLayout", "client/mapview/MapState", "client/mapview/TacticalMapPanel",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
@@ -169,19 +175,35 @@ def junit(directory):
     return {name: len(cases) for name, cases in counts.items()}
 
 
-def spawn_review_methods(log):
-    # JUnit XML counts invocations. Independently require both parameterized
-    # methods in Gradle's event stream, even if unrelated new tests appear.
+def distinct_methods(log, suite, minimum, series):
+    # JUnit XML counts invocations. Check each parameterized series independently.
     passed = {}
+    pattern = re.compile(rf"^{re.escape(suite)} > (\w+)\(.* PASSED$")
     for line in log.splitlines():
-        event = re.match(r"^SpawnReviewTest > (\w+)\(.* PASSED$", line.strip())
+        event = pattern.match(line.strip())
         if event:
             passed.setdefault(event[1], set()).add(line.strip())
-    for method in ("villageStaggerLeavesAGroundLevelGapFromTheObjective",
-                   "openGroundExposesEverySlotAndLeavesEveryExitOpen"):
-        require(len(passed.get(method, ())) >= 4, f"Missing SpawnReviewTest invocations for {method}")
-    require(len(passed) >= 18, "Expected 18 distinct SpawnReviewTest methods")
+    for method, count in series.items():
+        require(len(passed.get(method, ())) >= count, f"Missing {suite} invocations for {method}")
+    require(len(passed) >= minimum, f"Expected {minimum} distinct {suite} methods")
     return len(passed)
+
+
+def spawn_review_methods(log):
+    return distinct_methods(log, "SpawnReviewTest", 18, {
+        "villageStaggerLeavesAGroundLevelGapFromTheObjective": 4,
+        "openGroundExposesEverySlotAndLeavesEveryExitOpen": 4,
+    })
+
+
+FIRE_LANE_SERIES = {
+    "allyWellOutsideTheLaneIsClear": 4, "touchingTheClearanceWaitsAndJustOutsideIsClear": 4,
+    "allyCrossingIntoTheShotWaits": 4, "allyMovingAwayFromTheLaneIsClear": 4,
+    "allyInTheLaneWaitsAndIsNamed": 2, "allyBehindTheTargetIsClear": 2,
+    "allyTouchingTheAimPointWaits": 2, "allyRunningBackPastTheTargetWaits": 2,
+    "allyBehindTheShooterIsClear": 2, "rifleCanFireShoulderToShoulder": 2,
+    "sampleFromAnotherTickRechecks": 3,
+}
 
 
 def fields(line):
@@ -369,7 +391,8 @@ def smoke_outputs(build):
                                                   for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
-    for name in ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedBootTrace", "FrameReview",
+    for name in ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedAdvance",
+                 "HostedBootTrace", "FrameReview",
                  "accessibility/HostedMenuChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
@@ -459,6 +482,7 @@ def review(suite, compat, record):
         require("Broken Accord rules passed 13 checks." in log, "Missing rules pass")
         record["junit"] = junit(Path("main/build/test-results/test"))
         record["spawn_review_methods"] = spawn_review_methods(log)
+        record["fire_lane_methods"] = distinct_methods(log, "FireLaneGuardTest", 25, FIRE_LANE_SERIES)
         record["client_smoke_classes"] = smoke_outputs(Path("main/build"))
         require(log.count("BA_VILLAGE_REGISTRY PASS materials=12") == 1,
                 "Expected one live registry check for the 12 village block IDs")

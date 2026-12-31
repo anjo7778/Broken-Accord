@@ -26,6 +26,7 @@ import org.brokenaccord.BattleMenu.*;
 public final class HostedShotScene {
     private final MinecraftServer server;
     private final UUID owner;
+    private final net.minecraft.client.player.LocalPlayer client;
     private final View view;
     private final CompletableFuture<Placement> placement;
     private CompletableFuture<Boolean> settled;
@@ -40,7 +41,7 @@ public final class HostedShotScene {
     private BlockState prior;
     private static final BlockState STAND = Blocks.SMOOTH_STONE_SLAB.defaultBlockState();
 
-    private record Placement(UUID uuid, int id, Vec3 feet, Vec3 lane) {}
+    private record Placement(UUID uuid, int id, Vec3 feet, Vec3 lane, Vec3 origin) {}
 
     public HostedShotScene(Minecraft mc, View view) throws IOException {
         require(Boolean.getBoolean("brokenaccord.clientSmoke") && Boolean.getBoolean("brokenaccord.projectileSmoke")
@@ -54,7 +55,8 @@ public final class HostedShotScene {
                 && home.getFileName().toString().startsWith("ba-client-")
                 && home.resolve("saves").equals(server.getWorldPath(LevelResource.ROOT).toRealPath().getParent()),
                 "Not the disposable client");
-        owner = mc.player.getUUID();
+        client = mc.player;
+        owner = client.getUUID();
         this.view = view;
         placement = server.submit(this::place);
     }
@@ -109,7 +111,7 @@ public final class HostedShotScene {
         target.moveTo(feet.x, feet.y, feet.z, player.getYRot() + 180, 0);
         require(level.addFreshEntity(target) && battle.team(target) != battle.team(player)
                 && target.battle == battle && target.getHealth() == target.getMaxHealth(), "Invalid lane target");
-        return new Placement(target.getUUID(), target.getId(), feet, lane);
+        return new Placement(target.getUUID(), target.getId(), feet, lane, origin);
     }
 
     /** Render thread. Wait for both player teleport and target tracking before arming input. */
@@ -137,6 +139,19 @@ public final class HostedShotScene {
         if (settled.join()) return p.uuid();
         settled = null;
         return null;
+    }
+
+    /** Render thread only. Compare against immutable positions published by the placement task. */
+    public boolean sameClient(Minecraft mc) {
+        return mc.getSingleplayerServer() == server && mc.level != null && mc.player == client
+                && owner.equals(client.getUUID()) && client.isAlive() && client.getHealth() > 0;
+    }
+
+    public double offset(Minecraft mc, boolean returning) {
+        require(sameClient(mc), "Changed or dead client during pause");
+        var points = placement.getNow(null);
+        require(points != null, "Missing placement");
+        return client.position().distanceTo(returning ? points.origin() : points.lane());
     }
 
     /** Called on normal exit and on failure, including partial placement. Queue after setup. */
@@ -167,7 +182,11 @@ public final class HostedShotScene {
                 require(server.getPlayerList().getPlayer(owner) == player && player.isAlive()
                         && player.level() == battle.level, "Player changed before restoration");
                 player.teleportTo(battle.level, original.x, original.y, original.z, player.getYRot(), player.getXRot());
-                require(player.position().distanceToSqr(original) < 0.001, "Failed to restore player");
+                require(player.position().distanceToSqr(original) < 0.001 && player.isAlive()
+                        && player.connection != null && player.connection.player == player, "Failed to restore player");
+                com.mojang.logging.LogUtils.getLogger().info(
+                        "BA_CLIENT LANE serverReturn role={} tick={} health={} samePlayer=true deaths={}",
+                        view.role(), server.getTickCount(), player.getHealth(), battle.playerDeaths);
             }
         }
     }

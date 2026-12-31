@@ -107,13 +107,25 @@ def compare_ranked(single, ranked):
     def fallback_percent(row):
         return 100 * row["battle"]["fallbackScans"] / row["battle"]["orders"]
 
+    def checks(row):
+        # Count attempted pairs, not unique actors. A failed seeker check skips
+        # the target lookup. Proposals skipped after success cost neither check.
+        attempted = row["applied"] + row["invalidated"]
+        return dict(attemptedPairs=attempted,
+                    targetLookups=attempted - row["invalidSeeker"],
+                    firstApplied=row["applied"] - row["alternateApplied"],
+                    alternateApplied=row["alternateApplied"],
+                    attemptsPerOrder=round(attempted / row["battle"]["orders"], 3))
+
+    rows = {"single": single, "ranked": ranked}
     differences = pacing_delta(single, ranked)
-    differences["fallbackPercentagePoints"] = round(fallback_percent(ranked) - fallback_percent(single), 3)
+    differences.update(paired_trial(ranked, single)["delta"])
     return dict(scope="hosted ranked targeting diagnostic only", origin=origin,
                 conditions=conditions,
                 alternateObserved=ranked["alternateApplied"] > 0,
-                fallbackPercent={key: round(fallback_percent(row), 3)
-                                 for key, row in (("single", single), ("ranked", ranked))},
+                fallbackPercent={key: round(fallback_percent(row), 3) for key, row in rows.items()},
+                liveChecks={key: checks(row) for key, row in rows.items()},
+                timedEmptyTicks={key: timed_empty_ticks(row) for key, row in rows.items()},
                 rankedMinusSingle=differences, single=single, ranked=ranked)
 
 

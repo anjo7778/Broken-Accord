@@ -356,12 +356,21 @@ class ProfileEvidence(unittest.TestCase):
 
         battle = example("targeting", 1)["battle"]
         battle.update(orders=2000, providerTargets=1000, fallbackScans=1000)
-        trial(battle=battle)
+        trial(battle=battle, invalidSeeker=2, invalidTarget=5, predicateVeto=1, invalidated=8,
+              sampledHeapBytes=410000, processCpuSeconds=105)
         result = json.loads(compare())
         self.assertEqual(result["fallbackPercent"], {"single": 40, "ranked": 50})
         self.assertEqual(result["rankedMinusSingle"]["fallbackPercentagePoints"], 10)
         self.assertEqual(result["rankedMinusSingle"]["tickP95Ms"], 2)
         self.assertEqual(result["rankedMinusSingle"]["onePercentLowFps"], -3)
+        self.assertEqual(result["rankedMinusSingle"]["sampledHeapBytes"], 10000)
+        self.assertIsNone(result["rankedMinusSingle"]["processCpuSeconds"])
+        self.assertEqual(result["rankedMinusSingle"]["orders"], 500)
+        self.assertEqual(result["timedEmptyTicks"]["ranked"], dict(redeployment=0, casualties=0))
+        self.assertEqual(result["liveChecks"]["ranked"],
+                         dict(attemptedPairs=1008, targetLookups=1006, firstApplied=998,
+                              alternateApplied=2, attemptsPerOrder=0.504))
+        self.assertEqual(result["liveChecks"]["single"]["targetLookups"], 1002)
         self.assertTrue(result["alternateObserved"])
         trial(alternateApplied=0)
         self.assertFalse(json.loads(compare())["alternateObserved"])

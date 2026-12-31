@@ -181,6 +181,18 @@ final class HostedMidRoundQuit {
         return now - clearSince >= 40;
     }
 
+    boolean startWalk() {
+        var p = player();
+        idle(p);
+        check(clearSince >= 0 && marker.equals(p.getPersistentData().getString(KEY))
+                && p.gameMode.getGameModeForPlayer() == GameType.SURVIVAL, "walk_identity");
+        return HostedAdvance.begin(p, start, expectedMatch + 1);
+    }
+
+    boolean finishedWalk() {
+        return HostedAdvance.finished(player().serverLevel(), expectedMatch + 1);
+    }
+
     private static void check(boolean ok, String detail) {
         if (!ok) throw new IllegalStateException("Mid-round quit check failed at " + detail);
     }

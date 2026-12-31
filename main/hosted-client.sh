@@ -113,6 +113,8 @@ echo "::group::Menu accessibility frames for remote review"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --layouts "${layouts[@]}"
 echo "::endgroup::"
 grep -Fq 'BA_CLIENT PLAYER PASS scripted=true roles=NATO,EDC allyBlocked=2 enemyHurt=2 deaths=2 respawns=2 ticketCosts=1,0 duplicateKits=0' "$output/steps.log" || exit 1
+[[ $(grep -Fc 'BA_CLIENT DEATH tick=' "$output/steps.log") == 2 ]] ||
+  { echo "::error::Expected exactly the two scripted player deaths"; exit 1; }
 # A player-owned projectile and a matching server-side ammo change are both mandatory.
 require_shot() {
   local shot="BA_CLIENT GUNPLAY PASS weapon=$1 item=$2 role=$3 "
@@ -123,6 +125,14 @@ require_shot() {
     { echo "::error::Missing or duplicate projectile damage for $3 ($2)"; exit 1; }
   [[ $(grep -Fc "BA_CLIENT LANE restored role=$3" "$output/steps.log") == 1 ]] ||
     { echo "::error::Missing or duplicate shot scene cleanup for $3"; exit 1; }
+  awk -v role="$3" -v impact="$impact" '
+    index($0,impact) {hit=NR}
+    index($0,"BA_CLIENT LANE key role=" role " presses=1 pending=false screen=none health=") {press=NR; keys++}
+    index($0,"BA_CLIENT LANE paused role=" role " screen=BattlePauseScreen consumed=true client=true server=true health=") {pause=NR; pauses++}
+    index($0,"BA_CLIENT LANE serverReturn role=" role " tick=") && /samePlayer=true deaths=1[[:space:]]*$/ {back=NR; returns++}
+    index($0,"BA_CLIENT LANE restored role=" role " samePlayer=true paused=true offset=") {client=NR}
+    END {exit !(keys==1 && pauses==1 && returns==1 && hit>0 && hit<press && press<pause && pause<back && back<client)}
+  ' "$output/steps.log" || { echo "::error::Incomplete pause and return for $3"; exit 1; }
 }
 if [[ "$variant" == mods ]]; then
   require_shot tacz tacz:m4a1 NATO EDC
@@ -136,8 +146,9 @@ if [[ "$variant" == mods ]]; then
     /BA_CLIENT PROJECTILE PASS weapon=tacz item=tacz:ak47 role=EDC / {hit=NR}
     /BA_CLIENT RELOAD begin item=tacz:ak47 role=EDC / {start=NR; begins++}
     /BA_CLIENT RELOAD PASS item=tacz:ak47 role=EDC .* gained=[1-9][0-9]* presses=1 nativeState=true syntheticInput=true/ {pass=NR}
+    /BA_CLIENT LANE key role=EDC/ {press=NR}
     /BA_CLIENT LANE restored role=EDC/ {restored=NR}
-    END {exit !(begins==1 && shot>0 && shot<hit && hit<start && start<pass && pass<restored)}
+    END {exit !(begins==1 && shot>0 && shot<hit && hit<start && start<pass && pass<press && press<restored)}
   ' "$output/steps.log" || { echo "::error::Missing or out-of-order native EDC reload"; exit 1; }
   java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java \
     --reload "$output/1-GUNPLAY.png" "$output/1-RELOAD.png"
@@ -175,6 +186,23 @@ echo "::endgroup::"
 arrow_count=0
 if [[ "$variant" == standalone ]]; then arrow_count='[1-9][0-9]*'; fi
 [[ $(grep -Ec "BA_CLIENT MIDROUND paused tick=[1-9][0-9]+ allies=[1-4] enemies=[1-4] soldierArrows=${arrow_count}[[:space:]]*$" "$output/steps.log") == 1 ]] || exit 1
+[[ $(grep -Fc 'BA_CLIENT WALK PASS role=NATO botsPerSide=0 syntheticInput=true tickets=31,36 staleRedeploy=blocked regroup=cleared sectors=2 winner=NATO' "$output/steps.log") == 1 ]] || exit 1
+awk '
+  /BA_CLIENT MIDROUND PASS / {idle=NR}
+  /BA_CLIENT WALK begin match=7 role=NATO botsPerSide=0 tickets=31 spacing=32/ {start=NR; starts++}
+  /BA_CLIENT WALK inside sector=1 tickets=31 progress=/ {first=NR; visits++}
+  /BA_CLIENT WALK advance sector=2 tickets=36 regroup=true distance=/ {advance=NR; changes++}
+  /BA_CLIENT WALK inside sector=2 tickets=36 progress=/ {second=NR; visits++}
+  /BA_CLIENT WALK captured firstMovingTicks=[0-9]+ secondMovingTicks=[0-9]+ elapsedSeconds=[0-9]+/ {captured=NR; captures++}
+  /BA_CLIENT WALK PASS / {pass=NR}
+  /BA_CLIENT PASS compat=/ {done=NR}
+  END {exit !(starts==1 && visits==2 && changes==1 && captures==1 && idle>0 && idle<start &&
+              start<first && first<advance && advance<second && second<captured && captured<pass && pass<done)}
+' "$output/steps.log" || { echo "::error::Missing or out-of-order on-foot evidence"; exit 1; }
+echo "::group::Controlled NATO capture and advance"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java \
+  --walk "$output"/3-WALK_{FIRST,ADVANCE,SECOND,RESULT}.png
+echo "::endgroup::"
 navigation=()
 for image in 0-{OPTIONS,MOTION_ON,HUD_OFF,HUD_ON,RESTORED,VANILLA_OPTIONS,SETTINGS_BACK,PAUSED_AGAIN} \
              3-{QUIT_WORLD,RETURN_TITLE,VANILLA_TITLE,RESTORED_TITLE}; do
@@ -195,6 +223,6 @@ elif (( ${#casualty[@]} != 0 )) || grep -Fq 'BA_CLIENT RAGDOLL ' "$output/steps.
   echo "::error::Unexpected standalone ragdoll evidence"
   exit 1
 fi
-if [[ "$variant" == mods ]]; then expected_frames=75; else expected_frames=65; fi
+if [[ "$variant" == mods ]]; then expected_frames=79; else expected_frames=69; fi
 [[ ${#frames[@]} == "$expected_frames" ]] || { echo "::error::Unexpected frame count for $variant"; exit 1; }
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

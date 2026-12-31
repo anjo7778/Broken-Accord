@@ -1,6 +1,6 @@
 # Single-player performance comparison
 
-**One 60-second four-way group verified. Full M3 measurements pending.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
+**Two 60-second four-way comparisons completed. Full M3 measurements pending.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
 
 ## Why measure Lithium first
 
@@ -75,6 +75,23 @@ Both active variants admitted and completed 231 batches with one pending at each
 
 The combined variant had the shortest observed p95 tick and frame intervals. The baseline reached a later front and had the highest observed 1% low. Workloads varied and each configuration ran once. Keep both optimizers optional. No desktop throughput, supported size or repeatable improvement follows from this group.
 
+## Second verified short comparison
+
+[The comparison job on 34e4863](https://github.com/anjo7778/Broken-Accord/actions/runs/52961678273/job/163977219804) accepted all four windows in attempt 1. The [separate promotion check failed](https://github.com/anjo7778/Broken-Accord/actions/runs/52961678273/job/163977437875). These measurements belong to that revision only. Each fresh 8v8 Spectator run recorded 1,201 ticks after warmup on four visible processors with a 3,840 MiB heap, 720p software rendering and a 30 FPS cap. Lithium was 0.15.3+mc1.21.1. The targeting variants used one candidate and one task per batch, with a three-worker limit.
+
+| Variant | End sector | Orders | Provider / local scans | Tick p95 / p99 ms | Frame interval p95 / p99 ms | 1% low FPS | CPU s | Peak sampled heap bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Baseline](https://github.com/anjo7778/Broken-Accord/actions/runs/52961678273/job/163975767520) | 5 | 1,907 | 0 / 1,907 | 6.7 / 12.5 | 36.2 / 45.1 | 17.94 | 143.10 | 1,673,578,584 |
+| [Lithium](https://github.com/anjo7778/Broken-Accord/actions/runs/52961678273/job/163975767355) | 5 | 1,835 | 0 / 1,835 | 8.4 / 17.1 | 44.5 / 65.9 | 13.14 | 173.66 | 1,820,327,936 |
+| [Targeting](https://github.com/anjo7778/Broken-Accord/actions/runs/52961678273/job/163975767421) | 4 | 1,836 | 1,355 / 481 | 7.0 / 12.6 | 41.4 / 57.7 | 14.25 | 178.02 | 1,795,213,400 |
+| [Both](https://github.com/anjo7778/Broken-Accord/actions/runs/52961678273/job/163975767492) | 6 | 1,886 | 1,311 / 575 | 7.5 / 12.9 | 46.3 / 64.6 | 13.48 | 190.36 | 1,809,726,464 |
+
+No tick exceeded 50 ms. The four variants recorded 12, 52, 41 and 51 frame intervals over 50 ms respectively. Verified sector transfers occupied 80, 80, 60 and 82 measured ticks. The final transfer with both optimizers began two ticks before the measurement closed, with recovery observed outside the timed window. No casualty-only gap occurred.
+
+The targeting variants completed 231 and 228 batches respectively. Each peaked at one pending batch and one queued task. The longest sampled queue streak was one tick, with zero failures, rejections or expirations. Live checks rejected 123 seekers and 285 targets with targeting alone, then 113 seekers and 280 targets with both. Neither run recorded a range failure or predicate veto. A different candidate could help when a target disappears. It cannot restore a missing seeker.
+
+The baseline had the shortest p95 tick and frame times in this group. The earlier group favored the combination on those metrics. Sector progress, order volume and runner load can differ. The groups also used different revisions. Keep both optimizers optional and measure alternate candidates separately before changing defaults.
+
 ### Ranked diagnostic follow-up
 
 [Both headless configurations passed](TUNING.md#headless-checks-for-hq). To isolate candidate count in the integrated client, run two fresh jobs on the same hosted image, SHA, workflow run and attempt. Use `bash performance/ci/spectator.sh targeting` in each with `BA_PROFILE_CANDIDATES=1` and `BA_PROFILE_CANDIDATES=3` respectively. Keep grid and adaptive splitting off. Upload each job's `evidence/spectator-targeting/` separately, e.g. as `ranked-1-<attempt>` and `ranked-3-<attempt>`. A dependent job uses the same checkout to compare the two directories.
@@ -84,6 +101,8 @@ python3 -B performance/ci/compare-spectators.py --ranked-pair "$single_dir" "$ra
 ```
 
 Each directory contains its own `trace.log` and `validation.log`. The comparator revalidates both samples for the expected candidate counts and the same observed conditions. It rejects mixed attempts and reused samples. The output keeps both full observations and reports the difference (three minus one) in frame and tick percentiles, 1% low FPS and the percentage of orders needing a local search. `alternateObserved=false` means the trial did not exercise an alternate application. An alternate can be applied without an order using it. Compare Main's fallback scans per order directly, along with the fronts reached, rejection reasons, CPU, memory and backlog. Different battle outcomes and host contention can affect a single pair. Preserve the default of one candidate pending replicated evidence.
+
+Use `liveChecks` to interpret the extra server-thread work. Each application or invalidation counts as an attempted pair. A failed seeker check skips the target lookup. Repeated checks can involve the same actor, and a candidate skipped after success counts nowhere. The ratio of attempts to Main's orders can exceed one. Compare it with the fallback percentage, measured empty ticks, process CPU seconds and sampled heap. A missing CPU measurement leaves the paired difference null.
 
 Keep the ordinary four-way comparison separate. For a future four-way ranked group, Integration must set `BA_PROFILE_CANDIDATES=3` in both the short matrix and its comparator. The validator reconciles [live rejection reasons and alternate applications](API.md#live-validation-counters) against aggregate totals. A provider missing these evidence keys is ineligible for this observer. The original gameplay bridge still works. Retain the original comparison artifacts.
 

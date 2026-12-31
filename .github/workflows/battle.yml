@@ -278,6 +278,66 @@ jobs:
           path: comparison.json
           retention-days: 14
           if-no-files-found: error
+  ranked-spectator:
+    # Optional diagnostic after both clients pass. Keep the normal baseline and promotion independent.
+    needs: [client, reconcile]
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[ranked-pair]') &&
+      !contains(github.event.head_commit.message, '[spectator-comparison]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        candidates: [1, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0
+      - name: Observe targeting alone in a fresh 60-second window
+        env:
+          BA_PROFILE_CANDIDATES: ${{ matrix.candidates }}
+        run: bash performance/ci/spectator.sh targeting
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ranked-${{ matrix.candidates }}-${{ github.run_attempt }}
+          path: evidence/spectator-targeting/
+          retention-days: 14
+          if-no-files-found: error
+  compare-ranked:
+    needs: ranked-spectator
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ranked-[13]-${{ github.run_attempt }}
+          path: samples
+      - name: Revalidate the single and ranked targeting samples from this attempt
+        shell: bash
+        run: |
+          python3 -B performance/ci/compare-spectators.py --ranked-pair \
+            samples/ranked-{1,3}-"$GITHUB_RUN_ATTEMPT" | tee ranked-comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ranked-comparison-${{ github.run_attempt }}
+          path: ranked-comparison.json
+          retention-days: 14
+          if-no-files-found: error
   reconcile:
     needs: verify
     runs-on: ubuntu-latest

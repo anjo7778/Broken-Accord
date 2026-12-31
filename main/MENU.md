@@ -53,7 +53,7 @@ For each visible frame supply the current dimension, `MapLayout.map()`, the loca
 
 The HUD shows the server’s rounded-up 3D distance to the sector center. The map reports a horizontal distance to the **edge**. At the first anchor on flat terrain the second anchor is 32 blocks away and its six-block zone begins 26 blocks away. A player directly above it can still be outside because capture permits a vertical difference of at most four blocks. Only the server’s `inside` flag establishes arrival.
 
-The hosted driver requires `BA_CLIENT MAP PASS deployments=3 respawns=2 stops=3 rendered=false` after exercising three roles, both player respawns and all three manual stops. These checks use actual menu replies and local poses with a 320×240 layout. The separate synthetic renderer job uses controlled snapshots. Both checks leave the live overlay and an on-foot transition between sectors for a later graphical trial.
+The hosted driver requires `BA_CLIENT MAP PASS deployments=3 respawns=2 stops=3 rendered=false` after exercising three roles, both player respawns and all three manual stops. These checks use actual menu replies and local poses with a 320×240 layout. The separate synthetic renderer job uses controlled snapshots. The [on-foot trial](#controlled-on-foot-advance) checks the adapter at a real front change. The live map overlay remains disabled.
 
 ## GitHub-hosted graphical check
 
@@ -87,7 +87,7 @@ The [gunplay helper](../gunplay/src/clientSmoke/java/org/brokenaccord/smoke/gunp
 
 The [projectile observer](../projectile-checks/src/clientSmoke/java/org/brokenaccord/smoke/projectile/HostedProjectileChecks.java) checks the same shot against an isolated opposing soldier. After the respawn and placement checks, the hosted [shot scene](src/clientSmoke/java/org/brokenaccord/HostedShotScene.java) moves the player sideways about 48 blocks in the disposable flat world while keeping the current view direction. It creates one full-health soldier from the same battle, outside the scored roster, on a temporary half-block stand four blocks ahead. The stand aligns the torso with a level shot. The soldier receives no orders, scripted damage or health changes. The two regular squads keep fighting.
 
-A separate PROJECTILE pass requires the trigger, player, projectile and target to match a real collision and measured health loss. The launcher also requires a LANE restoration for each shot. The fixture removes its target and stand and returns the player before the menu opens. Errors also request cleanup. This controlled shot cannot establish combat accuracy, physical input or kills.
+A separate PROJECTILE pass requires the trigger, player, projectile and target to match a real collision and measured health loss. The launcher also requires a LANE restoration for each shot. The fixture retires its target and stand after the hit. Errors also request cleanup. This controlled shot cannot establish combat accuracy, physical input or kills.
 
 ### Native player reload
 
@@ -96,6 +96,10 @@ In the modded EDC leg, the [reload observer](../reload/src/clientSmoke/java/org/
 NATO retains its full reserve through the EDC inventory check. This test covers one partially loaded AK-47. Empty reloads, animations, physical controls and soldier reloads remain separate questions. The standalone run rejects reload output.
 
 ### Settings, world exit and title navigation
+
+The [modded MENU failure](https://github.com/anjo7778/Broken-Accord/actions/runs/52962380863/job/163978122590) ended on a death screen after a three-minute wait. That trace did not establish when the player died or whether the key was consumed. The revised driver keeps the player in the isolated lane through shot verification and any reload. With the same living player, clear screen and no pending action, it sends a single Battle menu binding click before the normal UI listener in the same client tick. Both the client and the integrated server must pause on the battle menu. Only then does the server restore the player. The driver requires the same living character back within 0.1 blocks of the original position before continuing. It never grants immunity or retries the key.
+
+The two lane transitions have separate ten-second limits. The driver records screen changes, pending actions, server and client health, return offset and death ticks. Each regular client must have exactly two player deaths across the entire run and one ordered pause and return for each verified shot. The menu step also fails on an unexpected death or a wait over fifteen seconds.
 
 The NATO menu trial toggles reduced motion and the battle HUD, reads the four writes from the disposable config directory and restores the defaults. It opens Minecraft settings, clicks Done and Back and compares the paused battle with its original role, objective, deployment revision, inventory space, settings and route. After the spectator replay the driver opens Minecraft's pause menu, clicks Save and Quit and requires a stopped integrated server, a detached client and a saved level.dat. It switches from the Broken Accord title to the standard title and back. Twelve BA_NAV frames cover these steps. The [packaged observer](packaged/README.md) separately checks a between-round reopen.
 
@@ -113,11 +117,19 @@ Require one each of `BA_CLIENT COMMANDS PASS`, `BA_CLIENT PREFLIGHT PASS`, `BA_C
 
 The hosted launcher requires one player pass and five `BA_CLIENT SUMMARY` entries. On the integrated server thread, `BrokenAccord.lastRound(ServerLevel)` returns an immutable summary scoped to the last finished battle in that level. It is unavailable during play or after reset. Match IDs agree with `profileCounters`. A manual stop has winner NONE. Each report includes distinct slots deployed, eligible player deaths, the subset attributed to opposing soldiers, and counts of tracked live soldiers or arrows that resisted discard across front changes and final cleanup. Rifle fallback and targeting bridge failure counts are separate from normal local scans. Provider-internal errors need the provider's own statistics. These observations alone do not establish a packaged endurance run.
 
+### Controlled on-foot advance
+
+After the active quit test has returned to title, the [on-foot trial](src/clientSmoke/java/org/brokenaccord/smoke/HostedAdvance.java) reopens the same disposable save. It verifies the saved owner and idle setup, finds a clear loaded lane and places the player at two anchors 32 blocks apart for `/ba sector 6`. It starts a zero-bot match with 31 tickets and 120 seconds per sector. The player joins NATO with existing equipment. This separates movement and scoring from combat and random casualties.
+
+From the deployment point 13 blocks behind the first objective, only the simulated Forward key drives movement. The driver requires multiple movement ticks and partial capture progress inside each circle. At the first capture, the player must stay behind while the server advances the front and raises tickets to 36. A redeployment request using the first sector's preview must be rejected. The map adapter must report a new objective and regroup guidance, clear the guidance on arrival and forget the route at results. The test displays the ordinary HUD. It does not enable a tactical map.
+
+Four `BA_WALK` previews cover first capture, the new objective, second capture and the result screen. Check the HUD and ticket counts visually. The trial requires a NATO win, both sectors taken, at least 24 NATO player seconds, no bot deployments or player deaths, a clean summary and a return to title. Require one `BA_CLIENT WALK PASS` between the mid-round and final client pass markers. This is a separate scripted result outside the five main summaries. It does not establish player movement under enemy fire, physical input or combat balance.
+
 ### Spectator flight and replay
 
 After the three manual stops the hosted driver uses the demo world's command permission to switch its own player to Spectator mode. The gameplay menus never change modes. The driver types 10 seconds per sector in setup, deploys as a spectator and checks its first camera position against the actual sector center. It holds the Jump binding until the camera rises at least one block. Both battles run to a natural result with the same route and settings. Replay requires another deployment confirmation and a fresh server revision. Returning to the world must leave the spectator mode intact.
 
-The launcher requires the observer pass and nine further frames, including both result screens. Both clients require 64 common UI and gameplay PNGs plus steps.log. Standalone adds one bow frame for 65 total. The modded client adds two rifle frames, one reload frame and eight casualty frames for 75 total. The observer uses the same Quick demo session and tests gameplay only. The Performance diagnostic uses a separate world, observer and runner.
+The launcher requires the observer pass and nine further frames, including both result screens. Both clients require 68 common UI and gameplay PNGs including the four on-foot frames, plus steps.log. Standalone adds one bow frame for 69 total. The modded client adds two rifle frames, one reload frame and eight casualty frames for 79 total. The observer uses the same Quick demo session and tests gameplay only. The Performance diagnostic uses a separate world, observer and runner.
 
 The regular modded replay begins checking the spectator camera after 150 ms of unobstructed world view. The driver waits for the centered position and 38° pitch. It arms the sampler before reading the opening HUD frame and saves that frame as a PNG after sampling. This keeps compression out of the opening exchange. The initial flight and standalone replay use a one-second dwell. Both rounds retain ten-second sector clocks.
 
