@@ -5,15 +5,18 @@ set -euo pipefail
 variant=${1:?expected standalone or mods}
 [[ "$variant" == standalone || "$variant" == mods ]]
 mode=${2:-stationary}
-[[ "$mode" == stationary || "$mode" == pair ]]
+[[ "$mode" == stationary || "$mode" == pair || ( "$mode" == bow && "$variant" == standalone ) ]]
+export BA_LANE_SCENE="$mode"
 export BA_LANE_HOME
 BA_LANE_HOME=$(mktemp -d "${RUNNER_TEMP:?}/ba-lane-XXXXXXXX")
 out="$PWD/evidence/lane-$variant"
 if [[ "$mode" == pair ]]; then out="$PWD/evidence/lane-pair-$variant"; fi
+if [[ "$mode" == bow ]]; then out="$PWD/evidence/lane-bow-standalone"; fi
 mkdir -p "$PWD/evidence"
 mkdir "$out"
 args=(-PbaLaneTrial)
 if [[ "$mode" == pair ]]; then args+=(-PbaLanePair); fi
+if [[ "$mode" == bow ]]; then args+=(-PbaLaneBow); fi
 if [[ "$variant" == mods ]]; then
   bash ci/mods.sh
   args+=("-PcompatDir=$RUNNER_TEMP/compat")
@@ -25,6 +28,7 @@ rc=0
 ) 2>&1 | tee "$BA_LANE_HOME/launch.log" | awk '
   match($0, /BA_LANE (START|HOLD|PASS|INCOMPLETE) [A-Za-z0-9_=. ]+$/) {print substr($0,RSTART); fflush()}
   match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|CONTACT|UNKNOWN|AUDIT) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
+  match($0, /BA_BOW (START|DECISION|FRAME|CONTACT|SHOT|PASS) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   /All 6 required tests passed/ {print "BA_LANE TESTS count=6"}
   /All 7 required tests passed/ {print "BA_LANE TESTS count=7"}
   /^BA_GAME_TEST PASS / {print "BA_LANE BASELINE bots"}
@@ -42,7 +46,8 @@ import sys
 lines = Path(sys.argv[1]).read_text().splitlines()
 rifle = sys.argv[2] == "mods"
 pair = sys.argv[3] == "pair"
-for marker in ("TESTS count=" + ("7" if pair else "6"), "BASELINE bots", "BASELINE lifecycle", "BASELINE volley", "LAUNCH oom=0"):
+bow = sys.argv[3] == "bow"
+for marker in ("TESTS count=" + ("7" if pair or bow else "6"), "BASELINE bots", "BASELINE lifecycle", "BASELINE volley", "LAUNCH oom=0"):
     if lines.count("BA_LANE " + marker) != 1:
         raise SystemExit("Missing or duplicate " + marker)
 
@@ -75,6 +80,70 @@ for side in ("NATO", "EDC"):
         raise SystemExit("Expected a tracked bow projectile for " + side)
 if len(matches) != 2:
     raise SystemExit("Expected two independent matches")
+
+if bow:
+    data = [line.split()[1:] for line in lines if line.startswith("BA_BOW ")]
+    def take(kind, seq=None):
+        if not data or data[0][0] != kind:
+            raise SystemExit("Missing bow record " + kind)
+        fields = dict(v.split("=", 1) for v in data.pop(0)[1:])
+        if seq is not None and int(fields["seq"]) != seq:
+            raise SystemExit("Incorrect bow sequence")
+        return fields
+
+    opening = take("START")
+    if (opening["match"] in matches or int(opening["match"]) < 1 or opening["attempts"] != "16"
+            or opening["window"] != "5" or len({opening[k] for k in ("shooter", "ally", "target", "spare")}) != 4):
+        raise SystemExit("Invalid short bow setup")
+    counts = [[0, 0, 0], [0, 0, 0]]
+    arrows = set()
+    for seq in range(1, 17):
+        arm = (seq - 1) % 2
+        d = take("DECISION", seq)
+        if not (d["action"] == "CLEAR" and d["reason"] == "LANE_CLEAR" and d["shooter"] == "0,0,0"
+                and d["ally"] == "77,0,-1819" and d["target"] == ("93,0,-535", "171,0,-985")[arm]):
+            raise SystemExit("Missing exact bow geometry")
+        contacts = enemy = 0
+        removed = False
+        for age in range(6):
+            while data and data[0][0] == "CONTACT":
+                c = take("CONTACT", seq)
+                if not age or removed or int(c["age"]) != age or c["id"] != arrow:
+                    raise SystemExit("Contact outside bow flight")
+                if c["victim"] == opening["ally"] and c["canceled"] == "true":
+                    contacts += 1
+                elif c["victim"] == opening["target"] and c["canceled"] == "false":
+                    enemy += 1
+                elif c["victim"] != opening["shooter"] or c["canceled"] != "false":
+                    raise SystemExit("Unattributed bow contact")
+            f = take("FRAME", seq)
+            if age == 0:
+                arrow = f["id"]
+                if arrow in arrows or f["velocity"] == "0,0,0" or f["removed"] != "false":
+                    raise SystemExit("Missing independent live arrow")
+                arrows.add(arrow)
+            if not (arrow == f["id"] and int(f["age"]) == age and f["removed"] in ("true", "false")
+                    and (f["removed"] == "true" or not removed and int(f["ticks"]) == age)):
+                raise SystemExit("Incomplete bow flight")
+            removed = f["removed"] == "true"
+            for field, n in (("pos", 3), ("velocity", 3), ("targetBox", 6), ("allyBox", 6)):
+                if len(list(map(int, f[field].split(",")))) != n:
+                    raise SystemExit("Incomplete bow pose")
+        end = take("SHOT", seq)
+        if not (end["id"] == arrow and end["frames"] == "6" and int(end["contacts"]) == contacts
+                and int(end["enemy"]) == enemy and (int(end["damageMilli"]) > 0) == (enemy > 0)):
+            raise SystemExit("Bow outcome mismatch")
+        counts[arm][0] += contacts
+        counts[arm][1] += enemy
+        counts[arm][2] += int(enemy > 0)
+    finish = take("PASS")
+    if not (finish["match"] == opening["match"] and finish["samples"] == "16" and not data
+            and finish["failures"] == "0" and finish["cleaned"] == "true"
+            and [int(finish[k]) for k in ("contacts", "enemy", "damaging")] == list(map(sum, zip(*counts)))):
+        raise SystemExit("Bow comparison totals or cleanup failed")
+    for name, (contacts, enemy, damaging) in zip(("near", "far"), counts):
+        print(f"BA_BOW REVIEW arm={name} attempts=8 contacts={contacts} enemy={enemy} damaging={damaging}")
+    print("BA_BOW VERIFIED shots=16 frames=96 cleaned=true")
 
 if pair:
     def records(kind):

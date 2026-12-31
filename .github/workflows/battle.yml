@@ -658,6 +658,35 @@ jobs:
           path: evidence/lane-pair-${{ matrix.variant }}/steps.log
           retention-days: 14
           if-no-files-found: error
+  lane-bow:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[lane-bow]') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compare live bow flights at two allied crossing angles
+        run: |
+          bash -n main/hosted-lane.sh
+          bash main/hosted-lane.sh standalone bow
+          grep -Fx 'BA_BOW VERIFIED shots=16 frames=96 cleaned=true' evidence/lane-bow-standalone/steps.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lane-bow-standalone-${{ github.run_attempt }}
+          path: evidence/lane-bow-standalone/steps.log
+          retention-days: 14
+          if-no-files-found: error
   squad-trial:
     # Run one opt-in size. Keep the smaller trial if both markers appear.
     if: >-

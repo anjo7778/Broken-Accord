@@ -108,6 +108,12 @@ if (laneTrial) {
         }
     }
     sourceSets.main.java.srcDir 'src/laneTrial/java'
+    if (providers.gradleProperty('baLaneBow').isPresent()) {
+        if (compatDir.isPresent() || providers.gradleProperty('baLanePair').isPresent()
+                || System.getenv('BA_LANE_SCENE') != 'bow')
+            throw new GradleException('Use the standalone short bow profile only')
+        sourceSets.main.java.srcDir 'src/laneBow/java'
+    }
     if (providers.gradleProperty('baLanePair').isPresent())
         sourceSets.main.java.srcDir 'src/lanePair/java'
 }
