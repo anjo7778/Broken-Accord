@@ -47,6 +47,11 @@ public final class HostedLanePairAudit {
         final Projectile arrow;
         final Attempt shot;
         final List<String> prior = new ArrayList<>(8);
+        // Only for guarded arrows. Keep lifetime counters separate from the two-tick prefix.
+        final Map<UUID, Streak> repeats = new HashMap<>();
+        int firstTick = -1, lastTick = -1, firstAge, lastAge, streak, maxStreak, maxVictim;
+        int events, distinctTicks, later, intended;
+        long laterMilli;
         int count;
         boolean emitting;
 
@@ -78,6 +83,68 @@ public final class HostedLanePairAudit {
             add("CANCEL", " victim=" + victim.getUUID() + " canceled=true");
         }
 
+        void contact(Soldier victim, boolean distinct) {
+            if (distinct != !emitting) throw new IllegalStateException("Arrow contact boundary");
+            int tick = now();
+            if (distinct) {
+                cancel(victim);
+                firstTick = tick;
+                firstAge = arrow.tickCount;
+            }
+            if (++events > LIMIT || tick < lastTick || arrow.tickCount < lastAge)
+                throw new IllegalStateException("Arrow contact sequence");
+            if (lastTick != tick) {
+                distinctTicks++;
+                streak = lastTick == tick - 1 ? streak + 1 : 1;
+                maxStreak = Math.max(maxStreak, streak);
+            }
+            lastTick = tick;
+            lastAge = arrow.tickCount;
+            var same = repeats.computeIfAbsent(victim.getUUID(), ignored -> new Streak());
+            if (repeats.size() > 32) throw new IllegalStateException("Arrow victim overflow");
+            same.observe(tick);
+            maxVictim = Math.max(maxVictim, same.run);
+        }
+
+        void damageAfter(Soldier victim, net.minecraft.world.entity.Entity source, float amount) {
+            if (!emitting) return;
+            if (++later > 16 || !Float.isFinite(amount) || victim.side == shot.side
+                    || source instanceof Soldier shooter && !shot.shooter.equals(shooter.getUUID()))
+                throw new IllegalStateException("Unexpected post-cancel damage");
+            boolean target = victim.getUUID().equals(shot.target);
+            if (target) intended++;
+            int milli = Math.round(amount * 1000);
+            laterMilli += milli;
+            BrokenAccord.LOG.info("BA_LANE_PAIR LATER match={} seq={} projectile={} index={} tick={} actorAge={} contacts={} victim={} intended={} milli={} sourceMatches={}",
+                    match, shot.seq, arrow.getUUID(), later, now(), arrow.tickCount, events,
+                    victim.getUUID(), target, milli, source != null && source.getUUID().equals(shot.shooter));
+        }
+
+        private String exitPath(String cause) {
+            if (!cause.equals("LEAVE")) return "AUDIT_END";
+            // A deferred notification may have no useful caller. Never guess from the age alone.
+            return StackWalker.getInstance().walk(stack -> stack.limit(64).map(f -> {
+                String name = f.getMethodName();
+                if (f.getClassName().equals(Battle.class.getName())) {
+                    if (name.equals("release")) return "BATTLE_RELEASE";
+                    if (name.startsWith("lambda$tick$") && arrow.tickCount > 100) return "BATTLE_EXPIRY";
+                }
+                if (f.getClassName().equals("net.minecraft.world.entity.projectile.AbstractArrow")
+                        && name.equals("onHitEntity")) return "ARROW_ENTITY";
+                return "";
+            }).filter(label -> !label.isEmpty()).findFirst().orElse("UNKNOWN"));
+        }
+
+        void report(String cause) {
+            var reason = arrow.getRemovalReason();
+            BrokenAccord.LOG.info("BA_LANE_PAIR LIFETIME match={} seq={} projectile={} first={} last={} firstActorAge={} lastActorAge={} events={} ticks={} victims={} streak={} sameVictim={} later={} intended={} milli={} stop={} actorAge={} cause={} removed={} reason={} path={} closed={}",
+                    match, shot.seq, arrow.getUUID(), firstTick, lastTick, firstAge, lastAge, events,
+                    distinctTicks, repeats.size(), maxStreak, maxVictim, later, intended, laterMilli, now(),
+                    arrow.tickCount, cause, arrow.isRemoved(), reason == null ? "NONE" : reason.name(),
+                    exitPath(cause), battle.closed);
+            repeats.clear();
+        }
+
         void emit(String row) {
             historyRows++;
             BrokenAccord.LOG.info("BA_LANE_PAIR HISTORY {}", row);
@@ -85,6 +152,7 @@ public final class HostedLanePairAudit {
 
         void finish(String cause) {
             historiesEnded++;
+            if (emitting) report(cause);
             if (emitting) BrokenAccord.LOG.info(
                     "BA_LANE_PAIR HISTORY_END match={} seq={} projectile={} tick={} count={} cause={}",
                     match, shot.seq, arrow.getUUID(), now(), count, cause);
@@ -94,8 +162,17 @@ public final class HostedLanePairAudit {
     private final Set<UUID> contacted = new HashSet<>();
     private final Map<UUID, List<Hold>> pending = new HashMap<>();
 
+    private static final class Streak {
+        int last = -1, run;
+        void observe(int tick) {
+            if (last == tick) return;
+            run = last == tick - 1 ? run + 1 : 1;
+            last = tick;
+        }
+    }
     private static final class Attempt {
         final UUID shooter, target;
+        final Side side;
         final int seq, tick;
         LaneSample sample;
         LaneDecision decision;
@@ -109,6 +186,7 @@ public final class HostedLanePairAudit {
 
         Attempt(Soldier actor, int seq, int tick) {
             shooter = actor.getUUID();
+            side = actor.side;
             target = actor.getTarget() == null ? null : actor.getTarget().getUUID();
             this.seq = seq;
             this.tick = tick;
@@ -326,6 +404,7 @@ public final class HostedLanePairAudit {
         var history = histories.get(arrow.getUUID());
         if (history != null) history.add("DAMAGE", " victim=" + victim.getUUID()
                 + " milli=" + Math.round(event.getNewDamage() * 1000));
+        if (history != null) history.damageAfter(victim, event.getSource().getEntity(), event.getNewDamage());
         if (flight == null || !flight.shot.near) return;
         var a = flight.shot;
         if (!(event.getSource().getEntity() instanceof Soldier shooter) || shooter.battle != battle
@@ -368,7 +447,7 @@ public final class HostedLanePairAudit {
         if (contacted.size() >= LIMIT) throw new IllegalStateException("Lane contact overflow");
         boolean distinct = contacted.add(projectile);
         var history = histories.get(projectile);
-        if (distinct && history != null) history.cancel(victim);
+        if (history != null) history.contact(victim, distinct);
         var a = flight.shot;
         FriendlyBody body = null;
         if (a.sample != null) for (var candidate : a.sample.bodies()) {
