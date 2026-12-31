@@ -17,6 +17,8 @@ final class BattleButton extends AbstractButton {
     private final Consumer<Component> blocked;
     private Component reason;
     private boolean selected;
+    private boolean primary;
+    private boolean quiet;
     private Role mark = Role.NONE;
 
     BattleButton(int x, int y, int width, Component label, Runnable action, Consumer<Component> blocked) {
@@ -27,6 +29,18 @@ final class BattleButton extends AbstractButton {
 
     BattleButton mark(Role role) {
         mark = role;
+        return this;
+    }
+
+    /** The page's main action. Loses its emphasis while blocked. */
+    BattleButton primary() {
+        primary = true;
+        return this;
+    }
+
+    /** Plain text until pointed at or focused, for navigation lists over the scene. */
+    BattleButton quiet() {
+        quiet = true;
         return this;
     }
 
@@ -50,18 +64,29 @@ final class BattleButton extends AbstractButton {
         int y = getY();
         int right = x + getWidth();
         int bottom = y + getHeight();
-        g.fill(x, y, right, bottom, isHoveredOrFocused() ? 0xFF343A40 : 0xE0262A2E);
-        if (selected) g.fill(x, y, x + 3, bottom, BattleTheme.AMBER);
-        g.renderOutline(x, y, getWidth(), getHeight(), isFocused() ? BattleTheme.AMBER : BattleTheme.LINE);
+        boolean strong = primary && reason == null;
+        boolean lively = isHoveredOrFocused();
+        if (strong) g.fill(x, y, right, bottom, lively ? 0xFFFFCB69 : BattleTheme.AMBER);
+        else if (lively || selected) g.fill(x, y, right, bottom, lively ? 0xF0343A40 : 0xD8262A2E);
+        else if (!quiet) {
+            g.fill(x, y, right, bottom, 0xA0171B1E);
+            g.fill(x, bottom - 1, right, bottom, 0x60F3EDE0);
+        }
+        if (selected || quiet && lively) g.fill(x, y, x + 3, bottom, BattleTheme.AMBER);
+        // An amber outline would vanish on the amber button, so focus is white there.
+        if (isFocused()) {
+            g.renderOutline(x, y, getWidth(), getHeight(), strong ? 0xFFFFFFFF : BattleTheme.AMBER);
+            if (strong) g.renderOutline(x + 1, y + 1, getWidth() - 2, getHeight() - 2, BattleTheme.SOLID);
+        }
 
         int start = x + 8;
         if (mark != Role.NONE) {
             BattleTheme.mark(g, mark, start, y + 5);
             start += 15;
         }
-        int color = reason == null ? BattleTheme.TEXT : 0xFF8E8A82;
+        int color = strong ? BattleTheme.SOLID : reason == null ? BattleTheme.TEXT : 0xFFA5A098;
         int textY = y + (getHeight() - 8) / 2;
-        if (font.width(getMessage()) <= right - 5 - start) g.drawString(font, getMessage(), start, textY, color, false);
+        if (font.width(getMessage()) <= right - 5 - start) g.drawString(font, getMessage(), start, textY, color, quiet);
         else renderScrollingString(g, font, getMessage(), start, y, right - 5, bottom, color);
     }
 

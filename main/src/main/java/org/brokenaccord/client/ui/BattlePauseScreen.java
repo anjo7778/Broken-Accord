@@ -22,7 +22,7 @@ public final class BattlePauseScreen extends BattleScreen {
 
     @Override protected void layout() {
         int x = left + 8;
-        int column = (right - left - 24) / 2;
+        int column = column(right - left < 400 ? 50 : 36);
         button(x, contentTop, column, BattleTheme.text("pause.resume", "Resume"), () -> go(null));
         redeploy = button(x, contentTop + 21, column, BattleTheme.text("pause.redeploy", "Redeploy"), this::redeploy);
         supply = button(x, contentTop + 42, column, BattleTheme.text("pause.supply", "Collect kit"),

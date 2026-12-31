@@ -56,6 +56,16 @@ for row in rows:
     print("BA_LAUNCH_ERROR hints=" + row.partition(" hints=")[2])
 PY
 if (( rc != 0 )) || ! grep -Fq "BA_CLIENT PASS compat=$compat roles=NATO,EDC,HUD stops=3" "$output/steps.log"; then
+  # Keep partial evidence even when the initial Home, a model or a layout failed.
+  layouts=("$output"/access-*.png)
+  if (( ${#layouts[@]} )); then
+    echo "::group::Menu layouts captured before failure"
+    for (( offset=0; offset<${#layouts[@]}; offset+=160 )); do
+      java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java \
+        --partial-layouts "${layouts[@]:offset:160}" || echo "::warning::Incomplete menu frame previews"
+    done
+    echo "::endgroup::"
+  fi
   # A later failure must not hide earlier rendered weapon evidence. Only review
   # the two known filenames, independently, and preserve the original job failure.
   for shot in "$output/0-GUNPLAY.png" "$output/1-GUNPLAY.png"; do
@@ -105,19 +115,43 @@ awk '
   /BA_CLIENT ACCESS / && !access {access=NR}
   END {exit !(passes==1 && pages==6 && editor>0 && editor<access)}
 ' "$output/steps.log" || { echo "::error::Expected all six editor pages before accessibility checks"; exit 1; }
-grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=24 cancellations=12 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
+grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=165 cancellations=13 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
+issued=minecraft:bow
+if [[ "$variant" == mods ]]; then issued=tacz:m4a1; fi
+[[ $(grep -Fc "BA_CLIENT ACCESS selected=NATO inspected=EDC submitted=NATO issued=$issued" "$output/steps.log") == 1 ]] ||
+  { echo "::error::Missing or duplicate issued weapon confirmation"; exit 1; }
 grep -Fq 'BA_CLIENT ACCESS UNSUPPORTED 1280x720-g4 calculatedMax=3 separateCase=1920x1080-g4' "$output/steps.log" || exit 1
-layouts=()
+first="$output/access-1280x720-g2-firsthome.png"
+[[ -s "$first" && $(grep -Fc 'BA_CLIENT FIRST_HOME width=1280 height=720 scale=2' "$output/steps.log") == 1 ]]
+layouts=("$first")
 for size in 1280x720-g2 1280x720-g3 1920x1080-g4 1280x960-g2 1280x960-g3 1280x960-g4; do
   for pass in title world; do
     grep -Fq "BA_CLIENT ACCESS checked=$pass case=$size back=true escape=true" "$output/steps.log" || exit 1
   done
-  for page in title play setup deploy; do
+  grep -Fq "BA_CLIENT ACCESS weapons case=$size spectatorHidden=true edcBack=true natoEscape=true slotFocus=true" "$output/steps.log" || exit 1
+  [[ $(grep -Fc "BA_CLIENT ACCESS model case=$size " "$output/steps.log") == 18 ]] || exit 1
+  [[ $(grep -Fc "BA_CLIENT ACCESS terrain case=$size " "$output/steps.log") == 3 ]] || exit 1
+  for side in NATO EDC; do
+    expected=minecraft:bow
+    if [[ "$variant" == mods ]]; then
+      if [[ "$side" == NATO ]]; then expected=tacz:m4a1; else expected=tacz:ak47; fi
+    fi
+    [[ $(grep -Fc "BA_CLIENT ACCESS preview case=$size side=$side id=$expected detached=true " "$output/steps.log") == 1 ]] || exit 1
+  done
+  for page in title still stillagain play setup soldiernato soldiernatokey soldiernatodrag soldiernatoreset spectate soldieredc soldieredckey soldieredcdrag soldieredcreset weaponedc weaponedckey weaponedctilt weaponedcdrag weaponedcreset weaponnato weaponnatokey weaponnatotilt weaponnatodrag weaponnatoreset slotback world slotescape; do
     [[ -s "$output/access-$size-$page.png" ]] || { echo "::error::Missing access-$size-$page.png"; exit 1; }
     layouts+=("$output/access-$size-$page.png")
   done
 done
+terrain=()
+for page in terrainsetup terraindeploy; do
+  [[ $(grep -Fc "BA_CLIENT TERRAIN page=$page " "$output/steps.log") == 1 ]]
+  [[ -s "$output/access-1280x720-g2-$page.png" ]]
+  terrain+=("$output/access-1280x720-g2-$page.png")
+done
+[[ $(grep -Fc "BA_CLIENT TERRAIN PASS frames=2 restored=true distance=5 earlyWrites=0 extraCancel=1" "$output/steps.log") == 1 ]]
 echo "::group::Menu accessibility frames for remote review"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${terrain[@]}"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --layouts "${layouts[@]}"
 echo "::endgroup::"
 grep -Fq 'BA_CLIENT PLAYER PASS scripted=true roles=NATO,EDC allyBlocked=2 enemyHurt=2 deaths=2 respawns=2 ticketCosts=1,0 duplicateKits=0' "$output/steps.log" || exit 1
@@ -251,6 +285,6 @@ elif (( ${#casualty[@]} != 0 )) || grep -Fq 'BA_CLIENT RAGDOLL ' "$output/steps.
   echo "::error::Unexpected standalone ragdoll evidence"
   exit 1
 fi
-if [[ "$variant" == mods ]]; then expected_frames=79; else expected_frames=69; fi
+if [[ "$variant" == mods ]]; then expected_frames=220; else expected_frames=210; fi
 [[ ${#frames[@]} == "$expected_frames" ]] || { echo "::error::Unexpected frame count for $variant"; exit 1; }
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

@@ -19,10 +19,18 @@ public final class BattleResultScreen extends BattleScreen {
         else if (played == Role.SPECTATE) draft.side = Action.SPECTATE;
     }
 
+    @Override protected Backdrop backdrop() { return Backdrop.SQUAD; }
+
+    /** Height of the winner line, larger when the window allows. */
+    private int banner() { return contentBottom - contentTop < 200 ? 20 : 32; }
+
+    /** The summary keeps to the left on wide windows, so the scene stays visible beside it. */
+    private int room() { return right - left < 400 ? right - left - 16 : (right - left - 16) / 2; }
+
     @Override protected void layout() {
-        details = addRenderableWidget(new BattleTextBox(left + 8, contentTop + 20, right - left - 16,
-                contentBottom - contentTop - 20));
-        footer(0, 3, BattleTheme.text("result.replay", "Replay"), () -> go(new BattleDeployScreen(this, draft)));
+        details = addRenderableWidget(new BattleTextBox(left + 8, contentTop + banner(), room(),
+                contentBottom - contentTop - banner()));
+        footer(0, 3, BattleTheme.text("result.replay", "Replay"), () -> go(new BattleDeployScreen(this, draft))).primary();
         footer(1, 3, BattleTheme.text("result.setup", "Change setup"), () -> go(new BattleSetupScreen(this, draft)));
         footer(2, 3, BattleTheme.text("result.world", "Return to world"), () -> go(null));
     }
@@ -47,8 +55,13 @@ public final class BattleResultScreen extends BattleScreen {
         super.render(g, mouseX, mouseY, partialTick);
         Result result = view().result();
         if (result == null) return;
-        BattleTheme.mark(g, result.winner(), left + 8, contentTop + 3);
-        g.drawString(font, result.winner() == Role.NATO ? BattleTheme.text("result.nato", "NATO wins")
-                : BattleTheme.text("result.edc", "EDC wins"), left + 24, contentTop + 4, BattleTheme.color(result.winner()), false);
+        int banner = banner();
+        int scale = banner > 20 ? 2 : 1;
+        g.fill(left + 8, contentTop, left + 8 + room(), contentTop + banner - 2, BattleTheme.BACKING);
+        g.fill(left + 8, contentTop, left + 10, contentTop + banner - 2, BattleTheme.color(result.winner()));
+        BattleTheme.mark(g, result.winner(), left + 14, contentTop + (banner - 11) / 2);
+        BattleTheme.large(g, font, result.winner() == Role.NATO ? BattleTheme.text("result.nato", "NATO wins")
+                        : BattleTheme.text("result.edc", "EDC wins"), left + 30, contentTop + (banner - 2 - 8 * scale) / 2,
+                scale, room() - 28, BattleTheme.color(result.winner()));
     }
 }

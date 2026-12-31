@@ -1,12 +1,15 @@
 package org.brokenaccord.client.ui;
 
-import net.minecraft.Util;
+import com.mojang.math.Axis;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.util.Mth;
 import org.brokenaccord.BattleMenu.Role;
 
-/** Shared colors, wording helpers and original artwork drawn from rectangles. */
+/** Shared colors, wording helpers and small drawing helpers. */
 final class BattleTheme {
     private BattleTheme() {}
 
@@ -18,10 +21,17 @@ final class BattleTheme {
     static final int BLUE = 0xFF6BA6E0;
     static final int RED = 0xFFE8776D;
     static final int AMBER = 0xFFFFB32C;
+    /** Text backing over the scene. Dark enough for contrast, clear enough to keep the depth behind it. */
+    static final int BACKING = 0xC0101315;
 
     /** Readable before the main worker merges the translations. */
     static MutableComponent text(String key, String fallback, Object... args) {
         return Component.translatableWithFallback("brokenaccord.ui." + key, fallback, args);
+    }
+
+    static Component mode() { return text("mode.breakthrough", "Breakthrough"); }
+    static Component modeSummary() {
+        return text("mode.summary", "NATO attacks. EDC defends. Bots fight on both sides.");
     }
 
     static Component role(Role role) {
@@ -67,99 +77,53 @@ final class BattleTheme {
         }
     }
 
-    static void panel(GuiGraphics g, int left, int top, int right, int bottom) {
-        g.fill(left, top, right, bottom, PANEL);
-        contours(g, left, top, right, bottom);
-        g.renderOutline(left, top, right - left, bottom - top, LINE);
+    /**
+     * Enlarged text. Long translations shrink to the available room and are never cut off.
+     * Sizes land on whole screen pixels where they can, so letters keep even strokes.
+     */
+    static void large(GuiGraphics g, Font font, Component text, int x, int y, float scale, int room, int color) {
+        float fitted = Math.min(scale, Math.max(1, room) / (float) Math.max(1, font.width(text)));
+        float pixel = (float) Minecraft.getInstance().getWindow().getGuiScale();
+        float even = Mth.floor(fitted * pixel) / pixel;
+        if (even > 0) fitted = even;
+        g.pose().pushPose();
+        g.pose().translate(x, y + Math.round((scale - fitted) * 4), 0);
+        g.pose().scale(fitted, fitted, 1);
+        g.drawString(font, text, 0, 0, color, true);
+        g.pose().popPose();
     }
 
-    /** Faint map contours that stay below text contrast. */
-    static void contours(GuiGraphics g, int left, int top, int right, int bottom) {
-        int height = bottom - top;
-        for (int band = 0; band < 3; band++) {
-            for (int x = left; x < right; x += 4) {
-                double wave = Math.sin((x - left) * 0.021 + band * 0.7) * 0.06
-                        + Math.sin((x - left) * 0.049 + band) * 0.025;
-                int y = top + (int) (height * (0.52 + band * 0.13 + wave));
-                g.fill(x, y, Math.min(x + 4, right), y + 1, 0x16F3EDE0);
-            }
+    /** One line that scrolls only when it does not fit. */
+    static String shorten(Font font, String label, int room) {
+        if (font.width(label) <= room) return label;
+        return font.plainSubstrByWidth(label, Math.max(0, room - font.width("..."))) + "...";
+    }
+
+    /** Darkens one side for text and fades out toward the scene. */
+    static void scrim(GuiGraphics g, int top, int right, int bottom) {
+        int steps = 48;
+        for (int i = 0; i < steps; i++) {
+            float left = 1 - i / (float) steps;
+            int alpha = (int) (0xD8 * Math.min(1, left * left * 0.5F + left * 0.62F));
+            g.fill(right * i / steps, top, right * (i + 1) / steps, bottom, alpha << 24 | 0x0E1214);
         }
     }
 
-    /** Overcast road from the checkpoint to the village. No world is rendered. */
-    static void backdrop(GuiGraphics g, int width, int height) {
-        int horizon = height * 58 / 100;
-        float drift = BattleOptions.reducedMotion ? 0 : (Util.getMillis() % 3_600_000L) / 1000F;
-
-        g.fillGradient(0, 0, width, horizon, 0xFF636B70, 0xFFB7B5AC);
-        for (int band = 0; band < 6; band++) {
-            int span = width / 2 + band * width / 11;
-            int x = Math.floorMod((int) (band * 137 + drift * (band + 2)), width + span) - span;
-            int y = horizon * (band * 13 + 6) / 100;
-            g.fillGradient(x, y, x + span, y + 9 + band * 2, 0x08E2E0D8, 0x2CE2E0D8);
-        }
-
-        for (int x = 0; x < width; x += 4) {
-            int ridge = horizon - (int) (height * (0.08 + 0.035 * Math.sin(x * 0.013) + 0.018 * Math.sin(x * 0.041 + 1)));
-            g.fill(x, ridge, x + 4, horizon, 0xFF858B87);
-            int wood = horizon - (int) (height * (0.035 + 0.015 * Math.sin(x * 0.03 + 2) + 0.008 * Math.sin(x * 0.35)));
-            g.fill(x, wood, x + 4, horizon, 0xFF5E6660);
-        }
-        g.fillGradient(0, horizon, width, height, 0xFF555B50, 0xFF272A27);
-
-        int unit = Math.max(3, height / 60);
-        int village = width * 72 / 100;
-        house(g, village - unit * 9, horizon + unit, unit * 6, unit * 4, false);
-        house(g, village - unit * 2, horizon + unit, unit * 5, unit * 5, true);
-        house(g, village + unit * 5, horizon + unit, unit * 7, unit * 4, false);
-        house(g, village + unit * 14, horizon + unit * 2, unit * 6, unit * 5, false);
-
-        for (int y = horizon + unit; y < height; y += 2) {
-            double near = (y - horizon) / (double) Math.max(1, height - horizon);
-            int center = village + (int) (unit * 3 - near * width * 0.06);
-            int half = (int) (unit + near * width * 0.13);
-            g.fill(center - half, y, center + half, y + 2, 0xFF4A4B47);
-            if ((int) (near * 14) % 2 == 0) {
-                int stripe = Math.max(1, half / 24);
-                g.fill(center - stripe, y, center + stripe, y + 2, 0xFF9A978B);
-            }
-        }
-        checkpoint(g, width, height, unit);
+    /** Neutral photo backdrop with a lit floor, light enough to show dark metal. */
+    static void studio(GuiGraphics g, int width, int height, int horizon) {
+        g.fillGradient(0, 0, width, horizon, 0xFF56626A, 0xFFB4BAB6);
+        g.fillGradient(0, horizon, width, height, 0xFF8E9592, 0xFF333A3E);
+        g.fillGradient(0, horizon - 1, width, horizon + 12, 0x30FFFFFF, 0x00FFFFFF);
     }
 
-    private static void house(GuiGraphics g, int x, int base, int width, int height, boolean lit) {
-        g.fill(x, base - height, x + width, base, 0xFF4C4F4C);
-        for (int row = 0; row < width / 3; row++) {
-            g.fill(x - 1 + row, base - height - row, x + width + 1 - row, base - height - row + 1, 0xFF3A3937);
-        }
-        int pane = Math.max(2, width / 7);
-        int top = base - height * 2 / 3;
-        g.fill(x + pane, top, x + pane * 2, top + pane, lit ? 0xFFD9A648 : 0xFF2B2E2E);
-        g.fill(x + width - pane * 2, top, x + width - pane, top + pane, 0xFF2B2E2E);
-    }
-
-    private static void checkpoint(GuiGraphics g, int width, int height, int unit) {
-        int ground = height * 88 / 100;
-        int post = width * 52 / 100;
-        int end = width * 94 / 100;
-
-        g.fill(post - unit * 9, ground - unit * 14, post - unit * 2, ground, 0xFF33383A);
-        g.fill(post - unit * 10, ground - unit * 15, post - unit, ground - unit * 14, 0xFF24282A);
-        g.fill(post - unit * 8, ground - unit * 12, post - unit * 3, ground - unit * 8, 0xFF14181A);
-
-        g.fill(post, ground - unit * 7, post + unit, ground, 0xFF25292B);
-        for (int x = post, part = 0; x < end; x += unit * 4, part++) {
-            g.fill(x, ground - unit * 6, Math.min(x + unit * 4, end), ground - unit * 5,
-                    part % 2 == 0 ? 0xFFD8D2C4 : 0xFF9C4A42);
-        }
-        g.fill(end, ground - unit * 7, end + unit, ground, 0xFF25292B);
-
-        for (int row = 0; row < 3; row++) {
-            for (int bag = 0; bag < 5 - row; bag++) {
-                int x = end - unit * 14 + bag * unit * 4 + row * unit * 2;
-                int y = ground - row * unit * 2;
-                g.fill(x, y - unit * 2 + 1, x + unit * 4 - 1, y, row % 2 == 0 ? 0xFF6E6856 : 0xFF625D4D);
-            }
-        }
+    /** Straight bar between two points. */
+    static void bar(GuiGraphics g, float x1, float y1, float x2, float y2, int thick, int color) {
+        float dx = x2 - x1;
+        float dy = y2 - y1;
+        g.pose().pushPose();
+        g.pose().translate(x1, y1, 0);
+        g.pose().mulPose(Axis.ZP.rotation((float) Math.atan2(dy, dx)));
+        g.fill(0, -thick / 2, Math.round(Mth.sqrt(dx * dx + dy * dy)), thick - thick / 2, color);
+        g.pose().popPose();
     }
 }
