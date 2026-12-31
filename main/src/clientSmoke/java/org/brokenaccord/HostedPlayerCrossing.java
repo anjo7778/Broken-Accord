@@ -43,7 +43,7 @@ public final class HostedPlayerCrossing {
     private int completed;
     private boolean registered, stopping, checkingReplacement, checkStarted;
     private double previous;
-    private int steps;
+    private int steps, strideTick;
 
     // Server thread.
     private Battle battle;
@@ -176,7 +176,17 @@ public final class HostedPlayerCrossing {
 
         @Override public void spawned(Soldier soldier, int slot, boolean replacement) {}
         @Override public void before(Soldier soldier) {}
-        @Override public void after(Soldier soldier) {}
+        @Override public void after(Soldier soldier) {
+            if (failure != null || player == original) return;
+            try {
+                check(soldier == shooter && replacementSamples > 0, "unexpected weapon result");
+                var w = battle.weapons;
+                // A clear decision permits a shot. Record whether this exact call actually fired.
+                BrokenAccord.LOG.info("BA_CLIENT ORDER_RESULT side={} match={} index={} tick={} shots={} arrows={} ammo={} waits={}",
+                        soldier.side, match, replacementSamples, battle.level.getGameTime(),
+                        w.shots, w.arrows, ammo(), w.waits);
+            } catch (RuntimeException error) { failure = error; }
+        }
         @Override public void friendlyContact() {
             failure = new IllegalStateException("Unexpected friendly bot contact");
         }
@@ -200,7 +210,12 @@ public final class HostedPlayerCrossing {
                 } else {
                     check(firstBody != null && deadSeen && player.getUUID().equals(original.getUUID())
                             && original.isDeadOrDying() && !player.isRemoved(), "replacement life");
+                    check(!player.isCrouching() && !player.isSprinting(), "unexpected crossing posture");
                     replacementSamples++;
+                    BrokenAccord.LOG.info("BA_CLIENT ORDER side={} match={} index={} tick={} decision={} zMm={} offsetMm={} stepMm={} knownMm={} upright=true ammo={}",
+                            shooter.side, match, replacementSamples, sample.tick(), decision.action(),
+                            Math.round(player.getZ() * 1000), Math.round((player.getZ() - lane.start.z - 3) * 1000),
+                            Math.round((player.getZ() - priorZ) * 1000), Math.round(snapshot.knownMovement().z() * 1000), ammo());
                     if (decision.mayFire()) readyShots++;
                     if (decision.action() == LaneDecision.Action.WAIT && owner.equals(decision.friendly())
                             && snapshot.knownMovement().z() > 0.02 && !body.min().equals(firstBody.min())) movingBlocks++;
@@ -277,7 +292,7 @@ public final class HostedPlayerCrossing {
         if (event.getServer() != server || battle == null || failure != null || !walking || armed) return;
         try {
             // Arm once on approach. The real order cadence, guard and weapon handle every attempt thereafter.
-            if (lane != null && player.getZ() >= lane.start.z + 2.4) {
+            if (lane != null && player.getZ() >= lane.start.z + (respawn ? 2.6 : 2.4)) {
                 shooter.cooldown = 0;
                 armed = true;
             }
@@ -408,13 +423,17 @@ public final class HostedPlayerCrossing {
                     || mc.player.position().distanceToSqr(current.start) >= 0.01 || !mc.player.onGround()
                     || mc.player.getLookAngle().z < 0.99) return true;
             previous = mc.player.getZ();
+            strideTick = 0;
             walking = true;
         }
         double dz = mc.player.getZ() - previous;
         if (dz > 0.02) steps++;
         previous = mc.player.getZ();
         if (previous - current.start.z >= 5.5) released = true;
-        mc.options.keyUp.setDown(!released);
+        // Let more five-tick orders see the replacement cross. Pulse only the normal forward
+        // key, without changing posture, velocity, geometry, or any gameplay timing.
+        boolean forward = !respawn || previous - current.start.z >= 4.5 || strideTick++ % 3 == 0;
+        mc.options.keyUp.setDown(!released && forward);
         if (released && landed && Math.abs(dz) < 0.001) {
             int measured = steps;
             stopping = true;
