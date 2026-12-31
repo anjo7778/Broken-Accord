@@ -1,5 +1,7 @@
 package org.brokenaccord.soak;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -24,6 +26,12 @@ public final class PlayAudit {
     private ServerPlayer serverLife;
     private Vec3 serverPos, clientPos;
     private double serverStart, clientStart, distance, clientDistance;
+    private record Sample(Vec3 pos, boolean forward) {}
+    private record Batch(long tick, Vec3 from, Vec3 to, int observed) {}
+    private final List<Sample> path = new ArrayList<>();
+    private final List<Batch> batches = new ArrayList<>();
+    private final List<String> matchedBatches = new ArrayList<>();
+    private int pathCursor;
 
     public synchronized void start(long id, View view, Map<String, Long> counters) {
         require(cleaned && !active && !pressing && counters.get("matchId") == id
@@ -59,6 +67,13 @@ public final class PlayAudit {
                 + " deaths=" + counters.get("soldierDeaths") + " provider=" + counters.get("providerTargets"));
     }
 
+    private void interruption(long at, int callbacks, Vec3 before, Vec3 after) {
+        Vec3 delta = after.subtract(before);
+        log("interruption tick=" + at + " callbacks=" + callbacks
+                + " dxMm=" + Math.round(1000 * delta.x) + " dyMm=" + Math.round(1000 * delta.y)
+                + " dzMm=" + Math.round(1000 * delta.z));
+    }
+
     private void observeWalk(ServerPlayer player) {
         boolean survival = player.isAlive() && !player.isPassenger()
                 && player.gameMode.getGameModeForPlayer() == GameType.SURVIVAL;
@@ -68,9 +83,17 @@ public final class PlayAudit {
             grounded = survival && player.onGround();
             serverHeading = (int) Math.round(1000 * player.getLookAngle().z);
         } else {
-            require(survival && player == serverLife && pos.distanceToSqr(serverPos) < 1,
-                    "server walk interrupted");
-            if (pos.z - serverPos.z > 0.02) movingTicks++;
+            if (player != serverLife || !survival) {
+                interruption(tick, path.size() - 1, serverPos, pos);
+                require(player == serverLife, "server life changed");
+                require(survival, "server survival ended");
+            }
+            // One server tick can process several position packets. Keep it ONE step and
+            // require both endpoints on the ordered, continuous client path before acceptance.
+            if (pos.distanceToSqr(serverPos) >= 1) {
+                batches.add(new Batch(tick, serverPos, pos, path.size() - 1));
+            } else if (pos.z - serverPos.z > 0.02) movingTicks++;
+            verifyBatches();
             distance = pos.z - serverStart;
             if (pressing) {
                 serverHeld++;
@@ -78,12 +101,47 @@ public final class PlayAudit {
             } else {
                 // Position packets can arrive after the client has already released the key.
                 afterRelease++;
-                settled = clientStopped && Math.abs(pos.z - serverPos.z) < 0.01
+                settled = clientStopped && matchedBatches.size() == batches.size()
+                        && Math.abs(pos.z - serverPos.z) < 0.01
                         && Math.abs(distance - clientDistance) <= 0.15;
                 require(settled || afterRelease < 20, "walk did not settle");
             }
         }
         serverPos = pos;
+    }
+
+    private void verifyBatches() {
+        while (matchedBatches.size() < batches.size()) {
+            Batch batch = batches.get(matchedBatches.size());
+            // The server may receive a packet just before that client's Post callback.
+            int last = Math.min(batch.observed() + 1, path.size() - 1);
+            int from = pathCursor;
+            while (from <= last && path.get(from).pos().distanceTo(batch.from()) > 0.10) from++;
+            int to = from, impulses = 0;
+            double maxStep = 0;
+            while (to < last && path.get(to).pos().distanceTo(batch.to()) > 0.10) {
+                Sample next = path.get(to + 1);
+                maxStep = Math.max(maxStep, next.pos().distanceTo(path.get(to).pos()));
+                if (next.forward()) impulses++;
+                to++;
+            }
+            boolean matched = to <= last && to - from >= 2 && impulses >= 2
+                    && batch.to().z - batch.from().z > 0.02
+                    && path.get(to).pos().distanceTo(batch.to()) <= 0.10 && maxStep < 1;
+            String evidence = "batch tick=" + batch.tick() + " observed=" + batch.observed() + " from=" + from
+                    + " to=" + to + " impulses=" + impulses + " maxMm=" + (int) (maxStep * 1000)
+                    + " deltaMm=" + Math.round(1000 * batch.from().distanceTo(batch.to()))
+                    + " matched=" + (matched ? 1 : 0);
+            if (!matched) {
+                if (last == batch.observed() && tick - batch.tick() < 20) return;
+                interruption(batch.tick(), batch.observed(), batch.from(), batch.to());
+                log(evidence);
+                require(false, "unmatched server displacement");
+            }
+            matchedBatches.add(evidence);
+            movingTicks++;
+            pathCursor = to;
+        }
     }
 
     public synchronized void finish(RoundSummary row, Map<String, Long> counters) {
@@ -120,6 +178,7 @@ public final class PlayAudit {
             clientLife = p;
             clientHeading = (int) Math.round(1000 * p.getLookAngle().z);
             clientPos = p.position();
+            path.add(new Sample(clientPos, false));
             clientStart = clientPos.z;
             serverStart = serverPos.z;
             pressTick = tick;
@@ -127,10 +186,16 @@ public final class PlayAudit {
             mc.options.keyUp.setDown(true);
             return;
         }
-        require(ready && p == clientLife && p.position().distanceToSqr(clientPos) < 1,
-                "client walk interrupted");
+        require(p == clientLife, "client life changed");
+        require(ready, "client walk interrupted");
+        if (p.position().distanceToSqr(clientPos) >= 1) {
+            interruption(tick, path.size() - 1, clientPos, p.position());
+            require(false, "client discontinuity");
+        }
+        require(path.size() <= 120, "walk callback timeout");
         double dz = p.getZ() - clientPos.z;
         clientPos = p.position();
+        path.add(new Sample(clientPos, pressing && p.input.forwardImpulse > 0));
         clientDistance = clientPos.z - clientStart;
         if (pressing) {
             require(mc.options.keyUp.isDown(), "lost forward input");
@@ -163,6 +228,9 @@ public final class PlayAudit {
                 && clientDistance >= 0.4 && distance >= 0.4, "unobserved forward walk");
         clientLife = null;
         serverLife = null;
+        path.clear();
+        batches.clear();
+        matchedBatches.clear();
         cleaned = true;
     }
 
@@ -171,7 +239,9 @@ public final class PlayAudit {
                 + " tail=" + afterRelease + " clientSouth=" + clientHeading + " serverSouth=" + serverHeading
                 + " forward=" + forwardTicks + " blocked=" + blockedTicks + " callbacks=" + heldTicks
                 + " clientCm=" + Math.round(clientDistance * 100) + " serverCm=" + Math.round(distance * 100)
-                + " steps=" + movingTicks + " settled=" + (settled ? 1 : 0));
+                + " steps=" + movingTicks + " settled=" + (settled ? 1 : 0)
+                + " samples=" + Math.max(0, path.size() - 1) + " batches=" + batches.size());
+        matchedBatches.forEach(this::log);
     }
 
     private static boolean idle(Minecraft mc) {

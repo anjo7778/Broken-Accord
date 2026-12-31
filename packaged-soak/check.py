@@ -65,7 +65,7 @@ def play(steps, match, ticks):
 
 def check_walk(steps, match, ticks):
     row = steps.audit("walk", match, "start release serverHeld tail clientSouth serverSouth "
-                      "forward blocked callbacks clientCm serverCm steps settled")
+                      "forward blocked callbacks clientCm serverCm steps settled samples batches")
     require(10 < row["start"] < 200 and 0 <= row["release"] - row["start"] == row["serverHeld"] <= 60
             and 1 <= row["tail"] <= 20 and row["release"] + row["tail"] < ticks, "walk window")
     require(990 <= row["clientSouth"] <= 1000 and 990 <= row["serverSouth"] <= 1000
@@ -74,6 +74,20 @@ def check_walk(steps, match, ticks):
     require(2 <= row["steps"] <= row["serverHeld"] + row["tail"] and row["settled"] == 1
             and min(row["clientCm"], row["serverCm"]) >= 40
             and abs(row["serverCm"] - row["clientCm"]) <= 15, "walk displacement")
+    require(row["callbacks"] < row["samples"] <= 120 and row["batches"] <= row["steps"],
+            "walk sample counts")
+    previous, cursor, impulses = row["start"], 0, 0
+    for _ in range(row["batches"]):
+        batch = steps.audit("batch", match, "tick observed from to impulses maxMm deltaMm matched")
+        span = batch["to"] - batch["from"]
+        impulses += batch["impulses"]
+        require(previous < batch["tick"] <= row["release"] + row["tail"]
+                and cursor <= batch["from"] and batch["to"] <= min(row["samples"], batch["observed"] + 1)
+                and batch["observed"] <= row["samples"] and 2 <= batch["impulses"] <= span
+                and impulses <= row["forward"] and batch["matched"] == 1
+                and 0 < batch["maxMm"] < 1000 and 1000 <= batch["deltaMm"] <= span * (batch["maxMm"] + 1) + 200,
+                "uncorroborated server displacement")
+        previous, cursor = batch["tick"], batch["to"]
     return row
 
 

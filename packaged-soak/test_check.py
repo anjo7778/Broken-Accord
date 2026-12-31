@@ -52,7 +52,7 @@ class AuditTest(unittest.TestCase):
                          f"combatDeaths={int(match >= 2)}")
             if match == 1:
                 audit("walk start=12 release=20 serverHeld=8 tail=6 clientSouth=1000 serverSouth=1000 "
-                      "forward=15 blocked=0 callbacks=16 clientCm=154 serverCm=155 steps=9 settled=1")
+                      "forward=15 blocked=0 callbacks=16 clientCm=154 serverCm=155 steps=9 settled=1 samples=22 batches=0")
             motion = "held=16 moving=9 cm=155" if match == 1 else "held=0 moving=0 cm=0"
             audit(f"clean {motion} pending=0 keys=0")
             reopen = match == (1 if short else 3)
@@ -119,7 +119,8 @@ class AuditTest(unittest.TestCase):
         text = self.fixture()
         delayed = text.replace("release=20 serverHeld=8 tail=6", "release=12 serverHeld=0 tail=12")
         self.assertEqual(self.read(delayed)["walkCm"], 155)
-        extended = text.replace("callbacks=16", "callbacks=24").replace("held=16", "held=24")
+        extended = (text.replace("callbacks=16", "callbacks=24").replace("held=16", "held=24")
+                    .replace("samples=22", "samples=30"))
         self.assertEqual(self.read(extended)["walkCm"], 155)
         for old, new in (("release=20", "release=21"), ("tail=6", "tail=21"),
                          ("serverSouth=1000", "serverSouth=0"), ("forward=15", "forward=0"),
@@ -128,6 +129,22 @@ class AuditTest(unittest.TestCase):
                          ("callbacks=16", "callbacks=17"), ("settled=1", "settled=0")):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 self.read(text.replace(old, new, 1))
+
+    def test_server_batch_needs_ordered_client_steps(self):
+        batch = ("BA_SOAK_LIVE audit=batch tick=15 observed=9 from=3 to=9 impulses=6 "
+                 "maxMm=220 deltaMm=1300 matched=1 match=1\n")
+        text = self.fixture().replace("batches=0", "batches=1").replace(
+            "BA_SOAK_LIVE audit=clean", batch + "BA_SOAK_LIVE audit=clean", 1)
+        self.assertEqual(self.read(text)["walkCm"], 155)
+        self.assertEqual(self.read(text.replace("observed=9", "observed=8"))["walkCm"], 155)
+        for old, new in (("matched=1", "matched=0"), ("maxMm=220", "maxMm=1000"),
+                         ("deltaMm=1300", "deltaMm=1900"), ("observed=9", "observed=7"),
+                         ("impulses=6", "impulses=1"), ("tick=15 ", "tick=27 "), (batch, "")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.read(text.replace(old, new, 1))
+        reused = text.replace("batches=1", "batches=2").replace(batch, batch + batch.replace("tick=15", "tick=16"))
+        with self.assertRaises(ValueError):
+            self.read(reused)
 
     def test_missing_observation_and_late_error(self):
         text = self.fixture()
