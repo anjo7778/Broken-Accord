@@ -28,6 +28,39 @@ public class TargetingGameTests {
         helper.succeed();
     }
 
+    // A vanilla template named "empty" need not have open edges. Inspect the
+    // old path for diagnostics, then find clear space above the structure for
+    // all four stationary actors. Never remove a template block to open the ray.
+    private static int openLane(GameTestHelper helper) {
+        var level = helper.getLevel();
+        System.out.printf("BA_SIGHT_TEMPLATE start=%s midpoint=%s end=%s%n",
+                level.getBlockState(helper.absolutePos(new BlockPos(0, 2, 0))),
+                level.getBlockState(helper.absolutePos(new BlockPos(1, 2, 0))),
+                level.getBlockState(helper.absolutePos(new BlockPos(2, 2, 0))));
+        search:
+        for (int y = 6; y <= 24; y++) {
+            for (int x = 1; x <= 9; x++) {
+                for (int z = 2; z <= 4; z++) {
+                    var foot = helper.absolutePos(new BlockPos(x, y, z));
+                    if (!level.getBlockState(foot).isAir() || !level.getBlockState(foot.above()).isAir())
+                        continue search;
+                }
+            }
+            return y;
+        }
+        throw new IllegalStateException("No clear 9 x 2 x 3 visibility lane above the template");
+    }
+
+    private static LivingEntity stationaryPig(GameTestHelper helper, int x, int y) {
+        var foot = helper.absolutePos(new BlockPos(x, y, 3));
+        var pig = helper.spawn(EntityType.PIG, x, y, 3);
+        pig.setNoAi(true);
+        pig.setNoGravity(true);
+        // Use exact block centers even for a test origin millions of blocks from spawn.
+        pig.setPos(foot.getX() + 0.5, foot.getY(), foot.getZ() + 0.5);
+        return pig;
+    }
+
     /** Exercise live ray tests outside both timed phases. The caller owns terrain invalidation. */
     private static Runnable checkSight(GameTestHelper helper, LivingEntity source, LivingEntity target) {
         var level = helper.getLevel();
@@ -38,15 +71,23 @@ public class TargetingGameTests {
         var reset = new VisibilityMemo(level);
         var wall = BlockPos.containing(source.getEyePosition().lerp(target.getEyePosition(), 0.5));
         var original = level.getBlockState(wall);
-        helper.assertTrue(original.isAir() && memo.test(source, target), "Expected a clear visibility lane");
+        boolean direct = source.hasLineOfSight(target);
+        boolean cached = memo.test(source, target);
+        System.out.printf("BA_SIGHT_LANE from=%s to=%s midpoint=%s state=%s direct=%s memo=%s%n",
+                source.getEyePosition(), target.getEyePosition(), wall, original, direct, cached);
+        helper.assertTrue(original.isAir(), "Visibility midpoint occupied by " + original);
+        helper.assertTrue(direct, "Direct visibility failed in the open lane");
+        helper.assertTrue(cached, "Initial memo disagreed with direct visibility");
         try {
             level.setBlockAndUpdate(wall, Blocks.STONE.defaultBlockState());
+            helper.assertTrue(level.getBlockState(wall).is(Blocks.STONE), "Control wall placement failed");
             helper.assertTrue(!source.hasLineOfSight(target), "Visibility control wall did not block the ray");
             helper.assertTrue(!memo.test(source, target) && !reset.test(source, target),
                     "A positive visibility decision was cached");
         } finally {
             level.setBlockAndUpdate(wall, original);
         }
+        helper.assertTrue(level.getBlockState(wall).equals(original), "Control wall restoration failed");
         // Deliberately keep one old memo across an edit to prove it cached a rejection.
         helper.assertTrue(source.hasLineOfSight(target) && !memo.test(source, target),
                 "Missing negative visibility entry");
@@ -94,14 +135,11 @@ public class TargetingGameTests {
         int workers = Integer.getInteger("brokenaccord.workers", 2);
         System.out.printf("BA_SCALE=%s live_roster=%d rounds_per_mode=%d workers=%d%n",
                 scale, size, rounds, workers);
-        var a = helper.spawn(EntityType.PIG, 0, 2, 0);
-        var b = helper.spawn(EntityType.PIG, 2, 2, 0);
-        var c = helper.spawn(EntityType.PIG, 4, 2, 0);
-        var d = helper.spawn(EntityType.PIG, 6, 2, 0);
-        for (var pig : List.of(a,b,c,d)) {
-            pig.setNoAi(true);
-            pig.setNoGravity(true);
-        }
+        int laneY = openLane(helper);
+        var a = stationaryPig(helper, 2, laneY);
+        var b = stationaryPig(helper, 4, laneY);
+        var c = stationaryPig(helper, 6, laneY);
+        var d = stationaryPig(helper, 8, laneY);
         int[] teams = {0,1};
         UUID good = UUID.randomUUID(), moved = UUID.randomUUID(), gone = UUID.randomUUID();
         UUID veto = UUID.randomUUID(), reset = UUID.randomUUID();

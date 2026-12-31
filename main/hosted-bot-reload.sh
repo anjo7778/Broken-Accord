@@ -13,10 +13,13 @@ rc=0
   cd main
   timeout -k 30s 14m bash gradlew --no-daemon --console=plain --max-workers=2 \
     -PbaBotReloadTrial "-PcompatDir=$RUNNER_TEMP/compat" runGameTestServer
-) 2>&1 | tee "$BA_RELOAD_HOME/launch.log" | awk -v rows="$out/observations.txt" '
+) 2>&1 | tee "$BA_RELOAD_HOME/launch.log" | awk -v rows="$out/observations.txt" -v loss="$BA_RELOAD_HOME/loss.log" '
+  match($0, /BA_BOT_LOSS [A-Za-z0-9_:= ]+$/) { print substr($0, RSTART) >> loss; next }
   match($0, /BA_BOT_ROW tacz:(m4a1|ak47) [A-Za-z0-9 ]+$/) { print substr($0, RSTART) >> rows; next }
   match($0, /BA_BOT_(FAIL|CYCLE|RELOAD) [A-Za-z0-9_:= ]+$/) { print substr($0, RSTART); fflush() }
 ' | tee "$out/steps.log" || rc=$?
+# Keep the independent ten-line cycle summary stable. Only these three loss markers go to the job log.
+if [[ -f "$BA_RELOAD_HOME/loss.log" ]]; then cat "$BA_RELOAD_HOME/loss.log"; fi
 if ((rc != 0)) || grep -q '^BA_BOT_FAIL ' "$out/steps.log"; then
   awk '
     /OutOfMemoryError|GC overhead limit|Cannot allocate memory/ {oom=1}
@@ -31,13 +34,25 @@ fi
 [[ $(grep -c '^BA_BOT_CYCLE ' "$out/steps.log") == 6 ]]
 
 # Independently reconcile the two contiguous traces before retaining a pass.
-python3 -B - "$out" <<'PY' | tee -a "$out/steps.log"
+python3 -B - "$out" "$BA_RELOAD_HOME/loss.log" <<'PY' | tee -a "$out/steps.log"
 from pathlib import Path
+import re
 import sys
 
 def require(ok, why):
     if not ok:
         raise SystemExit("Invalid bot reload observation: " + why)
+
+loss = Path(sys.argv[2])
+require(loss.is_file(), "missing interruption and casualty trial")
+markers = loss.read_text().splitlines()
+require(len(markers) == 3, "loss marker count")
+start = re.fullmatch(r"BA_BOT_LOSS start=(\d+) due=(\d+) native=2 mag=29 chamber=1 reserve=35", markers[0])
+wave = re.fullmatch(r"BA_BOT_LOSS wave=(\d+) draw=INTERRUPTED replacements=1", markers[1])
+require(start and wave and int(start[2]) == int(wave[1]) == (int(start[1]) // 5 + 1) * 5 + 80,
+        "casualty processing and replacement deadline")
+require(markers[2] == "BA_BOT_LOSS PASS scripted=true drawInterrupted=1 deaths=1 ticketsSpent=1 "
+        "replacements=1 delay=80 quiet=20 shots=0", "interruption outcome")
 
 root = Path(sys.argv[1])
 traces = {"tacz:m4a1": [], "tacz:ak47": []}

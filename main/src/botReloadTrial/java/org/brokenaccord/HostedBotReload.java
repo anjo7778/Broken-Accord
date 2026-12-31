@@ -20,15 +20,24 @@ import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import org.brokenaccord.botreload.BotReloadController;
 import org.brokenaccord.botreload.ReloadAdapter;
 
-/** Optional hosted experiment. No replacement guns, inventory capability or ammo writes during play. */
+/** Optional hosted experiments. The only reserve grants happen before observations begin. */
 @GameTestHolder("brokenaccord")
 @PrefixGameTestTemplate(false)
 public final class HostedBotReload {
     @GameTest(template = "arena", batch = "brokenaccord.native_reload", timeoutTicks = 1550)
     public static void finiteBotReload(GameTestHelper helper) {
+        begin(helper, null);
+    }
+
+    @GameTest(template = "arena", batch = "brokenaccord.reload_loss", timeoutTicks = 270)
+    public static void interruptedBotReload(GameTestHelper helper) {
+        begin(helper, new ReloadLoss());
+    }
+
+    private static void begin(GameTestHelper helper, ReloadLoss loss) {
         check(Boolean.getBoolean("brokenaccord.botReloadTrial") && BrokenAccord.battle == null
                 && ModList.get().isLoaded("tacz") && ModList.get().isLoaded("activeragdoll"), "environment");
-        var trial = new Trial(helper);
+        var trial = new Trial(helper, loss);
         BrokenAccord.battle = trial.match;
         helper.onEachTick(trial::tick);
     }
@@ -43,12 +52,14 @@ public final class HostedBotReload {
     private static final class Trial {
         final GameTestHelper helper;
         final Battle match;
+        final ReloadLoss loss;
         private Rifle nato, edc;
         private long previous = System.nanoTime();
         private int quiet;
         private boolean stopping;
 
-        Trial(GameTestHelper helper) {
+        Trial(GameTestHelper helper, ReloadLoss loss) {
+            this.loss = loss;
             this.helper = helper;
             var center = helper.absolutePos(new BlockPos(23, 1, 9));
             match = new Battle(helper.getLevel(), List.of(new Sector(center, Direction.EAST, 6)), 1, 30, 90);
@@ -66,15 +77,19 @@ public final class HostedBotReload {
                 if (BrokenAccord.battle != null) return;
                 var summary = BrokenAccord.lastRound(helper.getLevel()).orElseThrow();
                 check(summary.remainingSoldiers() == 0 && summary.remainingArrows() == 0
-                        && summary.rifleShots() == 130 && summary.soldierFallbacks() == 0
+                        && summary.rifleShots() == (loss == null ? 130 : 0) && summary.soldierFallbacks() == 0
                         && summary.targetingFailures() == 0, "summary");
-                BrokenAccord.LOG.info("BA_BOT_RELOAD PASS guns=2 shots=130 requests=6 completed=6 resupplies=0 quiet=20");
+                if (loss == null) {
+                    BrokenAccord.LOG.info("BA_BOT_RELOAD PASS guns=2 shots=130 requests=6 completed=6 resupplies=0 quiet=20");
+                } else {
+                    BrokenAccord.LOG.info("BA_BOT_LOSS PASS scripted=true drawInterrupted=1 deaths=1 ticketsSpent=1 replacements=1 delay=80 quiet=20 shots=0");
+                }
                 helper.succeed();
                 return;
             }
             check(helper.getTick() < 1500 && !match.closed && BrokenAccord.battle == match, "lifecycle");
             if (helper.getTick() < 9) return;
-            if (nato == null) {
+            if (edc == null) {
                 for (var soldier : helper.getLevel().getEntitiesOfClass(Soldier.class,
                         new AABB(match.front().center()).inflate(25), s -> s.battle == match && s.isAlive())) {
                     var rifle = new Rifle(soldier, match);
@@ -82,6 +97,13 @@ public final class HostedBotReload {
                     else edc = rifle;
                 }
                 check(nato != null && edc != null && match.weapons.shots == 0, "initial_pair");
+            }
+            if (loss != null) {
+                if (loss.step(this)) {
+                    stopping = true;
+                    match.close("Interrupted bot reload trial");
+                }
+                return;
             }
             boolean a = nato.step(edc.bot);
             boolean b = edc.step(nato.bot);
@@ -92,6 +114,96 @@ public final class HostedBotReload {
                 stopping = true;
                 match.close("Finite bot reload trial");
             }
+        }
+    }
+
+    /** Two native top-ups. Redraw the same AK-47 and force a NATO casualty before feeding. */
+    private static final class ReloadLoss {
+        private long lastTick = -1, casualtyTick, due;
+        private java.util.UUID casualty;
+        private ItemStack original;
+        private Soldier replacement;
+        private int quiet;
+
+        private static boolean loading(Rifle rifle) {
+            var phase = rifle.controller.update(true);
+            check(phase == BotReloadController.Phase.WAITING || phase == BotReloadController.Phase.RELOADING,
+                    "loss_start_" + rifle.controller.failure());
+            check(!rifle.controller.canShoot() && rifle.row.magazine() == 29 && rifle.row.chamber() == 1
+                    && rifle.row.reserve() == 35 && rifle.controller.completed() == 0, "loss_early_transfer");
+            return rifle.row.reloading() && rifle.controller.requests() == 1;
+        }
+
+        boolean step(Trial trial) {
+            var match = trial.match;
+            var row = match.profileCounters();
+            long tick = row.get("battleTick");
+            check(lastTick == -1 || tick == lastTick + 1, "loss_gap");
+            lastTick = tick;
+            check(match.weapons.shots == 0 && match.weapons.arrows == 0 && match.weapons.fallbacks == 0
+                    && match.weapons.resupplies == 0 && match.round.winner() == null, "loss_combat");
+            Rifle edc = trial.edc;
+            check(edc.bot.isAlive() && edc.bot.rifle, "loss_survivor");
+            if (casualty == null) {
+                Rifle nato = trial.nato;
+                boolean a = loading(nato);
+                boolean b = loading(edc);
+                if (!a || !b) return false;
+                casualtyTick = tick;
+                due = (tick / Battle.STEP + 1) * Battle.STEP + 80;
+                casualty = nato.bot.getUUID();
+                original = nato.original;
+                edc.operator.draw(edc.bot::getMainHandItem);
+                check(nato.bot.hurt(match.level.damageSources().mobAttack(edc.bot), 4096)
+                        && !nato.bot.isAlive() && match.edcKills == 1, "loss_death");
+                trial.nato = null; // A dead controller must never be ticked or attached to the replacement.
+                BrokenAccord.LOG.info("BA_BOT_LOSS start={} due={} native=2 mag=29 chamber=1 reserve=35", tick, due);
+                return false;
+            }
+
+            var control = edc.controller;
+            if (control.phase() == BotReloadController.Phase.FAILED) edc.observe();
+            var phase = control.update(true);
+            check(control.requests() == 1 && control.completed() == 0 && !control.canShoot()
+                    && edc.row.magazine() == 29 && edc.row.chamber() == 1 && edc.row.reserve() == 35,
+                    "loss_unexpected_transfer");
+            if (phase == BotReloadController.Phase.FAILED) {
+                check(control.failure() == BotReloadController.Failure.INTERRUPTED && !edc.row.reloading(),
+                        "loss_draw_" + control.failure());
+            } else {
+                check(phase == BotReloadController.Phase.RELOADING && tick - casualtyTick <= 10, "loss_draw_stuck");
+            }
+
+            boolean processed = tick >= due - 80;
+            boolean arrived = tick >= due;
+            check(match.edcKills == 1 && match.natoKills == 0 && row.get("unprocessedDeaths") == (processed ? 0 : 1)
+                    && match.deaths == (processed ? 1 : 0) && match.round.tickets() == (processed ? 29 : 30)
+                    && match.spawns == (arrived ? 3 : 2) && match.replacements == (arrived ? 1 : 0)
+                    && row.get("spawnRetries") == 0 && row.get("liveSoldiers") == (arrived ? 2 : 1)
+                    && row.get("pendingReplacements") == (processed && !arrived ? 1 : 0)
+                    && row.get("nextReplacementTick") == (processed && !arrived ? due : 0), "loss_ledger");
+            var recruits = match.level.getEntitiesOfClass(Soldier.class, new AABB(match.front().center()).inflate(25),
+                    s -> s.battle == match && s.side == Side.NATO && s.isAlive());
+            check(recruits.size() == (arrived ? 1 : 0), "loss_roster");
+            if (!arrived) return false;
+            check(match.level.getEntity(casualty) == null, "loss_removal");
+            var bot = recruits.getFirst();
+            if (replacement == null) {
+                check(tick == due && !bot.getUUID().equals(casualty), "loss_identity");
+                replacement = bot;
+                bot.cooldown = Integer.MAX_VALUE;
+                bot.setNoAi(true);
+                bot.getNavigation().stop();
+                BrokenAccord.LOG.info("BA_BOT_LOSS wave={} draw={} replacements=1", tick, control.failure());
+            }
+            ItemStack held = bot.getMainHandItem();
+            var gun = IGun.getIGunOrNull(held);
+            check(bot == replacement && bot.rifle && held != original && gun != null
+                    && gun.getGunId(held).toString().equals("tacz:m4a1") && !gun.useDummyAmmo(held)
+                    && gun.getCurrentAmmoCount(held) == 29 && gun.hasBulletInBarrel(held)
+                    && !IGunOperator.fromLivingEntity(bot).getSynReloadState().getStateType().isReloading(),
+                    "loss_stale_kit");
+            return ++quiet == 20;
         }
     }
 

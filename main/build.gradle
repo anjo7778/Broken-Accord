@@ -48,7 +48,7 @@ if (smoke) {
 }
 
 def expectParallel = providers.gradleProperty('expectPerformance').getOrElse('false')
-// Optional fifth GameTest, in its own hosted job with the two pinned mods.
+// Optional reload GameTests, in their own hosted job with the two pinned mods.
 // No TaCZ compile dependency or extra test discovery on the ordinary matrix.
 def reloadTrial = providers.gradleProperty('baBotReloadTrial').isPresent()
 def reloadHome = null
