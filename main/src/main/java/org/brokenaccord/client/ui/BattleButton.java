@@ -17,6 +17,7 @@ final class BattleButton extends AbstractButton {
     private final Consumer<Component> blocked;
     private Component reason;
     private boolean selected;
+    private boolean primary;
     private Role mark = Role.NONE;
 
     BattleButton(int x, int y, int width, Component label, Runnable action, Consumer<Component> blocked) {
@@ -27,6 +28,12 @@ final class BattleButton extends AbstractButton {
 
     BattleButton mark(Role role) {
         mark = role;
+        return this;
+    }
+
+    /** The page's main action. Loses its emphasis while blocked. */
+    BattleButton primary() {
+        primary = true;
         return this;
     }
 
@@ -50,16 +57,21 @@ final class BattleButton extends AbstractButton {
         int y = getY();
         int right = x + getWidth();
         int bottom = y + getHeight();
-        g.fill(x, y, right, bottom, isHoveredOrFocused() ? 0xFF343A40 : 0xE0262A2E);
+        boolean strong = primary && reason == null;
+        if (strong) g.fill(x, y, right, bottom, isHoveredOrFocused() ? 0xFFFFCB69 : BattleTheme.AMBER);
+        else g.fill(x, y, right, bottom, isHoveredOrFocused() ? 0xFF343A40 : 0xE0262A2E);
         if (selected) g.fill(x, y, x + 3, bottom, BattleTheme.AMBER);
-        g.renderOutline(x, y, getWidth(), getHeight(), isFocused() ? BattleTheme.AMBER : BattleTheme.LINE);
+        // An amber outline would vanish on the amber button, so focus is white there.
+        g.renderOutline(x, y, getWidth(), getHeight(),
+                isFocused() ? strong ? 0xFFFFFFFF : BattleTheme.AMBER : BattleTheme.LINE);
+        if (strong && isFocused()) g.renderOutline(x + 1, y + 1, getWidth() - 2, getHeight() - 2, BattleTheme.SOLID);
 
         int start = x + 8;
         if (mark != Role.NONE) {
             BattleTheme.mark(g, mark, start, y + 5);
             start += 15;
         }
-        int color = reason == null ? BattleTheme.TEXT : 0xFF8E8A82;
+        int color = strong ? BattleTheme.SOLID : reason == null ? BattleTheme.TEXT : 0xFF8E8A82;
         int textY = y + (getHeight() - 8) / 2;
         if (font.width(getMessage()) <= right - 5 - start) g.drawString(font, getMessage(), start, textY, color, false);
         else renderScrollingString(g, font, getMessage(), start, y, right - 5, bottom, color);

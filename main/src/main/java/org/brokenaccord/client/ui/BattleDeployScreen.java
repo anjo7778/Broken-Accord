@@ -17,8 +17,13 @@ public final class BattleDeployScreen extends BattleScreen {
     private BattleButton edc;
     private BattleButton spectate;
     private BattleButton deploy;
+    private BattleSlot weapon;
     private BattleTextBox details;
     private int column;
+    private int mapTop;
+    private int stageLeft;
+    private int stageRight;
+    private boolean inspecting;
 
     public BattleDeployScreen(Screen parent) { this(parent, new BattleDraft()); }
 
@@ -27,21 +32,52 @@ public final class BattleDeployScreen extends BattleScreen {
         this.draft = draft;
     }
 
+    @Override protected boolean scene() { return true; }
+
     @Override protected void layout() {
         int x = left + 8;
-        column = (right - left - 24) * 2 / 5;
+        boolean wide = right - left >= 400 && contentBottom - contentTop >= 150;
+        column = column(wide ? 30 : 40);
+        mapTop = contentTop + (wide ? 72 : 95);
+        stageLeft = x + column + 8;
+        stageRight = wide ? stageLeft + Math.min(200, (right - left - 24) * 22 / 100) : stageLeft;
+        int boxLeft = wide ? stageRight + 8 : stageLeft;
+        int boxTop = wide ? contentTop + 38 : contentTop;
         nato = button(x, contentTop, column, BattleTheme.role(Role.NATO), () -> choose(Action.NATO)).mark(Role.NATO);
         edc = button(x, contentTop + 23, column, BattleTheme.role(Role.EDC), () -> choose(Action.EDC)).mark(Role.EDC);
         spectate = button(x, contentTop + 46, column, BattleTheme.text("deploy.spectate", "Spectate"),
                 () -> choose(Action.SPECTATE)).mark(Role.SPECTATE);
-        details = addRenderableWidget(new BattleTextBox(x + column + 8, contentTop,
-                right - 8 - (x + column + 8), contentBottom - contentTop));
+        // The soldier and slot sit side by side when there is room. Otherwise the slot joins the left column.
+        weapon = addRenderableWidget(new BattleSlot(wide ? boxLeft : x, wide ? contentTop : contentTop + 69,
+                wide ? right - 8 - boxLeft : column, wide ? 34 : 20,
+                BattleTheme.text("slot.primary", "Primary weapon"), this::inspect));
+        details = addRenderableWidget(new BattleTextBox(boxLeft, boxTop, right - 8 - boxLeft, contentBottom - boxTop));
         footer(0, 3, BattleTheme.text("back", "Back"), this::onClose);
         footer(1, 3, BattleTheme.text("refresh", "Refresh"), () -> {
             BattleFeed.request();
             update();
         });
-        deploy = footer(2, 3, BattleTheme.text("deploy.confirm", "Deploy"), this::confirm);
+        deploy = footer(2, 3, BattleTheme.text("deploy.confirm", "Deploy"), this::confirm).primary();
+    }
+
+    private void inspect() {
+        inspecting = true;
+        go(new BattleWeaponScreen(this, draft.role()));
+    }
+
+    /** Coming back from the weapon page lands on the slot it was opened from. */
+    @Override protected void setInitialFocus() {
+        if (inspecting && weapon.visible) setFocused(weapon);
+        else super.setInitialFocus();
+        inspecting = false;
+    }
+
+    private String issued(View view) {
+        return switch (draft.role()) {
+            case NATO -> view.natoWeapon();
+            case EDC -> view.edcWeapon();
+            case SPECTATE, NONE -> "";
+        };
     }
 
     private void choose(Action side) {
@@ -72,6 +108,7 @@ public final class BattleDeployScreen extends BattleScreen {
         nato.selected(draft.side == Action.NATO);
         edc.selected(draft.side == Action.EDC);
         spectate.selected(watching);
+        weapon.show(issued(view));
         Component watchLabel = !view.ready() || view.spectatorCamera()
                 ? BattleTheme.text("deploy.spectate", "Spectate")
                 : BattleTheme.text("deploy.watch_hud", "Watch with HUD");
@@ -115,6 +152,19 @@ public final class BattleDeployScreen extends BattleScreen {
 
     @Override public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
-        BattleDetails.map(g, font, view().route(), left + 8, contentTop + 72, left + 8 + column, contentBottom);
+        BattleDetails.map(g, font, view().route(), left + 8, mapTop, left + 8 + column, contentBottom);
+        Role role = draft.role();
+        if (stageRight == stageLeft || role == Role.SPECTATE) return;
+
+        String carried = issued(view());
+        int room = stageRight - stageLeft;
+        g.fillGradient(stageLeft, contentTop, stageRight, contentBottom, 0xD05A646A, 0xF01B1E21);
+        g.fill(stageLeft, contentBottom - 2, stageRight, contentBottom, BattleTheme.color(role));
+        // The figure and its weapon stay inside the stage at every window shape.
+        float tall = Math.min(contentBottom - contentTop - 24, room * 2.3F);
+        g.drawManaged(() -> BattleArt.soldier(g, role, carried, (stageLeft + stageRight) / 2F, contentBottom - 16, tall));
+        Component caption = BattleTheme.text("deploy.illustration", "Illustration");
+        BattleTheme.large(g, font, caption, stageLeft + Math.max(3, (room - font.width(caption)) / 2),
+                contentBottom - 12, 1, room - 6, BattleTheme.MUTED);
     }
 }

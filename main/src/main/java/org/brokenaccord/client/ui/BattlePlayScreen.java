@@ -32,7 +32,8 @@ public final class BattlePlayScreen extends BattleScreen {
 
     @Override protected void layout() {
         int x = left + 8;
-        int column = (right - left - 24) * 2 / 5;
+        int column = column(40);
+        int boxTop = hero(x + column + 8, BattleTheme.mode(), BattleTheme.modeSummary());
         button(x, contentTop, column, BattleTheme.text("play.existing", "Choose a world"), () -> {
             BattleUi.waitForWorld();
             go(new SelectWorldScreen(this));
@@ -42,8 +43,8 @@ public final class BattlePlayScreen extends BattleScreen {
             CreateWorldScreen.openFresh(Minecraft.getInstance(), this);
         });
         button(x, contentTop + 46, column, BattleTheme.text("play.demo", "Quick demo world"), this::demo);
-        details = addRenderableWidget(new BattleTextBox(x + column + 8, contentTop,
-                right - 8 - (x + column + 8), contentBottom - contentTop));
+        details = addRenderableWidget(new BattleTextBox(x + column + 8, boxTop,
+                right - 8 - (x + column + 8), contentBottom - boxTop));
         footer(0, 3, BattleTheme.text("back", "Back"), this::onClose);
     }
 

@@ -119,5 +119,15 @@
   "brokenaccord.ui.options.hud": "Battle HUD",
   "brokenaccord.ui.options.on": "%s: On",
   "brokenaccord.ui.options.off": "%s: Off",
-  "brokenaccord.ui.options.unsaved": "This choice could not be saved and lasts until you close the game."
+  "brokenaccord.ui.options.unsaved": "This choice could not be saved and lasts until you close the game.",
+  "brokenaccord.ui.mode.breakthrough": "Breakthrough",
+  "brokenaccord.ui.mode.summary": "NATO attacks. EDC defends. Bots fight on both sides.",
+  "brokenaccord.ui.title.breakthrough": "Set up Breakthrough",
+  "brokenaccord.ui.slot.primary": "Primary weapon",
+  "brokenaccord.ui.slot.value": "%s: %s",
+  "brokenaccord.ui.weapon.title": "Primary weapon",
+  "brokenaccord.ui.weapon.none": "No weapon is reported for this side.",
+  "brokenaccord.ui.weapon.issued": "Issued to every %s. No alternatives are available yet.",
+  "brokenaccord.ui.weapon.stats": "Damage, range and magazine size are not reported by the battle, so they are not shown. The picture is an illustration.",
+  "brokenaccord.ui.deploy.illustration": "Illustration"
 }
