@@ -68,7 +68,7 @@ public final class HostedPlayerMovement {
     private Phase phase;
     private Sample first;
     private Vec3 clientStart;
-    private int ticks, files, renders, angles, requested = -1, requestedAngle;
+    private int ticks, deliveryWait, files, renders, angles, requested = -1, requestedAngle;
     private boolean registered, closed, turned;
     private float roll, neutralRoll, leftRoll, rightRoll;
     private boolean prone, crawl, nativeLow, nativeCrawl;
@@ -107,7 +107,7 @@ public final class HostedPlayerMovement {
                 throw e;
             }
             registered = true;
-            BrokenAccord.LOG.info("BA_CLIENT MOVEMENT START profile={} tacz=true activeragdoll=true tacz_lean_crawl={} playeranimator={} input=minecraft",
+            BrokenAccord.LOG.info("BA_CLIENT MOVEMENT START profile={} tacz=true activeragdoll=true tacz_lean_crawl={} playeranimator={} input=xvfb-keys-minecraft-mouse",
                     profile, movement, movement);
         } catch (RuntimeException | LinkageError e) {
             close(mc, true);
@@ -143,7 +143,13 @@ public final class HostedPlayerMovement {
             return true;
         }
         check(focus, "Lost focus");
+        if (!keys.delivered()) {
+            if (++deliveryWait == 1 || deliveryWait == 40) keys.report(phase.name());
+            check(deliveryWait < 40, "GLFW input state did not match requested keys");
+            return true;
+        }
         ticks++;
+        if (ticks == 1 || ticks == phase.ticks || ticks == phase.ticks + 60) keys.report(phase.name());
         check(ticks < phase.ticks + 95, "Stalled or missing response " + s);
         if (ticks < phase.ticks) return true;
         if (!phase.pulse()) {
@@ -165,6 +171,7 @@ public final class HostedPlayerMovement {
     private void enter(Minecraft mc, Phase next, Sample s) {
         phase = next;
         ticks = 0;
+        deliveryWait = 0;
         first = s;
         clientStart = player.position();
         requested = -1;

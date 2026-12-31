@@ -37,11 +37,31 @@ def capture(trace):
         samples = [line for line in trace.splitlines() if "BA_CLIENT RAGDOLL sampling " in line]
         if len(samples) != 1:
             return result
-        for key in ("confirmedPolled", "eligible", "PRE_OVERLAP", "postFrames"):
+        for key in ("confirmedPolled", "eligible", "PRE_OVERLAP", "STALE_PAIR", "postFrames"):
             values = re.findall(rf"\b{key}=(\d{{1,6}})\b", samples[0])
             if len(values) == 1:
                 result[key] = int(values[0])
         transitions = [line for line in trace.splitlines() if "BA_CLIENT RAGDOLL transition " in line]
+        change = None
+        if (outcome == "incomplete" and "RAGDOLL First front changed or unavailable" in trace
+                and trace.count("BA_CLIENT RAGDOLL failure ") == 1
+                and 0 <= result.get("postFrames", -1) < 6):
+            changes = re.findall(
+                r"BA_CLIENT RAGDOLL failure expectedMatch=5 expectedSector=1 "
+                r"lastVerifiedTick=(\d{1,10}) observed=Observation\[tick=(\d{1,10}), "
+                r"match=5, sector=2, battleTick=(\d{1,10}), lastRound=-1, "
+                r"winner=NONE, spectator=true, ", trace)
+            if len(changes) == 1:
+                last, observed, battle = map(int, changes[0])
+                if last < observed and 0 < battle <= observed:
+                    change = (last, observed, battle)
+        # Without a selected subject there is no death-relative timing to report.
+        if (change and not transitions and result.get("eligible") == 0 and result["postFrames"] == 0
+                and re.search(r"\bselected=none deathTick=-1 postFrames=0\s*$", samples[0])
+                and samples[0].count("selected=") == samples[0].count("deathTick=") == 1):
+            result.update(capture="front-changed-before-selection", lastVerifiedTick=change[0],
+                          observedBattleTick=change[2])
+            return result
         ticks = re.findall(r"\bdeathTick=(\d{1,10})\b", samples[0])
         if len(transitions) == len(ticks) == 1:
             line = transitions[0]
@@ -60,21 +80,10 @@ def capture(trace):
                         if result["deathTick"] <= last < end:
                             result["lastVerifiedTick"] = last
                             result["ticksToResult"] = end - result["deathTick"]
-                if (outcome == "incomplete" and "RAGDOLL First front changed or unavailable" in trace
-                        and trace.count("BA_CLIENT RAGDOLL failure ") == 1
-                        and 0 <= result.get("postFrames", -1) < 6):
-                    # This is the first observed sector change, not a wall-clock estimate.
-                    changes = re.findall(
-                        r"BA_CLIENT RAGDOLL failure expectedMatch=5 expectedSector=1 "
-                        r"lastVerifiedTick=(\d{1,10}) observed=Observation\[tick=(\d{1,10}), "
-                        r"match=5, sector=2, battleTick=(\d{1,10}), lastRound=-1, "
-                        r"winner=NONE, spectator=true, ", trace)
-                    if len(changes) == 1:
-                        last, observed, battle = map(int, changes[0])
-                        if result["deathTick"] <= last < observed and 0 < battle <= observed:
-                            result.update(capture="front-changed", lastVerifiedTick=last,
-                                          observedBattleTick=battle,
-                                          ticksToObservedChange=observed - result["deathTick"])
+                if change and result["deathTick"] <= change[0]:
+                    result.update(capture="front-changed", lastVerifiedTick=change[0],
+                                  observedBattleTick=change[2],
+                                  ticksToObservedChange=change[1] - result["deathTick"])
         return result
 
     subjects = re.findall(r"BA_CLIENT RAGDOLL subject=([a-f0-9-]{36}) id=(\d{1,10}) "

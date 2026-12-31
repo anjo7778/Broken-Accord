@@ -144,6 +144,28 @@ class EvidenceTests(unittest.TestCase):
             self.assertNotIn("ticksToObservedChange", summary)
             self.assertFalse(matched(summary))
 
+    def test_replay_front_change_without_selected_subject(self):
+        failure = ("BA_CLIENT RAGDOLL failure expectedMatch=5 expectedSector=1 lastVerifiedTick=1202 "
+                   "observed=Observation[tick=1203, match=5, sector=2, battleTick=240, lastRound=-1, "
+                   "winner=NONE, spectator=true, confirmed=17, expired=0, pending=0]\n")
+        trace = (failure + "BA_CLIENT RAGDOLL sampling confirmedPolled=17 eligible=0 "
+                 "rejected={STALE_PAIR=3, PRE_OVERLAP=14} selected=none deathTick=-1 postFrames=0\n"
+                 "BA_CLIENT FAIL RAGDOLL First front changed or unavailable")
+        row = describe(trace)
+        self.assertEqual((row["capture"], row["lastVerifiedTick"], row["observedBattleTick"],
+                          row["STALE_PAIR"], row["PRE_OVERLAP"]),
+                         ("front-changed-before-selection", 1202, 240, 3, 14))
+        self.assertFalse(matched(row))
+        for key in ("id", "deathTick", "ticksToObservedChange"):
+            self.assertNotIn(key, row)
+        for invalid in (failure + trace, trace.replace("match=5", "match=4"),
+                        trace.replace("1202", "1203"), trace.replace("eligible=0", "eligible=1"),
+                        trace.replace("postFrames=0", "postFrames=1"), trace.replace("none", "other"),
+                        trace.replace("deathTick=-1", "deathTick=1200"),
+                        "BA_CLIENT RAGDOLL transition id=7 \n" + trace):
+            self.assertEqual(describe(invalid)["capture"], "incomplete")
+            self.assertFalse(matched(describe(invalid)))
+
     def test_overlap_pairs(self):
         first = ("BA_CLIENT REPLAY_OVERLAP id=8 deathTick=33 pre=0 tick=30 dtUs=-96000 status=PRE_OVERLAP "
                  "neighbor=7 dx=0 dy=0 neighborState=live\n")
