@@ -2,9 +2,19 @@
 # One fresh single-player client per loadout on GitHub Actions.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
-variant=${1:?expected standalone, rifle, mods or fresh}
-[[ "$variant" == standalone || "$variant" == rifle || "$variant" == mods || "$variant" == fresh ]]
-export BA_GAIT_LOADOUT="$variant"
+variant=${1:?expected gait profile}
+subject=EDC
+unset BA_GAIT_SUBJECT
+case "$variant" in
+  standalone|rifle|mods|fresh)
+    [[ "${BA_RAGDOLLIFIED:-false}" == false ]]
+    export BA_GAIT_LOADOUT="$variant" ;;
+  ragdollified-nato|ragdollified-edc)
+    [[ "${BA_RAGDOLLIFIED:-}" == true ]]
+    [[ "$variant" != ragdollified-nato ]] || subject=NATO
+    export BA_GAIT_LOADOUT=ragdollified BA_GAIT_SUBJECT="$subject" ;;
+  *) exit 2 ;;
+esac
 export BA_CLIENT_HOME BA_GAIT=true BA_ISOLATED_SCENE=true BA_RAGDOLL_CONTROL=false BA_LATE_OBSERVATION=false
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 unset BA_RAGDOLL_COMBAT BA_CROSSING BA_CAPACITY BA_CAPACITY_SEARCH BA_SQUAD_DEPLOY
@@ -15,7 +25,14 @@ mkdir "$out" "$BA_CLIENT_HOME/frames"
 args=(-PbaClientSmoke)
 mods=false
 ragdoll=false
-if [[ "$variant" != standalone ]]; then
+if [[ "$BA_GAIT_LOADOUT" == ragdollified ]]; then
+  mods=true
+  compat=$(bash provider-trial/fetch.sh)
+  jars=("$compat"/*.jar)
+  [[ "$compat" == "$RUNNER_TEMP"/ba-ragdollified.* && ${#jars[@]} == 2 ]]
+  [[ -f "$compat/tacz.jar" && -f "$compat/ragdollified.jar" ]]
+  args+=("-PcompatDir=$compat")
+elif [[ "$variant" != standalone ]]; then
   mods=true
   bash ci/mods.sh
   compat="$RUNNER_TEMP/compat"
@@ -84,7 +101,15 @@ if [[ "$variant" == rifle ]]; then
     END {exit !(setups==1 && exits==1 && starts==1 && setup<leave && leave<start)}
   ' "$out/steps.log"
 fi
-grep -Eq "^BA_CLIENT GAIT START mods=$mods .* side=EDC ragdoll=$ragdoll$" "$out/steps.log"
+if [[ "$BA_GAIT_LOADOUT" == ragdollified ]]; then
+  opponent=NATO
+  tickets=30
+  if [[ "$subject" == NATO ]]; then opponent=EDC; tickets=29; fi
+  grep -Eq "^BA_CLIENT PROVIDER START profile=ragdollified tacz=true gore=false trauma=false performance=false subject=$subject opponent=$opponent match=[1-9][0-9]* tickets=30$" "$out/steps.log"
+  grep -Eq "^BA_CLIENT PROVIDER END match=[1-9][0-9]* subject=$subject events=1 owned=true kills=1 otherKills=0 deaths=1 tickets=$tickets replacements=0 tick=[1-9][0-9]*$" "$out/steps.log"
+  [[ ${#frames[@]} -eq $(grep -c '^BA_CLIENT PROVIDER FRAME ' "$out/steps.log") ]]
+fi
+grep -Eq "^BA_CLIENT GAIT START mods=$mods .* side=$subject ragdoll=$ragdoll$" "$out/steps.log"
 grep -Fxq "BA_CLIENT GAIT PASS mods=$mods cleaned=true ragdoll=$ragdoll" "$out/steps.log"
 for marker in 'START ' 'OUTGOING age=' 'CASUALTY returning=true kills=1 deaths=1 ' 'CONTROL added=true ' 'STOP shots=' 'PASS '; do
   [[ $(grep -Fc "BA_CLIENT GAIT $marker" "$out/steps.log") == 1 ]]

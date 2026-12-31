@@ -635,6 +635,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
       (contains(github.event.head_commit.message, '[gait]') ||
+       contains(github.event.head_commit.message, '[provider-gait]') ||
        contains(github.event.head_commit.message, '[gait-hand]') ||
        contains(github.event.head_commit.message, '[gait-controls]') ||
        contains(github.event.head_commit.message, '[gait-rifle]') ||
@@ -652,7 +653,9 @@ jobs:
           ${{ fromJSON(contains(github.event.head_commit.message, '[gait-hand]') && '["standalone","rifle","mods","fresh"]' ||
               contains(github.event.head_commit.message, '[gait]') && '["standalone","rifle","mods"]' ||
               contains(github.event.head_commit.message, '[gait-controls]') && '["standalone","rifle","fresh"]' ||
-              contains(github.event.head_commit.message, '[gait-fresh]') && '["fresh"]' || '["rifle"]') }}
+              contains(github.event.head_commit.message, '[gait-fresh]') && '["fresh"]' ||
+              contains(github.event.head_commit.message, '[gait-rifle]') && '["rifle"]' ||
+              '["ragdollified-edc","ragdollified-nato"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -668,6 +671,8 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
       - name: Observe the moving soldier, casualty and unrelated Pillager
         id: gait_scene
+        env:
+          BA_RAGDOLLIFIED: ${{ startsWith(matrix.variant, 'ragdollified-') && 'true' || 'false' }}
         run: bash main/hosted-gait.sh "${{ matrix.variant }}"
       - name: Match the original frames with their actor and phase
         run: python3 -B integration/gait.py "evidence/gait-${{ matrix.variant }}" --pose --hand

@@ -18,7 +18,7 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def review_pose(records, frames, rifles):
+def review_pose(records, frames, rifles, subject="EDC"):
     """Join each sampled draw to its original image. Skipped and death draws stay visible."""
     views = iter(records.get("RIFLE_VIEW", []))
     checks = records.get("RIFLE_CHECK", [])
@@ -26,7 +26,8 @@ def review_pose(records, frames, rifles):
     render = total = 0
     for phase, check in zip(POSE_PHASES, checks, strict=True):
         live = phase not in ("DEATH", "VANILLA")
-        side = "NATO" if phase in ("NATO", "REDUCED") else "NONE" if phase == "VANILLA" else "EDC"
+        opponent = "EDC" if subject == "NATO" else "NATO"
+        side = opponent if phase in ("NATO", "REDUCED") else "NONE" if phase == "VANILLA" else subject
         expected = ("tacz:m4a1" if side == "NATO" else "tacz:ak47") if rifles else "minecraft:bow"
         paired = armed = unrelated = death_holds = 0
         for frame in frames[phase]:
@@ -218,13 +219,66 @@ def review_hands(lines, frames):
     return extra
 
 
+def review_provider(lines, frames, subject):
+    """Match both actor identities and the uninterrupted render sequence to the same casualty."""
+    def records(prefix):
+        for line in lines:
+            if line.startswith(prefix):
+                fields = line[len(prefix):].split()
+                data = dict(field.split("=", 1) for field in fields)
+                require(len(data) == len(fields), "duplicate provider field")
+                yield data
+
+    start, = records("BA_CLIENT PROVIDER START ")
+    end, = records("BA_CLIENT PROVIDER END ")
+    source, = records("BA_CLIENT GAIT SOURCE ")
+    match = start["match"]
+    opponent = "EDC" if subject == "NATO" else "NATO"
+    require(int(match) > 0 and start == dict(profile="ragdollified", tacz="true", gore="false",
+            trauma="false", performance="false", subject=subject, opponent=opponent, match=match, tickets="30"),
+            "provider isolation or subject mismatch")
+    stop = int(end["tick"])
+    require(end == dict(match=match, subject=subject, events="1", owned="true", kills="1", otherKills="0",
+            deaths="1", tickets="29" if subject == "NATO" else "30", replacements="0", tick=str(stop)),
+            "wrong provider accounting")
+    require(source["count"] == "1" and source["attacker"] == source["projectileOwner"] == "true"
+            and source["direct"] == "EntityKineticBullet" and source["canceled"] == "false",
+            "uncredited provider casualty")
+    captures = records("BA_CLIENT PROVIDER FRAME ")
+    prior, ids, total = None, {}, 0
+    for phase, group in frames.items():
+        for frame in group:
+            row = next(captures, None)
+            view = frame["weapon"]
+            require(row and row["match"] == match and row["same"] == frame["same"]
+                    and row["alive"] == view["clientAlive"]
+                    and all(row[k] == view[k] for k in ("file", "render", "side", "uuid")),
+                    "provider frame identity mismatch")
+            actor = int(row["id"])
+            require(actor > 0 and ids.setdefault(row["uuid"], actor) == actor
+                    and all(math.isfinite(float(row[k])) for k in ("x", "y", "z", "camX", "camY", "camZ")),
+                    "invalid provider actor or camera")
+            require(0 < int(row["tick"]) <= stop and int(row["clientTime"]) >= 0, "invalid provider clock")
+            if prior:
+                require(int(row["ns"]) > int(prior["ns"]) and int(row["tick"]) >= int(prior["tick"]),
+                        "reversed capture")
+                if phase in ("DEATH", "VANILLA") or (phase == "FIRE" and frame is not group[0]):
+                    require(int(row["render"]) == int(prior["render"]) + 1, "missing provider render")
+            frame["provider"] = prior = row
+            total += 1
+    require(next(captures, None) is None and total <= 850 and len(set(ids.values())) == len(ids) == 3,
+            "invalid provider frame inventory")
+    print(f"BA_GAIT_PROVIDER subject={subject} match={match} captures={total} owned=true visuals=pending")
+
+
 def review(folder, *, pose=False):
     records = {}
     sequence = []
     phases = POSE_PHASES if pose else PHASES
     moving = phases[:-3]
     weapon_order = []
-    for line in (folder / "steps.log").read_text(encoding="utf-8").splitlines():
+    lines = (folder / "steps.log").read_text(encoding="utf-8").splitlines()
+    for line in lines:
         if line.startswith(("BA_CLIENT RIFLE_VIEW ", "BA_CLIENT RIFLE_CHECK ")):
             require(pose, "weapon evidence requires pose review")
             _, event, *tokens = line.split()
@@ -251,6 +305,13 @@ def review(folder, *, pose=False):
     # The fresh diagnostic keeps the combined mod set and changes one preference.
     profiles = {"gait-standalone": ("false", "false"), "gait-rifle": ("true", "false"),
                 "gait-mods": ("true", "true"), "gait-fresh": ("true", "true")}
+    providers = {"gait-ragdollified-edc": "EDC", "gait-ragdollified-nato": "NATO"}
+    subject = providers.get(folder.name, "EDC")
+    if folder.name in providers:
+        require(pose, "provider requires pose observations")
+        profiles[folder.name] = ("true", "false")
+    else:
+        require(not any(line.startswith("BA_CLIENT PROVIDER ") for line in lines), "unexpected provider on control")
     require(folder.name in profiles, "unknown variant")
     if folder.name == "gait-fresh":
         require(sequence == ["CONFIG", "START", "STOP", "CONFIG", "PASS"],
@@ -263,7 +324,7 @@ def review(folder, *, pose=False):
     for marker in (start, passed):
         require((marker.get("mods"), marker.get("ragdoll")) == profiles[folder.name],
                 "wrong or incomplete loaded mod set for " + folder.name)
-    require(start["side"] == "EDC" and stop["kills"] == "1" and stop["cleaned"] == passed["cleaned"] == "true",
+    require(start["side"] == subject and stop["kills"] == "1" and stop["cleaned"] == passed["cleaned"] == "true",
             "missing casualty or cleanup")
     actor, ally, control = UUID(start["uuid"]), UUID(start["ally"]), UUID(stop["control"])
     require(len({actor, ally, control}) == 3, "reused actor")
@@ -325,7 +386,9 @@ def review(folder, *, pose=False):
     if pose:
         require(weapon_order == ["RIFLE_VIEW", "FRAME"] * len(names)
                 + ["RIFLE_CHECK"] * len(phases) + ["RIFLE_PASS", "PASS"], "wrong weapon event order")
-        review_pose(records, frames, start["mods"] == "true")
+        review_pose(records, frames, start["mods"] == "true", subject)
+        if folder.name in providers:
+            review_provider(lines, frames, subject)
     return frames
 
 

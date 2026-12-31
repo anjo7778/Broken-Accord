@@ -188,6 +188,40 @@ class HandEvidence(unittest.TestCase):
 
 
 class PoseEvidence(unittest.TestCase):
+    def test_provider_sides_and_capture_chain(self):
+        for subject, opponent, tickets in (("EDC", "NATO", 30), ("NATO", "EDC", 29)):
+            self.make()
+            folder = self.folder.rename(self.folder.with_name("gait-ragdollified-" + subject.lower()))
+            lines = [f"BA_CLIENT PROVIDER START profile=ragdollified tacz=true gore=false trauma=false "
+                     f"performance=false subject={subject} opponent={opponent} match=5 tickets=30"]
+            for line in self.text.splitlines():
+                if subject == "NATO":
+                    for left, right in (("side=NATO", "side=EDC"), ("tacz:m4a1", "tacz:ak47")):
+                        line = line.replace(left, "TEMP").replace(right, left).replace("TEMP", right)
+                if line.startswith("BA_CLIENT RIFLE_VIEW "):
+                    view = dict(f.split("=") for f in line.split()[2:])
+                    n = int(view["render"]) // 2
+                    line = line.replace("render=" + view["render"], f"render={n}")
+                    lines.append(f"BA_CLIENT PROVIDER FRAME file={view['file']} match=5 render={n} ns={n} "
+                                 f"tick=80 clientTime=75 side={view['side']} uuid={view['uuid']} id={UUID(view['uuid']).int} "
+                                 "x=0 y=1 z=2 camX=1 camY=2 camZ=3 same=true alive=true")
+                lines.append(line)
+            lines += ["BA_CLIENT GAIT SOURCE count=1 attacker=true direct=EntityKineticBullet projectileOwner=true canceled=false",
+                      f"BA_CLIENT PROVIDER END match=5 subject={subject} events=1 owned=true kills=1 otherKills=0 "
+                      f"deaths=1 tickets={tickets} replacements=0 tick=81"]
+            sample = "\n".join(lines)
+            log = folder / "steps.log"
+            log.write_text(sample)
+            self.assertEqual(review(folder, pose=True)["FIRE"][0]["provider"]["side"], subject)
+            for old, new in (("gore=false", "gore=true"), ("END match=5", "END match=6"),
+                             ("projectileOwner=true", "projectileOwner=false"), ("camY=2", "camY=nan"),
+                             ("owned=true", "owned=false"), ("deaths=1 tickets=", "deaths=1 tickets=9"),
+                             ("render=1037", "render=1040"), ("ns=1001", "ns=1000")):
+                self.assertIn(old, sample)
+                log.write_text(sample.replace(old, new))
+                with self.subTest(subject=subject, field=old), self.assertRaises(ValueError):
+                    review(folder, pose=True)
+
     def make(self, rifles=True):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
