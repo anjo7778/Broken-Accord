@@ -33,7 +33,16 @@ print(json.dumps(data, sort_keys=True))
 checks = {
     "variant": data["variant"] == variant,
     "isolated optimizer": all((data[k] != "absent") == (k == trial) for k in extras),
-    "stable display": not data["displayChanged"] and min(data[k] for k in ("width","height","guiScale")) > 0,
+    "stable display": (not data["displayChanged"] and isinstance(data["vsync"], bool)
+                       and bool(data.get("graphics")) and min(data[k] for k in (
+                           "width", "height", "guiScale", "frameLimit", "renderDistance",
+                           "simulationDistance", "entityDistance")) > 0),
+    "sampling edges": (data.get("firstFrameGapMs", -1) >= 0 and data.get("lastFrameGapMs", -1) >= 0
+                       and data["firstFrameGapMs"] + data["lastFrameGapMs"] < data["seconds"] * 1000),
+    "long intervals": (0 <= data["ticksOver50Ms"] <= data["ticks"]
+                       and 0 <= data["framesOver50Ms"] <= data["frames"]
+                       and (data["ticksOver50Ms"] > 0) == (data["longestTickMs"] > 50)
+                       and (data["framesOver50Ms"] > 0) == (data["longestFrameIntervalMs"] > 50)),
     "observed targeting path": data["targetingActivity"] == ("active" if workers else "absent"),
     "lithium": (data["lithium"] != "absent") == lithium,
     "provider": (data["brokenaccord_performance"] != "absent") == workers,

@@ -123,8 +123,11 @@ public final class IntegratedProfile {
     // 0.1 ms bins with overflow at 10 seconds. Space stays fixed regardless of FPS.
     private static final class Times {
         final int[] bins = new int[100_001];
-        int count;
+        int count, over50;
+        long longest;
         void add(long nanos) {
+            longest = Math.max(longest, nanos);
+            if (nanos > 50_000_000L) over50++;
             bins[(int)Math.clamp((nanos + 99_999L) / 100_000L, 0, bins.length - 1)]++;
             count++;
         }
@@ -161,8 +164,11 @@ public final class IntegratedProfile {
         volatile long started;
         long tickStart, previousFrame, nextPoll, heap, peakPending, peakQueued;
         int peakSoldiers, emptyPolls, queuedTicks, longestQueued, consecutiveQueued;
-        int width, height;
-        double guiScale;
+        int width, height, frameLimit, renderDistance, simulationDistance;
+        double guiScale, entityDistance;
+        boolean vsync;
+        String graphics;
+        long firstFrame;
         boolean paused, finished, displayChanged;
 
         Sample(ServerLevel level, ServerPlayer player) {
@@ -252,12 +258,24 @@ public final class IntegratedProfile {
             if (finished || started == 0 || now < started) return;
             paused |= client.isPaused();
             var window = client.getWindow();
+            var options = client.options;
             if (previousFrame == 0) {
+                firstFrame = now;
                 width = window.getWidth();
                 height = window.getHeight();
                 guiScale = window.getGuiScale();
+                frameLimit = options.framerateLimit().get();
+                vsync = options.enableVsync().get();
+                renderDistance = options.renderDistance().get();
+                simulationDistance = options.simulationDistance().get();
+                entityDistance = options.entityDistanceScaling().get();
+                graphics = options.graphicsMode().get().name();
             } else if (width != window.getWidth() || height != window.getHeight()
-                    || guiScale != window.getGuiScale()) {
+                    || guiScale != window.getGuiScale() || frameLimit != options.framerateLimit().get()
+                    || vsync != options.enableVsync().get() || renderDistance != options.renderDistance().get()
+                    || simulationDistance != options.simulationDistance().get()
+                    || entityDistance != options.entityDistanceScaling().get()
+                    || !graphics.equals(options.graphicsMode().get().name())) {
                 displayChanged = true;
             }
             if (previousFrame != 0) frames.add(now - previousFrame);
@@ -279,6 +297,12 @@ public final class IntegratedProfile {
             out.put("height", height);
             out.put("guiScale", guiScale);
             out.put("displayChanged", displayChanged);
+            out.put("frameLimit", frameLimit);
+            out.put("vsync", vsync);
+            out.put("renderDistance", renderDistance);
+            out.put("simulationDistance", simulationDistance);
+            out.put("entityDistance", entityDistance);
+            out.put("graphics", graphics);
             out.put("processors", Runtime.getRuntime().availableProcessors());
             out.put("heapLimit", Runtime.getRuntime().maxMemory());
             out.put("java", System.getProperty("java.version"));
@@ -287,10 +311,19 @@ public final class IntegratedProfile {
             out.put("seconds", started == 0 ? 0 : (endNanos-started) / 1.0e9);
             out.put("paused", paused);
             out.put("ticks", ticks.count);
+            out.put("ticksOver50Ms", ticks.over50);
+            out.put("longestTickMs", ticks.longest / 1.0e6);
             out.put("tickP50Ms", ticks.percentile(.50));
             out.put("tickP95Ms", ticks.percentile(.95));
             out.put("tickP99Ms", ticks.percentile(.99));
             out.put("frames", frames.count);
+            out.put("framesOver50Ms", frames.over50);
+            out.put("longestFrameIntervalMs", frames.longest / 1.0e6);
+            // The first and last partial intervals cannot be assigned to a complete frame.
+            if (firstFrame != 0) {
+                out.put("firstFrameGapMs", (firstFrame - started) / 1.0e6);
+                out.put("lastFrameGapMs", (endNanos - previousFrame) / 1.0e6);
+            }
             out.put("frameIntervalP50Ms", frames.percentile(.50));
             out.put("frameIntervalP95Ms", frames.percentile(.95));
             out.put("frameIntervalP99Ms", frames.percentile(.99));

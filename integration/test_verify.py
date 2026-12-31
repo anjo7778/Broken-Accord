@@ -27,6 +27,28 @@ ACTIVE = ("BA_TARGETING PASS mode=active roster=160 rounds=20 applied=3202 misma
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_smoke_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            package = Path("org/brokenaccord/smoke")
+            isolated = build / "clientSmoke/classes" / package
+            isolated.mkdir(parents=True)
+            for name in ("HostedClientSmoke", "FrameReview"):
+                path = isolated / f"{name}.class"
+                with self.assertRaisesRegex(ValueError, name):
+                    verify.smoke_outputs(build)
+                path.touch()
+                with self.assertRaisesRegex(ValueError, name):
+                    verify.smoke_outputs(build)
+                path.write_bytes(b"fixture")
+            self.assertEqual(set(verify.smoke_outputs(build)), {"HostedClientSmoke", "FrameReview"})
+            for source_set in ("main", "test"):
+                leaked = build / "classes/java" / source_set / package
+                leaked.mkdir(parents=True)
+                with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):
+                    verify.smoke_outputs(build)
+                leaked.rmdir()
+
     def test_game_count(self):
         log = "1 tests are now running at position 0, 1, 2!\n========= 1 GAME TESTS COMPLETE IN 2 s"
         self.assertEqual(verify.game_count(log), 1)

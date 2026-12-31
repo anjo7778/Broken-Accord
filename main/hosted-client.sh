@@ -47,7 +47,12 @@ if (( rc != 0 )) || ! grep -Fq "BA_CLIENT PASS compat=$compat roles=NATO,EDC,HUD
   echo "::error::Hosted client failed or did not finish ($variant, exit $rc)"
   exit 1
 fi
-for image in 0-TITLE 0-PLAY {0,1,2}-{SETUP,CONFIRM,ACTIVE,MENU,END} 1-SIDE 2-SIDE; do
+review=()
+for image in 0-TITLE 0-PLAY 0-{SETUP,CONFIRM,ACTIVE,MENU,END} {1,2}-{SETUP,SIDE,CONFIRM,ACTIVE,MENU,END}; do
   [[ -s "$output/$image.png" ]] || { echo "::error::Missing $image screenshot"; exit 1; }
+  review+=("$output/$image.png")
 done
+echo "::group::Smoke frame previews for remote review"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java "${review[@]}"
+echo "::endgroup::"
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

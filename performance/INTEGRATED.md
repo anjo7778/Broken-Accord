@@ -61,6 +61,14 @@ The observer records the number of server ticks ending with queued work and the 
 
 HQ can exercise the record and comparison scripts with `python3 performance/ci/test-profile.py` in a GitHub-hosted job before a graphical run. The script uses disposable synthetic fixtures for rejection paths, all twelve paired records, a repeated sample and a changed seed. Keep the three Python files together. This check does not start Minecraft or produce client measurements.
 
+## Matching the rendered workload
+
+Use separate copies of the same prepared world. Main's random-seed UI smoke run exercises deployment and cannot serve as a matched timing sample. Do not activate that smoke driver in a profiling job.
+
+The observer reads the configured frame cap, VSync, render distance, simulation distance, entity distance scaling and graphics mode through the [Minecraft 1.21.1 client options](https://mappings.dev/1.21.1/net/minecraft/client/Options.html). It rejects settings changes during collection and the comparator requires the same values across all twelve records. The cap is a configuration value. It cannot establish actual display refresh or presented FPS. Record renderer, resource pack and camera conditions separately.
+
+The report includes raw longest tick and frame intervals in milliseconds, plus counts strictly above 50 ms. This threshold tracks long stalls and the simulation deadline. A 164 Hz display needs much shorter frame intervals. Review percentiles and 1% lows even if the long-frame count is zero. The longest observations retain durations beyond the histogram limit. Inspect `firstFrameGapMs` and `lastFrameGapMs` for stalls at the edges of the sample. They are partial intervals outside the complete frame-to-frame distribution.
+
 ## Reading the evidence
 
 - `tickP95Ms` measures integrated ServerTickEvent Pre to Post. `frameIntervalP95Ms` measures elapsed time between client render starts, including pacing and stalls. This is a frame interval, not GPU execution time. Both use 0.1 ms bins capped at 10 seconds. A paused window is unusable.

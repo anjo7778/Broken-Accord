@@ -15,6 +15,7 @@ if len(sys.argv) != 13:
 samples = {}
 identities = set()
 common = ("commit", "gameMode", "seed", "dimension", "width", "height", "guiScale",
+          "frameLimit", "vsync", "renderDistance", "simulationDistance", "entityDistance", "graphics",
           "processors", "heapLimit", "java", "neoforge", "brokenaccord", "tacz", "activeragdoll")
 conditions = {}
 for filename in sys.argv[1:]:
@@ -64,6 +65,8 @@ for variant in variants:
                  "sampleId", "onePercentLowFps", "tickP50Ms", "tickP99Ms", "frameIntervalP50Ms",
                  "frameIntervalP99Ms", "sampledHeapBytes", "peakPending", "peakQueued", "accepted", "applied",
                  "initialPending", "finalPending", "queuedTicks", "longestQueuedTicks",
+                 "ticksOver50Ms", "longestTickMs", "framesOver50Ms", "longestFrameIntervalMs",
+                 "firstFrameGapMs", "lastFrameGapMs",
                  "invalidated", "submittedTasks", "splitBatches", "completed",
                  "expired", "rejected", "battle")} for row in rows],
     }

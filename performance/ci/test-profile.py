@@ -20,6 +20,9 @@ def example(variant, repeat):
     return dict(
         sampleId=f"fixture-{variant}-{repeat}", variant=variant, gameMode="spectator",
         seed="99", dimension="overworld", width=1920, height=1080, guiScale=2, displayChanged=False,
+        frameLimit=60, vsync=False, renderDistance=5, simulationDistance=5, entityDistance=1.0,
+        graphics="FANCY", ticksOver50Ms=0, longestTickMs=32, framesOver50Ms=2,
+        longestFrameIntervalMs=72, firstFrameGapMs=8, lastFrameGapMs=19,
         processors=4, heapLimit=1000000, java="21", requestedSeconds=300, seconds=300.02,
         end="elapsed", paused=False, ticks=6000, frames=12000, sampledHeapBytes=400000,
         tickP50Ms=8, tickP95Ms=12, tickP99Ms=22, frameIntervalP50Ms=25, frameIntervalP95Ms=30,
@@ -68,6 +71,10 @@ class ProfileEvidence(unittest.TestCase):
 
     def test_rejections(self):
         for changes, reason in [
+                (dict(displayChanged=True), "stable display"),
+                (dict(firstFrameGapMs=300020), "sampling edges"),
+                (dict(longestTickMs=50.01), "long intervals"),
+                (dict(framesOver50Ms=0), "long intervals"),
                 (dict(peakQueued=17), "queue samples"),
                 (dict(longestQueuedTicks=4), "queue samples"),
                 (dict(peakPending=2), "Unaccounted targeting batches"),
@@ -88,9 +95,12 @@ class ProfileEvidence(unittest.TestCase):
         self.assertEqual(report["variants"]["both"]["runs"][0]["longestQueuedTicks"], 2)
         self.invoke("compare-profiles.py", *files[:-1], files[0], failure="sample was reused")
         changed = json.loads(files[-1].read_text(encoding="utf-8"))
-        changed["seed"] = "100"
-        files[-1].write_text(json.dumps(changed), encoding="utf-8")
-        self.invoke("compare-profiles.py", *files, failure="different seed")
+        for key, value in (("seed", "100"), ("frameLimit", 30), ("vsync", True),
+                           ("entityDistance", 0.5), ("graphics", "FAST"), ("renderDistance", 8),
+                           ("simulationDistance", 7)):
+            with self.subTest(setting=key):
+                files[-1].write_text(json.dumps(changed | {key: value}), encoding="utf-8")
+                self.invoke("compare-profiles.py", *files, failure="different " + key)
 
 
 if __name__ == "__main__":

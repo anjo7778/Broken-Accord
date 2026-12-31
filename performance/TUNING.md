@@ -10,7 +10,7 @@ Use Java system properties on the game JVM. Restart between variants. No hardwar
 | --- | --- |
 | `brokenaccord.profile` | Portable by default. `5800x` starts with two workers and a 164 Hz cosmetic budget. It does not set the game's frame cap, resolution or heap. |
 | `brokenaccord.workers` | Portable uses visible processors minus one, clamped to 1–4. Override with 1, 2 or 4 for comparisons. Zero disables the engine. |
-| `brokenaccord.grid` | False. True uses a worker-built X/Z grid for the current roster. It tests distances in 3D and scans the current and eight adjacent cells. Dense formations can still approach quadratic work. |
+| `brokenaccord.grid` | False. True enables a worker-built X/Z grid. Each seeker checks its own and eight adjacent cells using 3D distances. When all occupied cells fit within a two-by-two square, each seeker would visit the whole roster, so the workers skip bucket construction and use a direct scan. |
 | `brokenaccord.candidates` | One. Try two or three in cover-heavy scenes. A rejected first choice can be followed by a live-validated alternative. No automatic firing. |
 | `brokenaccord.adaptive` | False. True reduces the partition count when pool lanes are occupied or a simulation tick exceeds 45 ms. Restore normal partitioning after 40 consecutive ticks within that threshold. |
 | `brokenaccord.frameHz` | 60 portable, 164 for the desktop profile. Affects only the optional visual budget. Range 30–360. |
@@ -44,6 +44,14 @@ For gameplay use [the matched M3 procedure](INTEGRATED.md). Compare Main's whole
 All six configurations matched the reference, including 204,800 decisions per dense configuration and 183,345 per dispersed one. Each two-worker configuration split all 230 batches. The combined settings had lower observed end-to-end p95 on the dispersed input, while the dense comparison had substantial variation even in the reference. Keep both settings opt-in. This single run cannot isolate the two options or show how rendering competes with worker threads.
 
 The [headless test](https://github.com/anjo7778/Broken-Accord/actions/runs/52915349498/job/163822401915) recorded 20 synchronous ticks and 46 worker-mode ticks for 20 rounds each. Their p95 tick durations were 6.560 and 2.249 ms respectively. Different tick counts include time waiting for results across ticks. These are internal checks on stationary actors. Compare integrated frame and server timing separately before recommending settings.
+
+### Dense roster follow-up
+
+[The second hosted comparison, 538abb3](https://github.com/anjo7778/Broken-Accord/actions/runs/52915705819/job/163823581870) again recorded higher two-worker end-to-end p95 on the dense input with grid and adaptive enabled (5.143 ms versus 4.046 ms). On the dispersed input the same comparison was 0.474 ms versus 2.085 ms. These are separate observations from one additional run.
+
+Both runs predate the compact-roster shortcut. The dense benchmark places all soldiers in four adjacent cells at range 32. The new worker-side check skips indexing in that exact geometry. The dispersed fixture continues to exercise the index. The `grid` flag records the configuration, including when the shortcut applies.
+
+[The first synthetic job with the shortcut, 136245f](https://github.com/anjo7778/Broken-Accord/actions/runs/52918423750/job/163832467469) passed all six comparisons. At two workers the grid plus adaptive and fixed dense p95 values both rounded to 3.560 ms. Dispersed p95 values were 0.611 ms and 2.934 ms respectively. Runner performance varied across revisions. This observation cannot quantify the speedup due to the shortcut alone. Keep the experimental options disabled by default.
 
 ## Headless checks for HQ
 

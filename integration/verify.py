@@ -215,6 +215,20 @@ def heavy(log):
     return results
 
 
+def smoke_outputs(build):
+    package = Path("org/brokenaccord/smoke")
+    for source_set in ("main", "test"):
+        require(not (build / "classes/java" / source_set / package).exists(),
+                f"Smoke code leaked into ordinary {source_set} classes")
+    outputs = {}
+    for name in ("HostedClientSmoke", "FrameReview"):
+        path = build / "clientSmoke/classes" / package / f"{name}.class"
+        require(path.is_file() and path.stat().st_size > 0,
+                f"Missing compileClientSmoke output for {name}")
+        outputs[name] = digest(path)
+    return outputs
+
+
 def review(suite, compat, record):
     if suite in ("downloads", "mods", "combined"):
         record["compat"] = check_compat(suite, compat)
@@ -232,6 +246,7 @@ def review(suite, compat, record):
     if suite == "main":
         require("Broken Accord rules passed 13 checks." in log, "Missing rules pass")
         record["junit"] = junit(Path("main/build/test-results/test"))
+        record["client_smoke_classes"] = smoke_outputs(Path("main/build"))
     if suite in ("main", "performance", "combined"):
         record["packaged"] = inspect_jar("main" if suite == "main" else "performance")
     record["game_tests"] = game_count(log)
