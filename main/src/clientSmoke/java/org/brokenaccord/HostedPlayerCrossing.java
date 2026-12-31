@@ -19,13 +19,20 @@ import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import org.brokenaccord.firelane.LaneDecision;
+import org.brokenaccord.lanesampling.AllySnapshot;
 import org.brokenaccord.lanesampling.EntitySnapshots;
+import org.brokenaccord.lanesampling.Sampling;
+import org.brokenaccord.smoke.player.HostedPlayerChecks;
 
 /** Two fresh 1v1 matches in one temporary demo. The owner crosses the shot on foot. */
 public final class HostedPlayerCrossing {
     private final MinecraftServer server;
     private final UUID owner;
     private final boolean rifle = Boolean.getBoolean("brokenaccord.expectCompat");
+    private final boolean respawn = "true".equals(System.getenv("BA_CROSSING_RESPAWN"));
+    private final HostedPlayerChecks replacementCheck = new HostedPlayerChecks();
+    private volatile BattleMenu.View firstDeployment;
     private record Lane(Vec3 start, int shooter, UUID ally, int enemy, UUID target) {}
     private volatile Lane lane;
     private volatile boolean walking, released, landed;
@@ -34,7 +41,7 @@ public final class HostedPlayerCrossing {
     // Client thread.
     private CompletableFuture<Void> transition;
     private int completed;
-    private boolean registered, stopping;
+    private boolean registered, stopping, checkingReplacement, checkStarted;
     private double previous;
     private int steps;
 
@@ -47,6 +54,8 @@ public final class HostedPlayerCrossing {
     private int before, holds, movingHolds;
     private boolean armed, arrowSeen;
     private double priorZ;
+    private Lives lives;
+    private int priorHits, priorWaits;
 
     public HostedPlayerCrossing(Minecraft mc) throws IOException {
         server = mc.getSingleplayerServer();
@@ -65,6 +74,7 @@ public final class HostedPlayerCrossing {
         owner = mc.player.getUUID();
         NeoForge.EVENT_BUS.register(this);
         registered = true;
+        checkingReplacement = respawn;
         transition = server.submit(() -> start(Side.NATO));
     }
 
@@ -97,8 +107,9 @@ public final class HostedPlayerCrossing {
         }
         command("ba start 1 30 60");
         battle = BrokenAccord.battle;
-        command(side == Side.NATO ? "ba join nato" : "ba join edc");
-        // Both sides look south. No teleportation or further input other than forward after setup.
+        // The replacement trial uses the live rifleman kit and the existing scripted death checks.
+        command((respawn ? "ba play " : "ba join ") + (side == Side.NATO ? "nato" : "edc"));
+        // Both crossings face south. Only the replacement trial includes a death before walking.
         player.teleportTo(server.overworld(), player.getX(), player.getY(), player.getZ(), 0, 0);
         var counts = battle.profileCounters();
         match = counts.get("matchId");
@@ -107,10 +118,16 @@ public final class HostedPlayerCrossing {
         shooter = target = null;
         armed = arrowSeen = false;
         holds = movingHolds = 0;
+        priorHits = priorWaits = 0;
         battle.lanes = new Battle.Lanes();
+        if (respawn) {
+            firstDeployment = null;
+            lives = new Lives(player);
+            battle.shotProbe = lives;
+        }
     }
 
-    private void arrange() {
+    private void arrange(boolean firstLife) {
         Vec3 start = player.position();
         var level = server.overworld();
         for (Soldier bot : level.getEntitiesOfClass(Soldier.class, new AABB(battle.front().center()).inflate(32),
@@ -122,20 +139,124 @@ public final class HostedPlayerCrossing {
             bot.getNavigation().stop();
             bot.setDeltaMovement(Vec3.ZERO);
             bot.cooldown = Integer.MAX_VALUE;
-            bot.moveTo(start.x + (friend ? -5 : 5), start.y, start.z + 3, 0, 0);
+            bot.moveTo(start.x + (friend ? -5 : 5), start.y, start.z + (firstLife ? 0 : 3), 0, 0);
         }
         check(shooter != null && target != null && shooter.hasLineOfSight(target)
                 && shooter.isAlliedTo(player) && !target.isAlliedTo(player), "roster");
         target.getAttribute(Attributes.MAX_HEALTH).setBaseValue(1000);
         target.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(1);
         target.setHealth(1000);
+        if (lives != null && !firstLife) {
+            check(lives.shooterId.equals(shooter.getUUID()) && lives.targetId.equals(target.getUUID())
+                    && weapon == shooter.getMainHandItem() && ammo() == before, "changed bots or weapon");
+        }
         weapon = shooter.getMainHandItem();
         before = ammo();
         check(shooter.rifle == rifle && (rifle ? before == 30 : weapon.is(Items.BOW)), "loadout");
+        if (firstLife) {
+            lives.shooterId = shooter.getUUID();
+            lives.targetId = target.getUUID();
+            return;
+        }
         priorZ = start.z;
         lane = new Lane(start, shooter.getId(), shooter.getUUID(), target.getId(), target.getUUID());
         BrokenAccord.LOG.info("BA_CLIENT CROSS START side={} match={} rifle={} ammo={} distance=10 bots=1",
                 shooter.side, match, rifle, before);
+    }
+
+    /** Server-only observations of real ordered shots in the replacement trial. */
+    private final class Lives implements Battle.ShotProbe {
+        final ServerPlayer original;
+        UUID shooterId, targetId;
+        AllySnapshot firstBody;
+        boolean deadSeen, triggered;
+        int replacementSamples, movingBlocks, readyShots;
+
+        Lives(ServerPlayer original) { this.original = original; }
+
+        @Override public void spawned(Soldier soldier, int slot, boolean replacement) {}
+        @Override public void before(Soldier soldier) {}
+        @Override public void after(Soldier soldier) {}
+        @Override public void friendlyContact() {
+            failure = new IllegalStateException("Unexpected friendly bot contact");
+        }
+
+        @Override public void sampled(Soldier bot, Sampling sampling, LaneDecision decision, long nanos) {
+            if (failure != null) return;
+            try {
+                var snapshot = EntitySnapshots.player(battle.level, owner, shooter.side.name());
+                var sample = sampling.sample();
+                check(bot == shooter && owner() == player && sampling.issue() == Sampling.Issue.NONE
+                        && sample.expectedBodies() == 2 && sample.bodies().size() == 2
+                        && snapshot.presence() == AllySnapshot.Presence.ACTIVE && sample.tick() == snapshot.tick()
+                        && snapshot.position().equals(EntitySnapshots.point(player.position())), "live body identity");
+                var body = sample.bodies().stream().filter(value -> owner.equals(value.id())).findFirst().orElseThrow();
+                check(body.min().equals(snapshot.min()) && body.max().equals(snapshot.max())
+                        && body.velocity().equals(snapshot.knownMovement()), "stale owner body");
+                if (player == original) {
+                    check(firstBody == null && decision.action() == LaneDecision.Action.WAIT
+                            && owner.equals(decision.friendly()), "first life was not protected");
+                    firstBody = snapshot;
+                } else {
+                    check(firstBody != null && deadSeen && player.getUUID().equals(original.getUUID())
+                            && original.isDeadOrDying() && !player.isRemoved(), "replacement life");
+                    replacementSamples++;
+                    if (decision.mayFire()) readyShots++;
+                    if (decision.action() == LaneDecision.Action.WAIT && owner.equals(decision.friendly())
+                            && snapshot.knownMovement().z() > 0.02 && !body.min().equals(firstBody.min())) movingBlocks++;
+                }
+            } catch (RuntimeException error) { failure = error; }
+        }
+
+        void watchOriginal() {
+            if (shooter == null) {
+                if (battle.spawns == 2) arrange(true);
+                return;
+            }
+            var guard = battle.lanes;
+            check(ammo() == before && battle.weapons.shots + battle.weapons.arrows == 0
+                    && guard.clears == 0 && guard.rechecks == 0 && battle.playerDeaths <= 1,
+                    "discharge before replacement");
+            if (!triggered && original.onGround() && original.getKnownMovement().lengthSqr() < 0.01) {
+                shooter.cooldown = 0;
+                triggered = true;
+            }
+            if (firstDeployment == null) {
+                if (guard.waits == 0) return;
+                check(guard.waits == 1 && firstBody != null && owner() == original && battle.hits == 0,
+                        "original wait");
+                shooter.cooldown = Integer.MAX_VALUE;
+                var reply = BattleMenu.handle(server, owner, null, BattleMenu.Action.READ, null);
+                check(reply.accepted(), "original menu");
+                BrokenAccord.LOG.info("BA_CLIENT LIFE BLOCK side={} match={} held=1 owner=true ammo={} fired=0",
+                        shooter.side, match, before);
+                firstDeployment = reply.view();
+            }
+            if (!deadSeen && original.isDeadOrDying()) {
+                var snapshot = EntitySnapshots.player(battle.level, owner, shooter.side.name());
+                check(snapshot.presence() == AllySnapshot.Presence.DEAD && battle.playerDeaths == 1
+                        && battle.playerCombatDeaths == 1, "missing dead owner");
+                deadSeen = true;
+                BrokenAccord.LOG.info("BA_CLIENT LIFE DEAD side={} match={} presence=DEAD deaths=1", shooter.side, match);
+            }
+        }
+
+        void installReplacement() {
+            var replacement = owner();
+            check(deadSeen && replacement != original && original.getUUID().equals(replacement.getUUID())
+                    && replacement.connection.player == replacement && battle.team(replacement) == shooter.side
+                    && shooter.isAlliedTo(replacement) && !target.isAlliedTo(replacement)
+                    && battle.lanes.waits == 1 && battle.hits == 2 && battle.playerDeaths == 1
+                    && battle.round.tickets() == (shooter.side == Side.NATO ? 29 : 30), "replacement state");
+            player = replacement;
+            priorHits = battle.hits;
+            priorWaits = battle.lanes.waits;
+            // Face the same course on both sides. Do not change the redeployment location.
+            player.teleportTo(battle.level, player.getX(), player.getY(), player.getZ(), 0, 0);
+            BrokenAccord.LOG.info("BA_CLIENT LIFE REPLACED side={} match={} sameUuid=true changedObject=true tickets={} setupHits={}",
+                    shooter.side, match, battle.round.tickets(), priorHits);
+            arrange(false);
+        }
     }
 
     private int ammo() {
@@ -167,11 +288,15 @@ public final class HostedPlayerCrossing {
     public void afterOrders(ServerTickEvent.Post event) {
         if (event.getServer() != server || battle == null || failure != null) return;
         try {
-            check(owner() == player && battle == BrokenAccord.battle && !battle.closed && battle.deaths == 0
-                    && battle.playerDeaths == 0 && battle.weapons.fallbacks == 0 && battle.targeting.failures == 0,
-                    "battle changed");
+            check(battle == BrokenAccord.battle && !battle.closed && battle.deaths == 0
+                    && battle.weapons.fallbacks == 0 && battle.targeting.failures == 0, "battle changed");
+            if (lives != null && player == lives.original) {
+                lives.watchOriginal();
+                return;
+            }
+            check(owner() == player && battle.playerDeaths == (respawn ? 1 : 0), "unexpected owner change");
             if (lane == null) {
-                if (battle.spawns == 2) arrange();
+                if (battle.spawns == 2) arrange(false);
                 return;
             }
             double dz = player.getZ() - priorZ;
@@ -185,11 +310,11 @@ public final class HostedPlayerCrossing {
             check(shooter.getMainHandItem() == weapon && shooter.rifle == rifle && shooter.shotPolicy.faults() == 0
                     && w.resupplies == 0 && guard.rechecks == 0 && shooter.getTarget() == target
                     && shooter.hasLineOfSight(target) && (rifle ? guard.bowChecks : guard.rifleChecks) == 0, "weapon");
-            if (guard.waits > holds) {
+            if (guard.waits > priorWaits + holds) {
                 var motion = EntitySnapshots.player(server.overworld(), owner, shooter.side.name()).knownMovement();
-                check(guard.waits == holds + 1 && guard.clears == 0 && owner.equals(guard.last.friendly())
+                check(guard.waits == priorWaits + holds + 1 && guard.clears == 0 && owner.equals(guard.last.friendly())
                         && guard.last.action() == org.brokenaccord.firelane.LaneDecision.Action.WAIT
-                        && battle.hits == 0 && target.getHealth() == 1000 && w.waits == 0 && w.shots == 0 && w.arrows == 0
+                        && battle.hits == priorHits && target.getHealth() == 1000 && w.waits == 0 && w.shots == 0 && w.arrows == 0
                         && battle.arrows.isEmpty() && before == ammo(), "hold");
                 holds++;
                 boolean moving = dz > 0.02 && motion.z() > 0.02 && walking;
@@ -202,7 +327,7 @@ public final class HostedPlayerCrossing {
             if (w.shots + w.arrows == 0) return;
             check(holds > 0 && movingHolds > 0 && guard.clears > 0 && guard.last.mayFire() && offset > 0.3
                     && (rifle ? w.arrows == 0 && ammo() == before - w.shots : w.shots == 0), "discharge");
-            if (battle.hits > 0 && target.getHealth() < 1000 && (rifle || arrowSeen)) landed = true;
+            if (battle.hits > priorHits && target.getHealth() < 1000 && (rifle || arrowSeen)) landed = true;
         } catch (RuntimeException error) { failure = error; }
     }
 
@@ -213,20 +338,29 @@ public final class HostedPlayerCrossing {
         int after = ammo();
         float damage = 1000 - target.getHealth();
         check(landed && released && movingSteps > 0 && player.getZ() - lane.start.z >= 5 && damage > 0
-                && current.lanes.waits == holds && current.lanes.clears >= w.shots + w.arrows
-                && current.lanes.bowChecks + current.lanes.rifleChecks == current.lanes.clears + holds,
+                && current.lanes.waits == priorWaits + holds && current.lanes.clears >= w.shots + w.arrows
+                && current.lanes.bowChecks + current.lanes.rifleChecks == current.lanes.clears + priorWaits + holds,
                 "clearance");
+        if (respawn) {
+            check(lives.movingBlocks >= movingHolds && lives.readyShots == current.lanes.clears
+                    && lives.replacementSamples == holds + lives.readyShots, "replacement sampling");
+            BrokenAccord.LOG.info("BA_CLIENT LIFE SAMPLED side={} match={} samples={} moving={} clears={} fresh=true",
+                    side, match, lives.replacementSamples, lives.movingBlocks, lives.readyShots);
+        }
         command("ba stop");
         var row = BrokenAccord.lastRound(server.overworld()).orElseThrow();
         check(current.closed && row.matchId() == match && row.natoDeployed() == 1 && row.edcDeployed() == 1
                 && row.rifleShots() == w.shots && row.arrowsFired() == w.arrows
-                && row.playerDeaths() == 0 && row.targetingFailures() == 0 && row.soldierFallbacks() == 0
+                && row.playerDeaths() == (respawn ? 1 : 0) && row.playerCombatDeaths() == row.playerDeaths()
+                && current.shotProbe == null && row.targetingFailures() == 0 && row.soldierFallbacks() == 0
                 && row.remainingArrows() == 0 && row.remainingSoldiers() == 0 && current.arrows.isEmpty()
                 && shooter.isRemoved() && target.isRemoved() && BrokenAccord.profileCounters(server.overworld()).isEmpty(),
                 "cleanup");
         BrokenAccord.LOG.info("BA_CLIENT CROSS PASS side={} match={} rifle={} steps={} held={} movingHolds={} clears={} before={} after={} shots={} arrows={} arrowSeen={} hits={} damage={} faults=0 fallbacks=0 rechecks=0 released=true cleaned=true",
                 side, match, rifle, movingSteps, holds, movingHolds, current.lanes.clears, before, after,
-                w.shots, w.arrows, arrowSeen, current.hits, damage);
+                w.shots, w.arrows, arrowSeen, current.hits - priorHits, damage);
+        lives = null;
+        firstDeployment = null;
         battle = null;
         lane = null;
     }
@@ -234,6 +368,21 @@ public final class HostedPlayerCrossing {
     /** Render thread. A complete stop is acknowledged before starting the other role. */
     public boolean tick(Minecraft mc) {
         if (failure != null) throw failure;
+        if (checkingReplacement) {
+            if (!transition.isDone()) return true;
+            transition.join();
+            if (!checkStarted) {
+                var initial = firstDeployment;
+                if (initial == null || mc.player == null || mc.getOverlay() != null || mc.screen != null) return true;
+                try { replacementCheck.begin(mc, initial); }
+                catch (IOException error) { throw new IllegalStateException("Private replacement check", error); }
+                checkStarted = true;
+            }
+            if (replacementCheck.tick(mc)) return true;
+            checkingReplacement = checkStarted = false;
+            transition = server.submit(() -> lives.installReplacement());
+            return true;
+        }
         check(mc.player != null && mc.player.isAlive() && mc.level != null && mc.screen == null && !mc.isPaused()
                 && mc.player.getUUID().equals(owner) && mc.getSingleplayerServer() == server, "client");
         if (!transition.isDone()) return true;
@@ -246,6 +395,7 @@ public final class HostedPlayerCrossing {
             }
             stopping = walking = released = landed = false;
             steps = 0;
+            checkingReplacement = respawn;
             transition = server.submit(() -> start(Side.EDC));
             return true;
         }
@@ -280,7 +430,8 @@ public final class HostedPlayerCrossing {
                 BrokenAccord.LOG.info("BA_CLIENT CROSS ABORT match={} armed={} held={} moving={} rechecks={} shots={} arrows={} hits={}",
                         match, armed, holds, movingHolds, battle.lanes == null ? -1 : battle.lanes.rechecks,
                         battle.weapons.shots, battle.weapons.arrows, battle.hits);
-                command("ba stop");
+                if (respawn) battle.close("Crossing replacement trial aborted");
+                else command("ba stop");
             }
         });
     }

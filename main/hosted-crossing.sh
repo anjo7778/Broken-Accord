@@ -4,9 +4,13 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
 variant=${1:?expected standalone or mods}
 [[ "$variant" == standalone || "$variant" == mods ]]
+mode=${2:-ordinary}
+[[ "$mode" == ordinary || "$mode" == respawn ]]
+export BA_CROSSING_RESPAWN=false
+if [[ "$mode" == respawn ]]; then export BA_CROSSING_RESPAWN=true; fi
 export BA_CLIENT_HOME BA_CROSSING=true BA_ISOLATED_SCENE=true BA_RAGDOLL_CONTROL=false BA_LATE_OBSERVATION=false
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
-unset BA_RAGDOLL_COMBAT
+unset BA_RAGDOLL_COMBAT BA_GAIT BA_SQUAD_DEPLOY BA_CAPACITY BA_CAPACITY_SEARCH BA_DEADLINE_MODE
 BA_CLIENT_HOME=$(mktemp -d "${RUNNER_TEMP:?}/ba-client-isolated-XXXXXXXX")
 out="$PWD/evidence/crossing-$variant"
 mkdir -p "$PWD/evidence"
@@ -38,19 +42,25 @@ rc=0
   match($0, /[A-Za-z0-9_]+\.java:[0-9]+(: error:)?/) {if (errors++ < 12) print substr($0,RSTART,RLENGTH)}
   END {printf "BA_CROSS_LAUNCH oom=%d\n", oom}
 ' | tee "$out/steps.log" || rc=$?
-if ((rc != 0)) || grep -Eq '^BA_CLIENT (FAIL|DEATH|CROSS ABORT|COMBAT_OBS|CONTROL|ISOLATED) ' "$out/steps.log"; then
+if ((rc != 0)) || grep -Eq '^BA_CLIENT (FAIL|CROSS ABORT|COMBAT_OBS|CONTROL|ISOLATED) ' "$out/steps.log"; then
   echo "::error::Player crossing failed (exit $rc)"
   exit 1
 fi
-python3 -B - "$out/steps.log" "$variant" <<'PY'
+python3 -B - "$out/steps.log" "$variant" "$mode" <<'PY'
 from pathlib import Path
 import sys
 
 lines = Path(sys.argv[1]).read_text().splitlines()
 rifle = sys.argv[2] == "mods"
+replacement = sys.argv[3] == "respawn"
+deaths = [line for line in lines if line.startswith("BA_CLIENT DEATH ")]
+if len(deaths) != (2 if replacement else 0) or any(not line.endswith(" cause=mob") for line in deaths):
+    raise SystemExit("Unexpected player deaths")
+if replacement and lines.count("BA_CLIENT PLAYER PASS scripted=true roles=NATO,EDC allyBlocked=2 enemyHurt=2 deaths=2 respawns=2 ticketCosts=1,0 duplicateKits=0") != 1:
+    raise SystemExit("Missing scripted death and recovery checks")
 if lines.count("BA_CROSS_LAUNCH oom=0") != 1:
     raise SystemExit("Missing clean launch")
-rows = [line.split()[2:] for line in lines if line.startswith("BA_CLIENT CROSS ")]
+rows = [line.split()[2:] for line in lines if line.startswith(("BA_CLIENT CROSS ", "BA_CLIENT LIFE "))]
 def take(label, side, match):
     if not rows or rows[0][0] != label:
         raise SystemExit("Expected " + label + " for " + side)
@@ -60,6 +70,16 @@ def take(label, side, match):
     return row
 
 for match, side in enumerate(("NATO", "EDC"), 1):
+    if replacement:
+        block = take("BLOCK", side, match)
+        dead = take("DEAD", side, match)
+        life = take("REPLACED", side, match)
+        if not (block["held"] == "1" and block["owner"] == "true" and block["fired"] == "0"
+                and block["ammo"] == ("30" if rifle else "0")
+                and dead["presence"] == "DEAD" and dead["deaths"] == "1"
+                and life["sameUuid"] == life["changedObject"] == "true"
+                and int(life["tickets"]) == (29 if side == "NATO" else 30) and life["setupHits"] == "2"):
+            raise SystemExit("Incomplete replacement for " + side)
     start = take("START", side, match)
     if not (start["rifle"] == str(rifle).lower() and start["bots"] == "1"
             and start["distance"] == "10" and start["ammo"] == ("30" if rifle else "0")):
@@ -74,7 +94,13 @@ for match, side in enumerate(("NATO", "EDC"), 1):
         held += 1
         if hold["moving"] == "true" and min(int(hold["stepMm"]), int(hold["knownMm"])) >= 20:
             moving += 1
+    if replacement:
+        sampled = take("SAMPLED", side, match)
     end = take("PASS", side, match)
+    if replacement and not (sampled["fresh"] == "true" and int(sampled["moving"]) >= moving > 0
+                            and sampled["clears"] == end["clears"]
+                            and int(sampled["samples"]) == held + int(end["clears"])):
+        raise SystemExit("Unproven replacement lane for " + side)
     shots, arrows = int(end["shots"]), int(end["arrows"])
     if not (held == int(end["held"]) >= moving == int(end["movingHolds"]) > 0
             and int(end["steps"]) > 0 and end["rifle"] == start["rifle"] and end["before"] == start["ammo"]
