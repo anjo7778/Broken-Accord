@@ -28,6 +28,7 @@ JUNIT_MINIMUMS = {
     "client.editor.BattlefieldDraftTest": 10,
     "client.BattleMapTest": 9, "editorpreview.EditorPreviewServiceTest": 20,
     "village.VillageBlueprintTest": 13,
+    "villageadapter.VillageAdapterTest": 13, "terrainsampling.SamplingPolicyTest": 15,
     "placement.VillagePlacementTest": 15, "presetcatalog.PresetCatalogTest": 8,
     "botreload.BotReloadControllerTest": 27,
     "pathrecovery.PathRecoveryTest": 21,
@@ -99,6 +100,8 @@ def inspect_jar(project):
                 "editorpreview/EditorPreviewService", "editorpreview/EditorPreviewService$Preview",
                 "editorpreview/EditorPreviewService$Confirmed",
                 "village/VillageBlueprint", "village/VillageBlueprint$Material",
+                "villageadapter/VillageAdapter", "villageadapter/ServerArena",
+                "terrainsampling/SamplingPolicy", "terrainsampling/ServerTerrainSampler",
                 "placement/VillagePlacement", "presetcatalog/PresetCatalog",
                 "presetcatalog/PresetCatalog$Listing", "presetcatalog/PresetCatalog$Summary",
                 "botreload/BotReloadController", "botreload/ReloadAdapter", "botreload/ReloadAdapter$Observation",
@@ -345,7 +348,8 @@ def smoke_outputs(build):
                                                   for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
-    for name in ("HostedClientSmoke", "HostedBootTrace", "FrameReview", "accessibility/HostedMenuChecks",
+    for name in ("HostedClientSmoke", "HostedMidRoundQuit", "HostedBootTrace", "FrameReview",
+                 "accessibility/HostedMenuChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
                  "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",

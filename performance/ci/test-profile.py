@@ -429,10 +429,26 @@ class ProfileEvidence(unittest.TestCase):
                 (dict(peakSoldiers=17), "verified roster"),
                 (dict(battle=row["battle"] | dict(spectatorSeconds=299)), "battle clock"),
                 (dict(tickP99Ms=11), "timings"),
+                (dict(tickP99Ms=22.05), "timings"),
+                (dict(longestTickMs=21.9), "timings"),
+                (dict(ticksOver50Ms=True, longestTickMs=51), "long intervals"),
+                (dict(framesOver50Ms=2.5), "long intervals"),
+                (dict(longestFrameIntervalMs=float("inf")), "long intervals"),
+                (dict(framesOver50Ms=121), "timings"),
+                (dict(ticksOver50Ms=301, longestTickMs=51, tickP95Ms=50, tickP99Ms=51), "timings"),
+                (dict(ticksOver50Ms=300, longestTickMs=51, tickP95Ms=51, tickP99Ms=51), "timings"),
+                (dict(onePercentLowFps=30), "timings"),
+                (dict(onePercentLowFps=12), "timings"),
                 (dict(onePercentLowFps=float("nan")), "timings"),
                 (dict(frameIntervalP50Ms=40), "timings")):
             with self.subTest(reason=reason):
                 self.record(row | edit, failure=reason)
+        # 300 of 6000 stalls leave p95 at the deadline. One more pushes it
+        # into the next bin, even if the slowest tick is just one ns over.
+        for stalls, p95 in ((300, 50), (301, 50.1)):
+            self.record(row | dict(sampleId=f"threshold-{stalls}", ticksOver50Ms=stalls,
+                                   longestTickMs=50.000001, tickP95Ms=p95, tickP99Ms=50.1))
+        self.record(row | dict(sampleId="overflow", ticksOver50Ms=1, longestTickMs=10008))
         # An unaligned start still crosses 300 role-count boundaries in 5,999 ticks.
         self.record(row | dict(startBattleTick=207, endBattleTick=6206, ticks=5999))
         for role in ("nato", "edc"):
@@ -469,6 +485,8 @@ class ProfileEvidence(unittest.TestCase):
                 (dict(approachMinutes=[]), "Ineligible sample"),
                 (dict(peakSoldiers=17), "verified roster"),
                 (dict(tickP95Ms=float("nan")), "timings"),
+                (dict(ticksOver50Ms=301, longestTickMs=90), "timings"),
+                (dict(onePercentLowFps=100), "timings"),
                 (dict(fixture=changed["fixture"] | dict(ROLE="nato")), "Declared role"),
                 (dict(tacz="absent"), "gameplay")):
             with self.subTest(reason=reason):

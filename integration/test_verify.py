@@ -209,7 +209,8 @@ class EvidenceTests(unittest.TestCase):
             package = Path("org/brokenaccord/smoke")
             isolated = build / "clientSmoke/classes" / package
             isolated.mkdir(parents=True)
-            expected = ("HostedClientSmoke", "HostedBootTrace", "FrameReview", "accessibility/HostedMenuChecks",
+            expected = ("HostedClientSmoke", "HostedMidRoundQuit", "HostedBootTrace", "FrameReview",
+                        "accessibility/HostedMenuChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
                         "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
@@ -372,8 +373,9 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 224)
-            for cls in ("pathrecovery.PathRecoveryTest", "editorpreview.EditorPreviewServiceTest", "client.BattleMapTest"):
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 252)
+            for cls in ("pathrecovery.PathRecoveryTest", "editorpreview.EditorPreviewServiceTest",
+                        "client.BattleMapTest", "terrainsampling.SamplingPolicyTest", "villageadapter.VillageAdapterTest"):
                 suite = directory / f"TEST-{cls}.xml"
                 complete = suite.read_text()
                 suite.write_text(complete.replace('name="1"', 'name="0"'))

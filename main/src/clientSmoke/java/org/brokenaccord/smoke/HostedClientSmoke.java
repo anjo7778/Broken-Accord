@@ -56,7 +56,9 @@ public final class HostedClientSmoke {
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
         ISOLATED_SWITCH, ISOLATED_SAMPLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
-        QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE, DONE
+        QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
+        OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
+        LOAD_AFTER_QUIT, CHECK_AFTER_QUIT, QUIT_CLEAN, FINAL_TITLE, DONE
     }
     private static final Role[] ROLES = { Role.NATO, Role.EDC, Role.SPECTATE };
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
@@ -72,6 +74,7 @@ public final class HostedClientSmoke {
     private static View pausedView;
     private static MinecraftServer exiting;
     private static Path demo;
+    private static HostedMidRoundQuit midRound;
     private static final HostedRagdollChecks RAGDOLL = new HostedRagdollChecks();
     private static NativeImage replayOpening;
     private record Range(int id, int tick, long horizontalCm, long distanceCm) {}
@@ -539,6 +542,7 @@ public final class HostedClientSmoke {
                 require(demo.getParent().equals(mc.gameDirectory.toPath().toRealPath().resolve("saves"))
                         && "Broken Accord Demo".equals(exiting.getWorldData().getLevelName())
                         && exiting.isSingleplayer() && !exiting.isPublished(), "Wrong save on quit");
+                midRound = new HostedMidRoundQuit(demo, mc.player.getUUID(), observerRoute.getFirst(), previousMatch, MODS);
                 press(mc, Component.translatable("menu.returnToMenu").getString(), Step.RETURN_TITLE);
             }
             case RETURN_TITLE -> {
@@ -556,10 +560,51 @@ public final class HostedClientSmoke {
                 require(mc.getSingleplayerServer() == null && mc.level == null && mc.player == null, "World reopened");
                 checkPreferences(preferences(mc), false, true);
                 capture(mc);
-                step = Step.DONE;
                 LOG.info("BA_CLIENT NAVIGATION PASS savedWorld=true stopped=true standardTitle=true restoredTitle=true");
                 require(mapDeployments == 3 && mapRespawns == 2 && mapStops == 3, "Incomplete map observations");
                 LOG.info("BA_CLIENT MAP PASS deployments=3 respawns=2 stops=3 rendered=false");
+                midRound.reopen(mc, exiting);
+                next(Step.OPEN_FOR_QUIT);
+            }
+            case OPEN_FOR_QUIT -> {
+                if (midRound.loaded(mc, exiting)) next(Step.START_FOR_QUIT);
+            }
+            case START_FOR_QUIT -> {
+                if (!midRound.poll(midRound::readyToPause)) return;
+                require(mc.screen == null && !mc.isPaused(), "Unexpected screen before mid-round pause");
+                mc.pauseGame(false);
+                next(Step.PAUSE_ACTIVE);
+            }
+            case PAUSE_ACTIVE -> {
+                if (!visible(mc, "PauseScreen", 200) || !paused(mc)) return;
+                if (midRound.poll(midRound::rememberPaused)) next(Step.QUIT_ACTIVE);
+            }
+            case QUIT_ACTIVE, QUIT_CLEAN -> {
+                if (!visible(mc, "PauseScreen", 200) || !paused(mc)) return;
+                exiting = mc.getSingleplayerServer();
+                press(mc, Component.translatable("menu.returnToMenu").getString(),
+                        step == Step.QUIT_ACTIVE ? Step.REOPEN_AFTER_QUIT : Step.FINAL_TITLE);
+            }
+            case REOPEN_AFTER_QUIT -> {
+                if (!visible(mc, "BattleTitleScreen") || !exiting.isStopped()) return;
+                midRound.reopen(mc, exiting);
+                next(Step.LOAD_AFTER_QUIT);
+            }
+            case LOAD_AFTER_QUIT -> {
+                if (midRound.loaded(mc, exiting)) next(Step.CHECK_AFTER_QUIT);
+            }
+            case CHECK_AFTER_QUIT -> {
+                if (!midRound.poll(midRound::cleanAfterReopen)) return;
+                require(mc.screen == null && !mc.isPaused() && !BattleClient.pending(), "Unexpected UI on clean reopen");
+                mc.pauseGame(false);
+                next(Step.QUIT_CLEAN);
+            }
+            case FINAL_TITLE -> {
+                if (!visible(mc, "BattleTitleScreen") || !exiting.isStopped()) return;
+                require(mc.level == null && mc.player == null && mc.getSingleplayerServer() == null,
+                        "Reopened demo still attached");
+                step = Step.DONE;
+                LOG.info("BA_CLIENT MIDROUND PASS role=NATO sameSave=true stopped=true idle=true minSpanTicks=40 staleActors=0");
                 LOG.info("BA_CLIENT PASS compat={} roles=NATO,EDC,HUD stops=3", MODS);
                 mc.stop();
             }
@@ -760,7 +805,7 @@ public final class HostedClientSmoke {
             if (child instanceof AbstractButton button && label.equals(button.getMessage().getString())) chosen = button;
         }
         if (chosen == null || chosen.getTooltip() != null || !chosen.active || !chosen.visible) return;
-        capture(mc);
+        if (step != Step.QUIT_ACTIVE && step != Step.QUIT_CLEAN) capture(mc);
         if (!ISOLATED_MODE && run == 0 && (step == Step.TITLE || step == Step.PLAY || step == Step.SETUP || step == Step.CONFIRM)) {
             ACCESS.enter(mc, chosen);
         } else {

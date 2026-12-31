@@ -1,5 +1,5 @@
 """Apply the same observer checks during capture and after hosted artifact transfer."""
-from math import isfinite
+from math import ceil, isfinite
 import sys
 from roster_evidence import valid_roster
 from target_evidence import valid_outcomes
@@ -10,15 +10,36 @@ extras = {"sodium", "immediatelyfast", "entityculling", "ferritecore"}
 
 
 def timings(data):
-    for clock in ("tick", "frameInterval"):
-        values = [data.get(f"{clock}P{p}Ms") for p in (50, 95, 99)]
-        if any(type(v) not in (float, int) or not isfinite(v) or v <= 0 for v in values):
+    # Match IntegratedProfile.Times. A duration greater than 50 ms lands strictly
+    # above the 50.0 bin, so the exact stall count constrains every nearest rank.
+    for clock, total, peak in (("tick", "ticks", "longestTickMs"),
+                               ("frameInterval", "frames", "longestFrameIntervalMs")):
+        count, over, longest = data.get(total), data.get(total + "Over50Ms"), data.get(peak)
+        if (type(count) is not int or count <= 0 or type(over) is not int or not 0 <= over <= count
+                or type(longest) not in (int, float) or not isfinite(longest) or longest <= 0
+                or (over > 0) != (longest > 50)):
             return False
-        if not values[0] <= values[1] <= values[2]:
-            return False
-    low = data.get("onePercentLowFps")
-    return (type(low) in (float, int) and isfinite(low) and low > 0
-            and all(type(data.get(k)) is int and data[k] > 0 for k in ("ticks", "frames")))
+        # The raw maximum is in milliseconds. Restore nanoseconds before rounding
+        # upward, retaining the histogram's ten-second overflow bin.
+        nanos = round(min(10_000, longest) * 1_000_000)
+        upper = ((nanos + 99_999) // 100_000) / 10
+        previous = 0
+        for p in (50, 95, 99):
+            value = data.get(f"{clock}P{p}Ms")
+            rank = ceil(count * (p / 100))
+            if (type(value) not in (float, int) or not 0 < value <= upper
+                    or value < previous or round(value * 10) / 10 != value
+                    or (value > 50) != (rank > count - over)):
+                return False
+            previous = value
+        if clock == "frameInterval":
+            low = data.get("onePercentLowFps")
+            if type(low) not in (float, int) or not isfinite(low) or low <= 0:
+                return False
+            # The slowest 1% average cannot fall below p99 or exceed the upper bin.
+            if not previous - 1e-8 <= 1000 / low <= upper + 1e-8:
+                return False
+    return True
 
 
 def check_sample(data, variant, seconds, mode, trial="none", *, allow_casualties=False):
@@ -33,10 +54,7 @@ def check_sample(data, variant, seconds, mode, trial="none", *, allow_casualties
                                "simulationDistance", "entityDistance")) > 0),
         "sampling edges": (data.get("firstFrameGapMs", -1) >= 0 and data.get("lastFrameGapMs", -1) >= 0
                            and data["firstFrameGapMs"] + data["lastFrameGapMs"] < data["seconds"] * 1000),
-        "long intervals": (0 <= data["ticksOver50Ms"] <= data["ticks"]
-                           and 0 <= data["framesOver50Ms"] <= data["frames"]
-                           and (data["ticksOver50Ms"] > 0) == (data["longestTickMs"] > 50)
-                           and (data["framesOver50Ms"] > 0) == (data["longestFrameIntervalMs"] > 50)),
+        "timings and long intervals": timings(data),
         "observed targeting path": data["targetingActivity"] == ("active" if workers else "absent"),
         "lithium": (data["lithium"] != "absent") == lithium,
         "provider": (data["brokenaccord_performance"] != "absent") == workers,
@@ -45,7 +63,6 @@ def check_sample(data, variant, seconds, mode, trial="none", *, allow_casualties
         "completed": (data["end"] == "elapsed" and data["requestedSeconds"] == seconds
                       and isfinite(data["seconds"]) and data["seconds"] >= seconds and not data["paused"]),
         "active battle": valid_roster(data, allow_casualties=allow_casualties),
-        "timings": timings(data),
         "worker failures": data["failed"] == 0,
         "live validation outcomes": valid_outcomes(data, workers),
         "worker limits": (1 <= data["workers"] <= 4 if workers else data["workers"] == 0),

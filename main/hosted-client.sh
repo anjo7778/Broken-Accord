@@ -169,6 +169,10 @@ java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/F
 echo "::endgroup::"
 [[ $(grep -Fc 'BA_CLIENT SETTINGS PASS saved=4 defaultsRestored=true vanilla=true pausedBattleUnchanged=true' "$output/steps.log") == 1 ]] || exit 1
 [[ $(grep -Fc 'BA_CLIENT NAVIGATION PASS savedWorld=true stopped=true standardTitle=true restoredTitle=true' "$output/steps.log") == 1 ]] || exit 1
+[[ $(grep -Fc 'BA_CLIENT MIDROUND PASS role=NATO sameSave=true stopped=true idle=true minSpanTicks=40 staleActors=0' "$output/steps.log") == 1 ]] || exit 1
+arrow_count=0
+if [[ "$variant" == standalone ]]; then arrow_count='[1-9][0-9]*'; fi
+[[ $(grep -Ec "BA_CLIENT MIDROUND paused tick=[1-9][0-9]+ allies=[1-4] enemies=[1-4] soldierArrows=${arrow_count}[[:space:]]*$" "$output/steps.log") == 1 ]] || exit 1
 navigation=()
 for image in 0-{OPTIONS,MOTION_ON,HUD_OFF,HUD_ON,RESTORED,VANILLA_OPTIONS,SETTINGS_BACK,PAUSED_AGAIN} \
              3-{QUIT_WORLD,RETURN_TITLE,VANILLA_TITLE,RESTORED_TITLE}; do
