@@ -24,7 +24,7 @@ rc=0
   timeout -k 30s 14m bash gradlew --no-daemon --console=plain --max-workers=2 "${args[@]}" runGameTestServer
 ) 2>&1 | tee "$BA_LANE_HOME/launch.log" | awk '
   match($0, /BA_LANE (START|HOLD|PASS|INCOMPLETE) [A-Za-z0-9_=. ]+$/) {print substr($0,RSTART); fflush()}
-  match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN) [A-Za-z0-9_= -]+$/) {print substr($0,RSTART); fflush()}
+  match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|CONTACT|UNKNOWN|AUDIT) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   /All 6 required tests passed/ {print "BA_LANE TESTS count=6"}
   /All 7 required tests passed/ {print "BA_LANE TESTS count=7"}
   /^BA_GAME_TEST PASS / {print "BA_LANE BASELINE bots"}
@@ -106,5 +106,82 @@ if pair:
             and any(r["match"] == live["match"] and r["prior"] != r["current"]
                     and r["newPresent"] == r["oldAbsent"] == "true" for r in records("REPLACED"))):
         raise SystemExit("Missing lane timing, obstruction or replacement evidence")
+    def check_arm(row, guarded):
+        def take(name):
+            return [item for item in records(name) if item["match"] == row["match"]]
+        audit, = take("AUDIT")
+        contacts, unknown, delays = take("CONTACT"), take("UNKNOWN"), take("DELAY")
+        if not (audit["guarded"] == row["guarded"] and audit["released"] == "true"
+                and audit["failures"] == "0" and audit["attempts"] == row["attempts"]
+                and audit["shots"] == row["shots" if rifle else "arrows"]
+                and int(audit["linkedShots"]) + int(audit["unobserved"]) == int(audit["shots"])
+                and int(audit["spawned"]) >= int(audit["linkedShots"])
+                and 0 <= int(audit["firstShot"]) <= 1400
+                and int(audit["unknown"]) == len(unknown)
+                and int(audit["contacts"]) == int(row["contacts"]) == len(contacts) + len(unknown)):
+            raise SystemExit("Broken projectile or attempt accounting")
+        # TaCZ may emit outside the synchronous launch call. Never infer a UUID from the last shooter.
+        if not rifle and (int(audit["unobserved"]) or unknown or int(audit["spawned"]) != int(audit["shots"])):
+            raise SystemExit("Missing live arrow attribution")
+        unique = {}
+        for hit in contacts:
+            key, seq = hit["projectile"], int(hit["seq"])
+            if not (0 < seq <= int(row["attempts"]) and 0 <= int(hit["launch"]) <= int(hit["tick"])
+                    and hit["shooter"] != hit["victim"] and hit["distinct"] == str(key not in unique).lower()
+                    and seq == unique.setdefault(key, seq)):
+                raise SystemExit("Ambiguous contact")
+            for field in ("muzzle", "velocity", "directPos", "hitLower", "hitUpper", "intended", "aim",
+                          "lower", "upper", "motion"):
+                if hit[field] == "na" and ((not guarded and field in ("intended", "aim"))
+                                            or field in ("lower", "upper", "motion")):
+                    continue
+                if len([int(n) for n in hit[field].split(",")]) != 3:
+                    raise SystemExit("Incomplete projectile vector")
+        if len(unique) != int(audit["unique"]):
+            raise SystemExit("Bad distinct projectile count")
+        # Expand each consecutive wait run. A weapon can clear the lane but still be on cooldown.
+        to_clear, to_shot, terminal = [], [], []
+        ids = set()
+        shots = set()
+        count = 0
+        for group in delays:
+            first, last, n, clear, end, seq, fired = [int(group[k]) for k in
+                ("first", "last", "waits", "clear", "end", "seq", "firedSeq")]
+            if not (0 < seq <= int(row["attempts"]) and seq not in ids and n > 0
+                    and last - first == (n - 1) * 5 and 0 <= first <= last <= end
+                    and group["shooter"] != group["blocker"] and group["sector"] in ("1", "2")
+                    and group["reason"] in ("SHOT", "DEATH", "TRANSFER", "REMOVED", "END")
+                    and (clear == -1 or last < clear <= end)):
+                raise SystemExit("Invalid hold group")
+            ids.add(seq)
+            count += n
+            ticks = range(first, last + 1, 5)
+            if clear != -1:
+                to_clear.extend(clear - t for t in ticks)
+            if group["reason"] == "SHOT":
+                if not (clear > 0 and seq < fired <= int(row["attempts"])):
+                    raise SystemExit("Missing discharge after clearance")
+                shots.add(fired)
+                to_shot.extend(end - t for t in ticks)
+            else:
+                if fired != -1:
+                    raise SystemExit("Terminal wait counted a shot")
+                terminal.extend(end - t for t in ticks)
+        if not (count == int(row["inLane"]) + int(row["crossing"]) == int(audit["waits"])
+                and len(delays) == int(audit["groups"]) and len(to_clear) == int(audit["allowed"])
+                and len(to_shot) == int(audit["discharged"]) and len(shots) == int(row["resumed"])
+                and max(to_shot, default=0) == int(audit["maxShotTicks"])):
+            raise SystemExit("Incomplete hold history")
+        def p95(samples):
+            return sorted(samples)[(95 * len(samples) - 1) // 100] if samples else -1
+        print("BA_LANE_PAIR PACING match=" + row["match"], "waits=" + str(count),
+              "repeat=" + str(count - len(delays)), "clearP95Ticks=" + str(p95(to_clear)),
+              "shotP95Ticks=" + str(p95(to_shot)), "noShot=" + str(len(terminal)),
+              "noShotP95Ticks=" + str(p95(terminal)), "linkedContacts=" + str(len(contacts)),
+              "uniqueProjectiles=" + str(len(unique)), "unknown=" + str(len(unknown)))
+    if len(records("AUDIT")) != 2:
+        raise SystemExit("Missing or duplicate lane audits")
+    check_arm(ctrl, False)
+    check_arm(live, True)
     print("BA_LANE_PAIR PASS independent=true guarded=true cleaned=true")
 PY
