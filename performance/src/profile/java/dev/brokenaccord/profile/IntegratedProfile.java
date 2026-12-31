@@ -34,6 +34,10 @@ public final class IntegratedProfile {
         bus.addListener(EventPriority.LOWEST, this::post);
         bus.addListener(this::frame);
         bus.addListener(this::stopping);
+        if ("true".equals(System.getenv("GITHUB_ACTIONS"))) {
+            System.out.println("BA_PROFILE_LOADED automatic=" + (diagnostic != null)
+                    + " seconds=" + SECONDS);
+        }
         if (diagnostic != null) {
             bus.addListener(diagnostic::client);
             bus.addListener(diagnostic::server);
@@ -70,7 +74,11 @@ public final class IntegratedProfile {
     private void pre(ServerTickEvent.Pre event) {
         var sample = active;
         if (sample != null) {
-            if (sample.started == 0) sample.begin();
+            if (sample.started == 0) {
+                System.out.println("BA_PROFILE_FIRST_PRE");
+                sample.begin();
+                System.out.println("BA_PROFILE_READY counters=" + !sample.initialBattle.isEmpty());
+            }
             sample.tickStart = System.nanoTime();
         }
     }
@@ -81,6 +89,12 @@ public final class IntegratedProfile {
         long now = System.nanoTime();
         s.ticks.add(now - s.tickStart);
         s.tickStart = 0;
+        if (s.ticks.count == 1) System.out.println("BA_PROFILE_FIRST_POST");
+        if (now - s.started >= s.nextTrace) {
+            System.out.printf("BA_PROFILE_SERVER elapsedMs=%d ticks=%d paused=%s%n",
+                    (now - s.started) / 1_000_000L, s.ticks.count, s.paused);
+            s.nextTrace += 10_000_000_000L;
+        }
         // The timing and counter intervals both include this entire server tick.
         var server = event.getServer();
         if (server.getPlayerCount() != 1 || s.level.getServer() != server || server.isPublished()) {
@@ -113,7 +127,11 @@ public final class IntegratedProfile {
 
     private void frame(RenderFrameEvent.Pre event) {
         var s = active;
-        if (s != null) s.frame(System.nanoTime(), Minecraft.getInstance());
+        if (s == null) return;
+        var client = Minecraft.getInstance();
+        long now = System.nanoTime();
+        s.frame(now, client);
+        if (diagnostic != null) diagnostic.renderProgress(now, client);
     }
 
     private void stopping(ServerStoppingEvent event) {
@@ -123,7 +141,15 @@ public final class IntegratedProfile {
 
     private void finish(Sample sample, String reason) {
         active = null;
-        sample.report(reason);
+        System.out.println("BA_PROFILE_REPORT entering reason=" + reason);
+        try {
+            sample.report(reason);
+        } catch (RuntimeException | LinkageError failure) {
+            System.err.println("BA_PROFILE_REPORT failed=" + failure.getClass().getName());
+            if (diagnostic != null) diagnostic.finished("report_failed");
+            throw failure;
+        }
+        System.out.println("BA_PROFILE_REPORT returned");
         if (diagnostic != null) diagnostic.finished(reason);
     }
 
@@ -176,7 +202,9 @@ public final class IntegratedProfile {
         boolean vsync;
         String graphics;
         long firstFrame;
-        boolean paused, finished, displayChanged;
+        private long nextTrace = 10_000_000_000L;
+        volatile boolean paused;
+        boolean finished, displayChanged;
 
         Sample(ServerLevel level, ServerPlayer player) {
             this.level = level;

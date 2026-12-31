@@ -104,7 +104,13 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 70)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 83)
+            village = directory / "TEST-village.VillageBlueprintTest.xml"
+            complete = village.read_text()
+            village.write_text(complete.replace('name="12"', 'name="11"'))
+            with self.assertRaisesRegex(ValueError, "VillageBlueprintTest"):
+                verify.junit(directory)
+            village.write_text(complete)
             path = directory / "TEST-equipment.KitCatalogTest.xml"
             baseline = path.read_text()
             path.write_text(baseline.replace('skipped="0"', 'skipped="1"'))

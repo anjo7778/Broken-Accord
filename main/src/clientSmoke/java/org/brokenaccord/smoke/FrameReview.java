@@ -18,8 +18,10 @@ public final class FrameReview {
             for (int i = 1; i < args.length; i++) layout(Path.of(args[i]));
             return;
         }
-        if (args.length != 19)
-            throw new IllegalArgumentException("Expected the 19 hosted smoke frames");
+        boolean observer = args.length == 10 && "--observer".equals(args[0]);
+        if (observer) args = Arrays.copyOfRange(args, 1, args.length);
+        else if (args.length != 19)
+            throw new IllegalArgumentException("Expected 19 hosted smoke frames or nine observer frames");
         int[] previous = null;
         for (String file : args) {
             Path path = Path.of(file);
@@ -45,7 +47,7 @@ public final class FrameReview {
                 }
             }
             if (max - min < 32) throw new IllegalStateException("Blank smoke frame " + name);
-            printPreview("BA_FRAME", name, preview);
+            printPreview(observer ? "BA_OBSERVER" : "BA_FRAME", name, preview);
         }
     }
 

@@ -1,0 +1,13 @@
+// Add the read-only registry check to the standalone GameTest launch only.
+// The normal build, including the packaged jar, has already finished.
+if (System.getenv('RUNNER_ENVIRONMENT') != 'github-hosted' || System.getenv('GITHUB_ACTIONS') != 'true') {
+    throw new GradleException('Registry verification requires GitHub-hosted Actions')
+}
+gradle.beforeProject { project ->
+    if (project.path == ':' && project.file('../integration/registry').isDirectory()) {
+        project.pluginManager.withPlugin('java') {
+            project.sourceSets.main.java.srcDir '../integration/registry'
+            project.tasks.named('jar') { exclude 'org/brokenaccord/integration/**' }
+        }
+    }
+}

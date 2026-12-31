@@ -30,11 +30,14 @@ rc=0
     cd main
     timeout -k 30s 16m xvfb-run -a -s '-screen 0 1280x720x24' bash gradlew --no-daemon \
         --max-workers=2 -PbaProfile -PcompatDir="$mods" runClient
-) > "$log" 2>&1 || rc=$?
-grep -E 'BA_SPECTATOR_|BA_PROFILE_' "$log" | tee "$out/trace.log" || true
+) 2>&1 | tee "$log" | awk '/BA_SPECTATOR_|BA_PROFILE_/ {print; fflush()}' | tee "$out/trace.log" || rc=$?
 if (( rc != 0 )) || grep -q 'BA_SPECTATOR_FAILED' "$log" ||
         ! grep -Fq 'BA_SPECTATOR_DONE bots=8 sectors=4 warmup=200' "$log"; then
-    grep -Ei 'error:|exception|outofmemory|failure:|^\* What went wrong:|^> |xvfb-run:' "$log" | tail -35 || true
+    # Only bounded failure categories. Do not print JVM classpaths, saves or launcher arguments.
+    awk '/OutOfMemoryError|GC overhead limit|Cannot allocate memory/ {oom=1}
+         /\.java:[0-9]+: error:|Compilation failed/ {compile=1}
+         /xvfb-run: error/ {display=1}
+         END {printf "BA_SPECTATOR_LAUNCH oom=%d compile=%d display=%d\n", oom, compile, display}' "$log"
     echo "::error::Incomplete spectator diagnostic ($variant, exit $rc)"
     exit 1
 fi

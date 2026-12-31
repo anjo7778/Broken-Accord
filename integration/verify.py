@@ -26,6 +26,7 @@ JUNIT_MINIMUMS = {
     "battlefield.SpawnPreviewTest": 4, "infantry.InfantryTacticsTest": 14,
     "infantry.SquadOrdersTest": 6,
     "client.editor.BattlefieldDraftTest": 10,
+    "village.VillageBlueprintTest": 13,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
 }
 
@@ -74,6 +75,7 @@ def inspect_jar(project):
                 "BattleMenu", "MenuController", "client/BattleClient", "client/ui/BattleUi",
                 "client/editor/BattlefieldEditorScreen", "client/editor/BattlefieldMap",
                 "client/editor/BattlefieldDraft", "client/editor/EditorGateway",
+                "village/VillageBlueprint", "village/VillageBlueprint$Material",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
                ("TargetingApi", "TargetingEngine", "PerformancePolicy", "TargetSearch",
                 "TacticalPlan", "VisibilityMemo"))
@@ -91,6 +93,7 @@ def inspect_jar(project):
         for name in entries:
             require(not name.startswith(("org/brokenaccord/BattleGameTest",
                                          "org/brokenaccord/smoke/",
+                                         "org/brokenaccord/integration/",
                                          "dev/brokenaccord/performance/TargetingGameTests",
                                          "dev/brokenaccord/profile/",
                                          "dev/brokenaccord/" if main else "org/brokenaccord/"))
@@ -250,6 +253,9 @@ def review(suite, compat, record):
         require("Broken Accord rules passed 13 checks." in log, "Missing rules pass")
         record["junit"] = junit(Path("main/build/test-results/test"))
         record["client_smoke_classes"] = smoke_outputs(Path("main/build"))
+        require(log.count("BA_VILLAGE_REGISTRY PASS materials=12") == 1,
+                "Expected one live registry check for the 12 village block IDs")
+        record["village_blocks"] = 12
     if suite in ("main", "performance", "combined"):
         record["packaged"] = inspect_jar("main" if suite == "main" else "performance")
     record["game_tests"] = game_count(log)

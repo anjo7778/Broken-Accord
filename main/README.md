@@ -4,7 +4,7 @@
 
 ## Start from the menu
 
-The [client interface](MENU.md) compiled in [hosted CI](https://github.com/anjo7778/Broken-Accord/actions/runs/52916485570/job/163826120689). The [standalone](https://github.com/anjo7778/Broken-Accord/actions/runs/52920127493/job/163837947473) and [modded](https://github.com/anjo7778/Broken-Accord/actions/runs/52920127493/job/163837948091) development clients reached deployment and manual stop for each side and HUD-only watching. These runs used automated controls. A complete player match and packaged playtest remain open. Commands remain available.
+The [client interface](MENU.md) compiled in [hosted CI](https://github.com/anjo7778/Broken-Accord/actions/runs/52916485570/job/163826120689). The [standalone](https://github.com/anjo7778/Broken-Accord/actions/runs/52922153676/job/163844593771) and [modded](https://github.com/anjo7778/Broken-Accord/actions/runs/52922153676/job/163844593611) development clients reached deployment and manual stop for each side and HUD-only watching. These runs also covered Tab, Enter, Back and Escape across six window and scale combinations using simulated input. A complete player match and packaged playtest remain open. Commands remain available.
 
 1. Select **Play Broken Accord** and choose **Quick demo world** for a new flat Survival save with commands enabled. You can also select or create a Minecraft world. Back up existing saves before playing. Deployment moves your character and combat can change your inventory and world.
 2. Confirm the battle settings with **Choose side**. Keep **NATO rifleman** for the first match and press **Deploy**. Before deployment you can back out, move to clearer terrain and reopen setup with **B**.

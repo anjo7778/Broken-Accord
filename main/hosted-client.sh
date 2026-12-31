@@ -70,4 +70,13 @@ done
 echo "::group::Menu accessibility frames for remote review"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --layouts "${layouts[@]}"
 echo "::endgroup::"
+grep -Fq 'BA_CLIENT OBSERVER PASS ascent=true results=2 replay=1 issuedSlots=0' "$output/steps.log" || exit 1
+observer=()
+for image in SHORT_CLOCK OBSERVE CONFIRM_CAMERA CAMERA FLIGHT RESULT REPLAY REPLAY_ACTIVE REPLAY_RESULT; do
+  [[ -s "$output/3-$image.png" ]] || { echo "::error::Missing 3-$image screenshot"; exit 1; }
+  observer+=("$output/3-$image.png")
+done
+echo "::group::Spectator and replay frames for remote review"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --observer "${observer[@]}"
+echo "::endgroup::"
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

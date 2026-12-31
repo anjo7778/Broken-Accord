@@ -67,6 +67,12 @@ Minecraft limits 1280×720 to scale 3 to keep 240 scaled pixels of height. The 1
 
 For the [spectator diagnostic](../performance/INTEGRATED.md), `-PbaProfile` sets up a separate 1280×720 client in the fresh `BA_PROFILE_HOME` directory. Only a GitHub-hosted runner can activate this switch. It cannot be combined with `-PbaClientSmoke`. The performance observer supplies its own driver and selected runtime jars through `-PcompatDir`.
 
+### Spectator flight and replay
+
+After the three manual stops the hosted driver uses the demo world's command permission to switch its own player to Spectator mode. The gameplay menus never change modes. The driver types 10 seconds per sector in setup, deploys as a spectator and checks its first camera position against the actual sector center. It holds the Jump binding until the camera rises at least one block. Both battles run to a natural result with the same route and settings. Replay requires another deployment confirmation and a fresh server revision. Returning to the world must leave the spectator mode intact.
+
+The launcher requires the observer pass and nine further frames, including both result screens. The complete target per client is 52 PNGs plus steps.log. The observer uses the same Quick demo session and tests gameplay only. The Performance diagnostic uses a separate world, observer and runner.
+
 ## Remaining hosted acceptance
 
 Use a GitHub-hosted graphical client in a disposable world. Retain the paused server checks and B conflict trace alongside TaCZ. Verify that remapping updates the hint. Check the HUD stripes when Round reports Contested. Check that title and Back never start a match, that loading a world preserves choice without joining, and that an invalid spawn leaves the current save intact. Double-click deployment and confirm exactly one round and kit. Move between preview and confirm and require a refreshed preview. Retry after a full inventory. Exercise NATO, EDC, spectator mode, HUD-only watching, death, pause, resume, end, replay and reopening the save. Ensure closing a screen or changing worlds drops outdated replies. Verify the host's 16:9, 4:3, narrow-window, scale, keyboard and narration matrix. Repeat without optional mods. No local launch is permitted.

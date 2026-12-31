@@ -10,6 +10,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.Items;
 import net.neoforged.api.distmarker.Dist;
@@ -26,7 +27,11 @@ import org.slf4j.Logger;
 @EventBusSubscriber(modid = "brokenaccord", value = Dist.CLIENT)
 public final class HostedClientSmoke {
     private static final Logger LOG = LogUtils.getLogger();
-    private enum Step { TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, MENU, END, STOPPED, DONE }
+    private enum Step {
+        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, MENU, END, STOPPED,
+        MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
+        RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN, DONE
+    }
     private static final Role[] ROLES = { Role.NATO, Role.EDC, Role.SPECTATE };
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
     private static final HostedMenuChecks ACCESS = new HostedMenuChecks();
@@ -37,6 +42,9 @@ public final class HostedClientSmoke {
     private static KeyMapping menu;
     private static CompletableFuture<Reply> reading;
     private static int initialFree;
+    private static java.util.List<Point> observerRoute;
+    private static java.util.UUID firstResult;
+    private static double cameraY;
 
     private HostedClientSmoke() {}
 
@@ -49,8 +57,9 @@ public final class HostedClientSmoke {
             if (Util.getMillis() - started > 180_000L) {
                 throw new IllegalStateException("Timed out in " + step + " with screen " + mc.screen);
             }
-            advance(mc, ROLES[run]);
+            advance(mc, run < ROLES.length ? ROLES[run] : Role.SPECTATE);
         } catch (Exception e) {
+            if (step == Step.ASCEND) mc.options.keyJump.setDown(false);
             LOG.error("BA_CLIENT FAIL step={} run={} screen={} reason={}", step, run, mc.screen, e.toString(), e);
             try {
                 capture(mc);
@@ -135,10 +144,113 @@ public final class HostedClientSmoke {
                     KeyMapping.click(menu.getDefaultKey());
                     next(Step.SETUP);
                 } else {
-                    step = Step.DONE;
-                    LOG.info("BA_CLIENT PASS compat={} roles=NATO,EDC,HUD stops=3", MODS);
-                    mc.stop();
+                    // The isolated demo enables vanilla commands. Never switch a normal player's mode.
+                    require(mc.player != null && !mc.player.isSpectator(), "Expected a Survival watcher");
+                    initialFree = view.freeSlots();
+                    mc.player.connection.sendCommand("gamemode spectator");
+                    next(Step.MODE);
                 }
+            }
+            case MODE -> {
+                if (!visible(mc, "") || mc.player == null || !mc.player.isSpectator()) return;
+                KeyMapping.click(menu.getDefaultKey());
+                next(Step.OBSERVER_SETUP);
+            }
+            case OBSERVER_SETUP -> {
+                if (!visible(mc, "BattleSetupScreen") || !paused(mc)) return;
+                View view = read();
+                if (view == null) return;
+                require(view.stage() == Stage.SETUP && view.spectatorCamera() && view.allows(Action.SPECTATE)
+                        && !view.allows(Action.NATO) && !view.allows(Action.EDC), "Spectator setup mismatch");
+                observerRoute = view.route();
+                var field = mc.screen.children().stream().filter(c -> c instanceof AbstractWidget w
+                        && w.getMessage().getString().equals("Seconds per sector: 120")).findFirst().orElseThrow();
+                mc.screen.setFocused(field);
+                require(mc.screen.charTyped('1', 0) && mc.screen.charTyped('0', 0)
+                        && ((AbstractWidget) field).getMessage().getString().equals("Seconds per sector: 10"),
+                        "Could not type the short round clock");
+                next(Step.SHORT_CLOCK);
+            }
+            case SHORT_CLOCK -> {
+                if (visible(mc, "BattleSetupScreen") && paused(mc)) press(mc, "Choose side", Step.OBSERVE);
+            }
+            case OBSERVE -> {
+                if (visible(mc, "BattleDeployScreen") && paused(mc)) press(mc, "Spectate", Step.CONFIRM_CAMERA);
+            }
+            case CONFIRM_CAMERA, REPLAY -> {
+                if (!visible(mc, "BattleDeployScreen") || !paused(mc)) return;
+                View view = read();
+                if (view == null) return;
+                boolean replay = step == Step.REPLAY;
+                require(view.stage() == (replay ? Stage.RESULT : Stage.SETUP)
+                        && (!replay || view.revision().equals(firstResult)), "Premature round start");
+                // Both the selector and the footer say Spectate. press chooses the footer last.
+                press(mc, "Spectate", replay ? Step.REPLAY_ACTIVE : Step.CAMERA);
+            }
+            case CAMERA, REPLAY_ACTIVE -> {
+                if (!visible(mc, "") || mc.isPaused() || mc.player == null) return;
+                View view = read();
+                if (view == null) return;
+                require(view.stage() == Stage.ACTIVE && view.role() == Role.SPECTATE && view.spectatorCamera()
+                        && view.settings().equals(new Settings(8, 30, 10)) && view.objective() != null
+                        && view.objective().sector() == 1 && !view.objective().inside()
+                        && view.route().equals(observerRoute) && view.freeSlots() == initialFree && view.result() == null
+                        && !view.revision().equals(firstResult) && mc.player.isSpectator() && mc.getCameraEntity() == mc.player,
+                        "Spectator did not enter a fresh battle " + view);
+                Point anchor = observerRoute.getFirst();
+                cameraY = mc.player.getY();
+                double distance = Math.hypot(mc.player.getX() - anchor.x() - 0.5, mc.player.getZ() - anchor.z() - 0.5);
+                require(Math.abs(cameraY - anchor.y() - 11.0) < 0.25 && Math.abs(distance - 15.0) < 0.25,
+                        "Camera did not center above the first objective");
+                capture(mc);
+                if (step == Step.CAMERA) {
+                    mc.options.keyJump.setDown(true);
+                    next(Step.ASCEND);
+                } else next(Step.REPLAY_RESULT);
+            }
+            case ASCEND -> {
+                require(mc.player != null && mc.player.isSpectator() && mc.screen == null,
+                        "Lost Spectator mode during flight");
+                if (mc.player.getY() < cameraY + 1.0) {
+                    require(Util.getMillis() - started < 5000, "No movement from spectator jump input");
+                    return;
+                }
+                mc.options.keyJump.setDown(false);
+                next(Step.FLIGHT);
+            }
+            case FLIGHT -> {
+                if (!visible(mc, "") || mc.player == null) return;
+                require(mc.player.isSpectator() && mc.player.getY() > cameraY + 0.5, "Spectator ascent was lost");
+                LOG.info("BA_CLIENT OBSERVER ascended={} blocks", mc.player.getY() - cameraY);
+                capture(mc);
+                next(Step.RESULT);
+            }
+            case RESULT, REPLAY_RESULT -> {
+                if (!visible(mc, "BattleResultScreen") || !paused(mc)) return;
+                View view = read();
+                if (view == null) return;
+                Result result = view.result();
+                require(view.stage() == Stage.RESULT && view.role() == Role.NONE && view.spectatorCamera()
+                        && view.freeSlots() == initialFree && view.objective() == null && view.route().equals(observerRoute)
+                        && result != null && result.sectors() == 2 && result.elapsedSeconds() > 0
+                        && result.elapsedSeconds() <= 20 && !result.reason().isBlank()
+                        && (result.winner() == Role.NATO && result.sectorsTaken() == 2
+                        || result.winner() == Role.EDC && result.sectorsTaken() < 2),
+                        "Invalid natural result " + view);
+                boolean first = step == Step.RESULT;
+                require(first || !view.revision().equals(firstResult), "Replay reused the old result");
+                if (first) firstResult = view.revision();
+                LOG.info("BA_CLIENT OBSERVER round={} winner={} sectors={} seconds={} deaths={}",
+                        first ? 1 : 2, result.winner(), result.sectorsTaken(), result.elapsedSeconds(), result.botDeaths());
+                press(mc, first ? "Replay" : "Return to world", first ? Step.REPLAY : Step.RETURN);
+            }
+            case RETURN -> {
+                if (!visible(mc, "") || mc.isPaused() || mc.player == null) return;
+                require(mc.player.isSpectator() && !BattleClient.pending(), "Return changed camera mode or left a write");
+                step = Step.DONE;
+                LOG.info("BA_CLIENT OBSERVER PASS ascent=true results=2 replay=1 issuedSlots=0");
+                LOG.info("BA_CLIENT PASS compat={} roles=NATO,EDC,HUD stops=3", MODS);
+                mc.stop();
             }
             case DONE -> { }
         }

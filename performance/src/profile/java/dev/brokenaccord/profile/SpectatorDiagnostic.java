@@ -22,6 +22,34 @@ final class SpectatorDiagnostic {
     private enum Phase { TITLE, LOAD, SETUP, WARMUP, MEASURE, DONE, FAILED }
     private volatile Phase phase = Phase.TITLE;
     private int warmup;
+    private Phase observed;
+    private long observedAt;
+    private long firstRender, nextRenderTrace;
+    private int renders;
+
+    SpectatorDiagnostic() {
+        System.out.println("BA_SPECTATOR_INIT fixture=spectator-8");
+    }
+
+    // Capture the last reachable stage even if Minecraft never enters the world.
+    // Read screen and player state only from the client thread, never inside the hot frame loop.
+    private void watch(Minecraft client) {
+        Phase current = phase;
+        if (current == Phase.DONE || current == Phase.FAILED) return;
+        long now = System.nanoTime();
+        if (current != observed) {
+            observed = current;
+            observedAt = now;
+            System.out.println("BA_SPECTATOR_PHASE " + current);
+        } else if (now - observedAt > 180_000_000_000L) {
+            throw new DiagnosticFailure("Stage timeout screen="
+                    + (client.screen == null ? "none" : client.screen.getClass().getSimpleName())
+                    + " overlay=" + (client.getOverlay() == null ? "none" : client.getOverlay().getClass().getSimpleName())
+                    + " player=" + (client.player != null) + " paused=" + client.isPaused()
+                    + " mode=" + (client.gameMode == null ? "none" : client.gameMode.getPlayerMode())
+                    + " server=" + (client.getSingleplayerServer() != null));
+        }
+    }
 
     static boolean enabled() {
         return "true".equals(System.getenv("GITHUB_ACTIONS"))
@@ -32,9 +60,24 @@ final class SpectatorDiagnostic {
                 && !Boolean.getBoolean("brokenaccord.clientSmoke");
     }
 
+    // Client-only trace independent of server ticks. An open pause screen can stop
+    // integrated simulation, so reject the window immediately instead of waiting for Post.
+    void renderProgress(long now, Minecraft client) {
+        if (phase != Phase.MEASURE) return;
+        if (renders++ == 0) firstRender = now;
+        if (renders == 1 || now >= nextRenderTrace || client.isPaused()) {
+            String screen = client.screen == null ? "none" : client.screen.getClass().getSimpleName();
+            System.out.printf("BA_PROFILE_RENDER elapsedMs=%d frames=%d paused=%s screen=%s%n",
+                    (now - firstRender) / 1_000_000L, renders, client.isPaused(), screen);
+            nextRenderTrace = now + 10_000_000_000L;
+            if (client.isPaused()) fail(new DiagnosticFailure("Paused during measurement screen=" + screen));
+        }
+    }
+
     void client(ClientTickEvent.Post event) {
         var client = Minecraft.getInstance();
         try {
+            watch(client);
             switch (phase) {
                 case TITLE -> {
                     if (client.screen == null || client.getOverlay() != null
@@ -45,14 +88,15 @@ final class SpectatorDiagnostic {
                     if (!home.getParent().equals(temp) || !home.getFileName().toString().startsWith("ba-profile-home-")
                             || !home.equals(client.gameDirectory.toPath().toRealPath())
                             || !saves.equals(home.resolve("saves")) || client.level != null)
-                        throw new IllegalStateException("Expected isolated profile home");
+                        throw new DiagnosticFailure("Expected isolated profile home");
                     try (var existing = Files.list(saves)) {
-                        if (existing.findAny().isPresent()) throw new IllegalStateException("Expected empty saves");
+                        if (existing.findAny().isPresent()) throw new DiagnosticFailure("Expected empty saves");
                     }
                     var rules = new GameRules();
                     rules.getRule(GameRules.RULE_DOMOBSPAWNING).set(false, null);
                     rules.getRule(GameRules.RULE_WEATHER_CYCLE).set(false, null);
                     rules.getRule(GameRules.RULE_DAYLIGHT).set(false, null);
+                    // The first hosted run reached measurement through direct Spectator creation.
                     var settings = new LevelSettings(SAVE, GameType.SPECTATOR, false, Difficulty.NORMAL,
                             true, rules, WorldDataConfiguration.DEFAULT);
                     phase = Phase.LOAD;
@@ -70,6 +114,7 @@ final class SpectatorDiagnostic {
             }
         } catch (Exception failure) {
             fail(failure);
+            client.stop();
         }
     }
 
@@ -79,12 +124,13 @@ final class SpectatorDiagnostic {
         try {
             var server = event.getServer();
             if (!server.isSingleplayer() || server.isPublished() || server.getPlayerCount() != 1)
-                throw new IllegalStateException("Expected private solo session");
+                throw new DiagnosticFailure("Expected private solo session");
             ServerPlayer player = server.getPlayerList().getPlayers().getFirst();
             var level = player.serverLevel();
-            if (!player.isSpectator() || !server.isSingleplayerOwner(player.getGameProfile())
-                    || level != server.overworld() || level.getSeed() != SEED)
-                throw new IllegalStateException("Unexpected spectator fixture");
+            if (!server.isSingleplayerOwner(player.getGameProfile()) || level != server.overworld()
+                    || level.getSeed() != SEED || !SAVE.equals(server.getWorldData().getLevelName()))
+                throw new DiagnosticFailure("Unexpected spectator fixture");
+            if (!player.isSpectator()) throw new DiagnosticFailure("Spectator mode required");
             if (phase == Phase.SETUP) {
                 // Flat preset surface at Y=-60. Extra sectors allow a short natural battle to continue.
                 for (int z = 0; z <= 96; z += 32) {
@@ -105,7 +151,7 @@ final class SpectatorDiagnostic {
     private static void run(ServerPlayer player, String command) throws Exception {
         var source = player.createCommandSourceStack();
         if (source.getServer().getCommands().getDispatcher().execute(command, source) <= 0)
-            throw new IllegalStateException("Failed command " + command);
+            throw new DiagnosticFailure("Failed command " + command);
     }
 
     void finished(String reason) {
@@ -113,11 +159,16 @@ final class SpectatorDiagnostic {
         if ("elapsed".equals(reason)) {
             System.out.println("BA_SPECTATOR_DONE bots=8 sectors=4 warmup=200");
             phase = Phase.DONE;
-        } else fail(new IllegalStateException(reason));
+        } else fail(new DiagnosticFailure(reason));
+    }
+
+    private static final class DiagnosticFailure extends IllegalStateException {
+        DiagnosticFailure(String message) { super(message); }
     }
 
     private void fail(Exception failure) {
-        System.err.println("BA_SPECTATOR_FAILED phase=" + phase + " cause=" + failure);
+        String reason = failure instanceof DiagnosticFailure ? failure.getMessage() : failure.getClass().getName();
+        System.err.println("BA_SPECTATOR_FAILED phase=" + phase + " cause=" + reason);
         phase = Phase.FAILED;
     }
 }
