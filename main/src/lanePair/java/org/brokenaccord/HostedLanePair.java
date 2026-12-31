@@ -25,7 +25,7 @@ import org.brokenaccord.lanesampling.Sampling;
 @GameTestHolder("brokenaccord")
 @PrefixGameTestTemplate(false)
 public final class HostedLanePair {
-    @GameTest(template = "arena", batch = "brokenaccord.lanepair", timeoutTicks = 3180)
+    @GameTest(template = "arena", batch = "brokenaccord.lanepair", timeoutTicks = 4680)
     public static void pair(GameTestHelper helper) {
         var level = helper.getLevel();
         boolean rifle = Boolean.getBoolean("brokenaccord.expectCompat");
@@ -45,15 +45,25 @@ public final class HostedLanePair {
                 last[0] = System.nanoTime();
             });
         }
-        var control = new Trace(helper, route, rifle, false);
+        var control = new Trace(helper, route, rifle, false, false);
         Trace[] treatment = new Trace[1];
         helper.runAfterDelay(1500, () -> {
             control.finish();
-            var guarded = new Trace(helper, route, rifle, true);
+            var guarded = new Trace(helper, route, rifle, true, false);
             helper.assertTrue(guarded.match > control.match, "Lane trial reused a round");
             treatment[0] = guarded;
         });
         helper.runAfterDelay(3000, () -> {
+            treatment[0].finish();
+            if (rifle) {
+                helper.succeed();
+                return;
+            }
+            var extended = new Trace(helper, route, false, true, true);
+            helper.assertTrue(extended.match > treatment[0].match, "First-step comparison reused a round");
+            treatment[0] = extended;
+        });
+        if (!rifle) helper.runAfterDelay(4500, () -> {
             treatment[0].finish();
             helper.succeed();
         });
@@ -80,7 +90,7 @@ public final class HostedLanePair {
         int ammo, shots, supplies, spent, contacts, failures, resumed, checkedIds, inLane, crossing;
         int postReplacement, postAdvance, peak, seconds, nato, edc;
 
-        Trace(GameTestHelper helper, List<Sector> route, boolean rifle, boolean guarded) {
+        Trace(GameTestHelper helper, List<Sector> route, boolean rifle, boolean guarded, boolean extended) {
             this.helper = helper;
             this.rifle = rifle;
             this.guarded = guarded;
@@ -96,7 +106,11 @@ public final class HostedLanePair {
             arena = new AABB(route.getFirst().center()).inflate(64);
             battle = new Battle(helper.getLevel(), route, 8, 30, 35);
             match = battle.profileCounters().get("matchId");
-            if (guarded) battle.lanes = new Battle.Lanes();
+            helper.assertTrue(!extended || guarded && !rifle, "Wrong first-step arm");
+            if (guarded) {
+                battle.lanes = new Battle.Lanes();
+                battle.lanes.guardExpandedBow = extended;
+            }
             audit = new HostedLanePairAudit(battle, match, guarded);
             battle.shotProbe = this;
             battle.scoreObserver = (tick, sector, a, d, live, pending, due, returns, points) -> {
@@ -104,7 +118,7 @@ public final class HostedLanePair {
                 seconds++;
             };
             BrokenAccord.battle = battle;
-            BrokenAccord.LOG.info("BA_LANE_PAIR START match={} guarded={} rifle={} bots=8 tickets=30 seconds=35", match, guarded, rifle);
+            BrokenAccord.LOG.info("BA_LANE_PAIR START match={} guarded={} rifle={} bots=8 tickets=30 seconds=35 extended={}", match, guarded, rifle, extended);
         }
 
         int ammo(Soldier shooter) {

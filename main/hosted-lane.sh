@@ -29,7 +29,7 @@ rc=0
   timeout -k 30s 14m bash gradlew --no-daemon --console=plain --max-workers=2 "${args[@]}" runGameTestServer
 ) 2>&1 | tee "$BA_LANE_HOME/launch.log" | awk '
   match($0, /BA_LANE (START|HOLD|PASS|INCOMPLETE) [A-Za-z0-9_=. ]+$/) {print substr($0,RSTART); fflush()}
-  match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|CONTACT|UNKNOWN|AUDIT) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
+  match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|CONTACT|UNKNOWN|AUDIT|NEAR|NEAR_DAMAGE|NEAR_END|NEAR_IMPACT|OVERLAP|HISTORY|HISTORY_END|HISTORIES) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   match($0, /BA_BOW (START|HOLD|DECISION|RAY|IMPACT|FRAME|CONTACT|SHOT|PASS) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   /All 6 required tests passed/ {print "BA_LANE TESTS count=6"}
   /All 7 required tests passed/ {print "BA_LANE TESTS count=7"}
@@ -328,11 +328,12 @@ if pair:
         return [dict(token.split("=", 1) for token in line.split()[2:])
                 for line in lines if line.startswith("BA_LANE_PAIR " + kind + " ")]
     starts, results, clean = (records(k) for k in ("START", "RESULT", "CLEAN"))
-    if [len(starts), len(results), len(clean)] != [2, 2, 2]:
+    arms = ("false", "true") if rifle else ("false", "true", "true")
+    if [len(starts), len(results), len(clean)] != [len(arms)] * 3:
         raise SystemExit("Incomplete matched lane comparison")
-    for i, guarded in enumerate(("false", "true")):
+    for i, guarded in enumerate(arms):
         start, row, end = starts[i], results[i], clean[i]
-        if not (start["guarded"] == row["guarded"] == end["guarded"] == guarded
+        if not (start["extended"] == str(i == 2).lower() and start["guarded"] == row["guarded"] == end["guarded"] == guarded
                 and start["match"] == row["match"] == end["match"] and row["match"] not in matches
                 and start["rifle"] == row["rifle"] == str(rifle).lower()
                 and start["bots"] == "8" and start["tickets"] == "30" and start["seconds"] == "35"
@@ -343,16 +344,17 @@ if pair:
                 and row["arrows" if rifle else "shots"] == "0"):
             raise SystemExit("Invalid lane control or treatment")
         matches.add(row["match"])
-    ctrl, live = results
-    if not (ctrl["checks"] == ctrl["totalNs"] == ctrl["checkedIds"] == "0"
-            and live["attempts"] == live["checks"] and int(live["checkedIds"]) >= int(live["checks"])
-            and int(live["inLane"]) + int(live["crossing"]) > 0 and int(live["resumed"]) > 0
-            and int(live["returnsChecked"]) > 0 and int(live["totalNs"]) >= int(live["maxNs"]) >= int(live["p95Ns"]) > 0
-            and any(r["match"] == live["match"] and r["fired"] == "0" and r["before"] == r["after"]
-                    and r["shooter"] != r["blocker"] for r in records("HOLD"))
-            and any(r["match"] == live["match"] and r["prior"] != r["current"]
-                    and r["newPresent"] == r["oldAbsent"] == "true" for r in records("REPLACED"))):
-        raise SystemExit("Missing lane timing, obstruction or replacement evidence")
+    ctrl = results[0]
+    for live in results[1:]:
+        if not (ctrl["checks"] == ctrl["totalNs"] == ctrl["checkedIds"] == "0"
+                and live["attempts"] == live["checks"] and int(live["checkedIds"]) >= int(live["checks"])
+                and int(live["inLane"]) + int(live["crossing"]) > 0 and int(live["resumed"]) > 0
+                and int(live["returnsChecked"]) > 0 and int(live["totalNs"]) >= int(live["maxNs"]) >= int(live["p95Ns"]) > 0
+                and any(r["match"] == live["match"] and r["fired"] == "0" and r["before"] == r["after"]
+                        and r["shooter"] != r["blocker"] for r in records("HOLD"))
+                and any(r["match"] == live["match"] and r["prior"] != r["current"]
+                        and r["newPresent"] == r["oldAbsent"] == "true" for r in records("REPLACED"))):
+            raise SystemExit("Missing lane timing, obstruction or replacement evidence")
     def check_arm(row, guarded):
         def take(name):
             return [item for item in records(name) if item["match"] == row["match"]]
@@ -386,6 +388,102 @@ if pair:
                     raise SystemExit("Incomplete projectile vector")
         if len(unique) != int(audit["unique"]):
             raise SystemExit("Bad distinct projectile count")
+        histories, endings, totals = take("HISTORY"), take("HISTORY_END"), take("HISTORIES")
+        if guarded and not rifle:
+            total, = totals
+            if not (int(total["started"]) == int(total["ended"]) == int(audit["spawned"])
+                    and int(total["rows"]) == len(histories)
+                    and int(total["emitted"]) == len(endings) == len(unique)
+                    and total["remaining"] == total["overflow"] == "0"):
+                raise SystemExit("Lost or overflowed guarded arrow history")
+            first = {hit["projectile"]: hit for hit in contacts if hit["distinct"] == "true"}
+            by_id = {key: [] for key in first}
+            for event in histories:
+                by_id[event["projectile"]].append(event)
+            closed = {end["projectile"]: end for end in endings}
+            if closed.keys() != by_id.keys():
+                raise SystemExit("Unlinked history release")
+            for key, events in by_id.items():
+                hit, end = first[key], closed[key]
+                origin, stop = int(hit["launch"]), int(end["tick"])
+                elapsed = int(hit["tick"]) - origin
+                if not (0 < len(events) == int(end["count"]) <= 16 and end["seq"] == hit["seq"]
+                        and end["cause"] in ("LEAVE", "END") and stop >= int(hit["tick"])
+                        and events[0]["kind"] == "JOIN" and events[0]["pos"] == hit["muzzle"]
+                        and events[0]["velocity"] == hit["velocity"] and int(events[0]["age"]) == 0):
+                    raise SystemExit("Guarded arrow history boundary")
+                prev = origin
+                posts, impacts, positive, cancel = [], [], [], None
+                for i, e in enumerate(events, 1):
+                    age, tick, kind = int(e["age"]), int(e["tick"]), e["kind"]
+                    if not (e["seq"] == hit["seq"] and int(e["index"]) == i
+                            and prev <= tick <= stop and age == tick - origin
+                            and (0 <= age <= 2 or kind == "CANCEL")
+                            and all(len([int(n) for n in e[f].split(",")]) == 3 for f in ("pos", "velocity"))):
+                        raise SystemExit("Invalid arrow event")
+                    prev = tick
+                    if kind == "POST":
+                        posts.append(age)
+                    elif kind == "IMPACT":
+                        if not (e["type"] in ("BLOCK", "ENTITY") and e["canceled"] in ("true", "false")
+                                and (e["entity"] != "null") == (e["type"] == "ENTITY")
+                                and (e["block"] != "na") == (e["type"] == "BLOCK")
+                                and len([int(n) for n in e["at"].split(",")]) == 3):
+                            raise SystemExit("Malformed impact identity")
+                        if cancel is None:
+                            impacts.append(e)
+                    elif kind == "DAMAGE":
+                        if int(e["milli"]) < 0 or e["victim"] == hit["victim"]:
+                            raise SystemExit("Damage on canceled ally or malformed amount")
+                        if cancel is None:
+                            positive.append(e)
+                    elif kind == "INCOMING":
+                        if e["canceled"] not in ("true", "false") or int(e["milli"]) < 0:
+                            raise SystemExit("Invalid incoming portion")
+                    elif kind == "CANCEL":
+                        if not (cancel is None and tick == int(hit["tick"]) and e["pos"] == hit["directPos"]
+                                and e["victim"] == hit["victim"] and e["canceled"] == "true"):
+                            raise SystemExit("Missing unique first allied cancellation")
+                        cancel = e
+                    elif i != 1 or kind != "JOIN":
+                        raise SystemExit("Unrecognized arrow observation")
+                if cancel is None or posts != sorted(set(posts)):
+                    raise SystemExit("Lost cancellation or duplicate frame")
+                # Absence of an earlier impact is evidence only of an absent observation.
+                prior = [e for e in impacts if int(e["age"]) < elapsed]
+                def earlier(event):
+                    return int(event["index"]) < int(cancel["index"])
+                def index_of(event):
+                    return int(event["index"])
+                ally = [e for e in impacts if e["entity"] == hit["victim"]
+                        and int(e["age"]) == elapsed and e["canceled"] == "false"]
+                incoming = [e for e in events if e["kind"] == "INCOMING" and earlier(e)
+                            and int(e["age"]) == elapsed and e["victim"] == hit["victim"]
+                            and e["canceled"] == "true"]
+                linked = (elapsed <= 2 and all(t in posts for t in range(elapsed))
+                          and len(ally) == len(incoming) == 1 and index_of(ally[0]) < index_of(incoming[0]))
+                post = {int(e["age"]): e for e in events if e["kind"] == "POST"}
+                ordered = (linked and elapsed == 2 and len(prior) == 1 and int(prior[0]["age"]) == 1
+                           and index_of(post[0]) < index_of(prior[0]) < index_of(post[1]) < index_of(ally[0]))
+                direction, ratio = "UNKNOWN", "UNKNOWN"
+                if ordered:
+                    # Observed vector change only. Preserve gravity, drag and rounding in the raw rows.
+                    u = list(map(int, prior[0]["velocity"].split(",")))
+                    v = list(map(int, post[1]["velocity"].split(",")))
+                    uu, vv = sum(x * x for x in u), sum(y * y for y in v)
+                    if uu and vv:
+                        dot = sum(x * y for x, y in zip(u, v))
+                        direction = "OPPOSING" if dot < 0 else "ALIGNED" if dot > 0 else "ORTHOGONAL"
+                        ratio = str(round(1000 * (vv / uu) ** 0.5))
+                print("BA_LANE_PAIR HISTORY_REVIEW match=" + row["match"], "seq=" + hit["seq"],
+                      "age=" + str(elapsed), "posts=" + (",".join(map(str, posts)) or "UNKNOWN"),
+                      "earlyImpact=" + (prior[0]["type"] if prior else "UNKNOWN"),
+                      "allyWindow=" + ("LINKED" if linked else "UNKNOWN"),
+                      "orderedWindow=" + ("OBSERVED" if ordered else "UNKNOWN"),
+                      "direction=" + direction, "speedRatioMilli=" + ratio,
+                      "observedPositiveBefore=" + str(len(positive)))
+        elif histories or endings or totals:
+            raise SystemExit("Unexpected arrow history in control or rifle arm")
         # Expand each consecutive wait run. A weapon can clear the lane but still be on cooldown.
         to_clear, to_shot, terminal = [], [], []
         ids = set()
@@ -419,6 +517,96 @@ if pair:
                 and len(to_shot) == int(audit["discharged"]) and len(shots) == int(row["resumed"])
                 and max(to_shot, default=0) == int(audit["maxShotTicks"])):
             raise SystemExit("Incomplete hold history")
+        overlap, = take("OVERLAP")
+        near, damage = take("NEAR"), take("NEAR_DAMAGE")
+        expanded = row is results[-1] and not rifle
+        if rifle and (near or damage):
+            raise SystemExit("Unexpected first-step rifle evidence")
+        checks = extra = 0
+        ids, launches = set(), {}
+        for event in near:
+            seq = int(event["seq"])
+            tick = int(event["tick"])
+            direct, final = event["direct"], event["final"]
+            checked = expanded and direct == "CLEAR" and event["expanded300"] == "true"
+            fired = event["fired"] == "true"
+            if not (event["expanded300"] == "true" and event["inside"] in ("true","false")
+                    and event["overlap"] in ("true","false") and 0 < seq <= int(row["attempts"]) and seq not in ids and 0 <= tick <= 1400
+                    and event["shooter"] != event["target"] and event["checked"] == str(checked).lower()
+                    and direct in (("CLEAR", "WAIT") if guarded else ("NONE",))
+                    and (final in ("WAIT", "CLEAR") if checked else final == direct)
+                    and event["fired"] == str(final != "WAIT").lower()
+                    and (event["projectile"] != "null") == fired):
+                raise SystemExit("First-step eligibility or discharge mismatch")
+            ids.add(seq)
+            muzzle, lower, upper = ([int(v) for v in event[k].split(",")] for k in ("muzzle","lower","upper"))
+            # Published vectors are rounded to millimeters. Java compares full precision before sampling.
+            if any(len(v) != 3 for v in (muzzle, lower, upper)) or any(
+                    lo >= hi or not lo - 301 <= x <= hi + 301 for x,lo,hi in zip(muzzle,lower,upper)):
+                raise SystemExit("Muzzle not in expanded target")
+            checks += checked
+            extra += checked and final == "WAIT"
+            if fired:
+                if event["projectile"] in launches:
+                    raise SystemExit("Duplicate near projectile")
+                launches[event["projectile"]] = event
+            else:
+                if event["blocker"] in ("null", event["shooter"]) or not any(
+                        d["shooter"] == event["shooter"] and d["target"] == event["target"]
+                        and d["blocker"] == event["blocker"] and int(d["first"]) <= tick <= int(d["last"])
+                        and (tick - int(d["first"])) % 5 == 0 for d in delays):
+                    raise SystemExit("Near wait missing its delay group")
+        victims = {}
+        for hit in damage:
+            key = hit["projectile"]
+            launch = launches.get(key)
+            if not (launch and launch["seq"] == hit["seq"] and int(hit["tick"]) >= int(launch["tick"])
+                    and int(hit["milli"]) >= 0 and hit["distinct"] == str(key not in victims).lower()
+                    and hit["intended"] == str(launch["target"] == hit["victim"]).lower()):
+                raise SystemExit("Broken near damage link")
+            victims.setdefault(key, hit["intended"] == "true")
+        tally = (len(near), len(launches), checks, extra, sum(victims.values()),
+                 len(victims) - sum(victims.values()), len(launches) - len(victims))
+        if tally != tuple(int(overlap[k]) for k in ("near","fired","checked","extraHolds","intended","other","noDamage")):
+            raise SystemExit("Broken near summary")
+        ends = {}
+        blocked, impacted, canceled = set(), set(), 0
+        for end in take("NEAR_END"):
+            key = end["projectile"]
+            if not (key in launches and key not in ends and launches[key]["seq"] == end["seq"]
+                    and end["cause"] in ("LEAVE", "END") and int(end["age"]) >= 0
+                    and int(end["tick"]) - int(launches[key]["tick"]) == int(end["age"])
+                    and end["damaging"] == str(key in victims).lower()):
+                raise SystemExit("Unresolved near removal history")
+            ends[key] = int(end["tick"])
+        if set(ends) != set(launches):
+            raise SystemExit("Missing near terminal event")
+        for impact in take("NEAR_IMPACT"):
+            key = impact["projectile"]
+            if not (key in launches and launches[key]["seq"] == impact["seq"]
+                    and int(impact["tick"]) <= ends[key] and int(impact["age"]) >= 0
+                    and int(impact["tick"]) - int(launches[key]["tick"]) == int(impact["age"])
+                    and impact["type"] in ("BLOCK", "ENTITY", "MISS") and impact["canceled"] in ("true","false")):
+                raise SystemExit("Invalid near impact")
+            if impact["canceled"] == "true":
+                canceled += 1
+            elif impact["type"] == "BLOCK":
+                blocked.add(key)
+            elif impact["type"] == "ENTITY":
+                impacted.add(key)
+        affected = [hit for hit in contacts if hit["projectile"] in launches]
+        if any(launches[hit["projectile"]]["seq"] != hit["seq"] for hit in affected):
+            raise SystemExit("Broken near friendly link")
+        print("BA_LANE_PAIR EXPOSURE match=" + row["match"], "expanded=" + str(expanded).lower(),
+              "eligible=" + str(checks), "extraHolds=" + str(extra), "nearLaunches=" + str(len(launches)),
+              "nearFriendly=" + str(len({h["projectile"] for h in affected})),
+              "nearIntendedDamage=" + str(sum(victims.values())),
+              "nearNoDamage=" + str(len(launches) - len(victims)),
+              "blockNoDamage=" + str(len(blocked - set(victims))),
+              "entityNoDamage=" + str(len(impacted - blocked - set(victims))),
+              "unresolved=" + str(len(set(launches) - blocked - impacted - set(victims))),
+              "canceledImpacts=" + str(canceled),
+              "review=" + ("NO_EXTENSION_TRIGGER" if expanded and checks == 0 else "REQUIRED"))
         def p95(samples):
             return sorted(samples)[(95 * len(samples) - 1) // 100] if samples else -1
         print("BA_LANE_PAIR PACING match=" + row["match"], "waits=" + str(count),
@@ -426,9 +614,14 @@ if pair:
               "shotP95Ticks=" + str(p95(to_shot)), "noShot=" + str(len(terminal)),
               "noShotP95Ticks=" + str(p95(terminal)), "linkedContacts=" + str(len(contacts)),
               "uniqueProjectiles=" + str(len(unique)), "unknown=" + str(len(unknown)))
-    if len(records("AUDIT")) != 2:
+    active = {r["match"] for r in results[1:]} if not rifle else set()
+    for kind in ("HISTORY", "HISTORY_END", "HISTORIES"):
+        if any(e["match"] not in active for e in records(kind)):
+            raise SystemExit("Foreign arrow history")
+    if len(records("AUDIT")) != len(arms) or len(records("OVERLAP")) != len(arms):
         raise SystemExit("Missing or duplicate lane audits")
     check_arm(ctrl, False)
-    check_arm(live, True)
+    for live in results[1:]:
+        check_arm(live, True)
     print("BA_LANE_PAIR PASS independent=true guarded=true cleaned=true")
 PY
