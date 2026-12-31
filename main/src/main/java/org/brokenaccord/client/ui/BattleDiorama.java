@@ -528,12 +528,14 @@ final class BattleDiorama {
         TextureAtlasSprite wood = sprite("stripped_dark_oak_log");
         Matrix4f base = new Matrix4f();
 
-        // Worn center line and tire marks.
+        // Worn center line.
         for (int z = -100; z < -2; z += 5)
             if (BattleModel.noise(1, 2, z) > 0.18F) box(base, -0.12F, 0, z, 0.12F, 0.015F, z + 2.4F, white, 0xB9B5A6, false);
-        for (int z = -70; z < -2; z++) {
-            box(base, 1.7F, 0, z, 2.15F, 0.01F, z + 1, dark, 0x6A6660, false);
-            box(base, 3.4F, 0, z, 3.85F, 0.01F, z + 1, dark, 0x6A6660, false);
+        // Broken wheel tracks behind the truck only, in a tone the road already has. In front they read as black bands.
+        TextureAtlasSprite worn = sprite("gray_concrete");
+        for (int z = -36; z < -25; z++) for (int side = 0; side < 2; side++) {
+            float x = 2.05F + side * 2.35F;
+            if (BattleModel.noise(side, 8, z) > 0.2F) box(base, x, 0, z, x + 0.5F, 0.01F, z + 1, worn, WHITE, false);
         }
 
         // Concrete barriers force a slow turn through the position.
@@ -634,8 +636,9 @@ final class BattleDiorama {
     private void poles(TextureAtlasSprite wood, TextureAtlasSprite dark) {
         Matrix4f base = new Matrix4f();
         float gap = 13;
-        for (int i = 0; i < 6; i++) {
-            float z = -11 - i * gap;
+        // The line starts this far down the road, where its top stays below the wordmark at every window shape.
+        for (int i = 0; i < 4; i++) {
+            float z = -37 - i * gap;
             box(base, -8.65F, 0, z - 0.14F, -8.37F, 8.2F, z + 0.14F, wood, 0xA79C8C, false);
             box(base, -9.8F, 7.3F, z - 0.08F, -7.2F, 7.5F, z + 0.08F, wood, 0xA79C8C, false);
             // Two sagging lines to the next pole.

@@ -87,11 +87,19 @@ final class BattleTerrain {
         int[] area = area(route);
         int width = area[2] - area[0];
         int depth = area[3] - area[1];
-        int span = Math.max(CELLS, Math.max(width, depth) * 3 / 2);
-        step = Mth.positiveCeilDiv(span, CELLS);
-        west = area[0] + width / 2 - step * CELLS / 2;
-        north = area[1] + depth / 2 - step * CELLS / 2;
+        step = step(area);
+        west = area[0] + width / 2 - reach(area);
+        north = area[1] + depth / 2 - reach(area);
     }
+
+    /** Blocks per cell that cover the whole area with room around it. */
+    private static int step(int[] area) {
+        int span = Math.max(CELLS, Math.max(area[2] - area[0], area[3] - area[1]) * 3 / 2);
+        return Mth.positiveCeilDiv(span, CELLS);
+    }
+
+    /** How many blocks the picture extends from the middle of the area in each direction. */
+    static int reach(int[] area) { return step(area) * CELLS / 2; }
 
     /** West, north, east and south limits of every objective area with a margin. */
     static int[] area(List<Point> points) {

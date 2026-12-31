@@ -8,6 +8,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.logging.LogUtils;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import net.minecraft.Util;
 import net.minecraft.client.Minecraft;
@@ -19,6 +20,7 @@ import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
+import org.joml.Vector2f;
 import org.joml.Vector3f;
 import org.lwjgl.opengl.GL11;
 
@@ -33,8 +35,11 @@ final class BattleWeaponModel {
     static final float REST_YAW = -0.32F;
     static final float REST_PITCH = 0.14F;
 
-    /** Moves the model's middle to the origin, long side on X and muzzle toward positive X. Half sizes in blocks. */
-    record Fit(Matrix4f center, Vector3f half) {}
+    /**
+     * Moves the model's middle to the origin, long side on X and muzzle toward positive X. Half sizes in blocks.
+     * Grip is the foot of the pistol grip measured from that middle, or null for a bow or an unclear shape.
+     */
+    record Fit(Matrix4f center, Vector3f half, Vector2f grip) {}
 
     private static final int PIXELS = 384;
     /** Half the width of the measuring view, in blocks. */
@@ -144,8 +149,31 @@ final class BattleWeaponModel {
 
     // ---- Measuring ----
 
-    /** Filled area of one straight view, in blocks. The heights describe each end of the shape. */
-    private record Outline(float left, float right, float low, float high, float startHeight, float endHeight) {}
+    /** Size of one measured pixel, in blocks. */
+    private static final float UNIT = 2 * REACH / PIXELS;
+
+    /** Filled area of one straight view, in blocks. The heights describe each end, the floor each column's underside. */
+    private record Outline(float left, float right, float low, float high, float startHeight, float endHeight, float[] floor) {}
+
+    /**
+     * Foot of the pistol grip: the lowest part of the stretch between the stock and the magazine.
+     * Those two hang lower on some rifles, so the search leaves out both.
+     */
+    private static Vector2f grip(Outline side, Vector3f middle, Vector3f half, boolean flipped) {
+        float lowest = Float.MAX_VALUE;
+        float along = 0;
+        int columns = 0;
+        for (int pass = 0; pass < 2; pass++) for (int x = 0; x < PIXELS; x++) {
+            float at = ((x + 0.5F) * UNIT - REACH - middle.x) * (flipped ? -1 : 1);
+            if (Float.isNaN(side.floor[x]) || at < -0.56F * half.x || at > -0.22F * half.x) continue;
+            if (pass == 0) lowest = Math.min(lowest, side.floor[x]);
+            else if (side.floor[x] <= lowest + 0.12F * half.y) {
+                along += at;
+                columns++;
+            }
+        }
+        return columns == 0 ? null : new Vector2f(along / columns, lowest - middle.y);
+    }
 
     private static Fit measure(ItemStack stack) {
         TextureTarget target = new TextureTarget(PIXELS, PIXELS, true, Minecraft.ON_OSX);
@@ -186,9 +214,10 @@ final class BattleWeaponModel {
             Vector3f middle = new Vector3f((side.left + side.right) / 2, (side.low + side.high) / 2, lengthwise ? -middleX : middleZ);
             Matrix4f center = new Matrix4f();
             // A barrel is slimmer than a stock, so the slimmer end is the muzzle.
-            if (!bow(stack) && side.startHeight < side.endHeight) center.rotateY((float) Math.PI);
+            boolean flipped = !bow(stack) && side.startHeight < side.endHeight;
+            if (flipped) center.rotateY((float) Math.PI);
             center.translate(-middle.x, -middle.y, -middle.z).mul(turn);
-            return new Fit(center, half);
+            return new Fit(center, half, bow(stack) ? null : grip(side, middle, half, flipped));
         } finally {
             view.popMatrix();
             RenderSystem.applyModelViewMatrix();
@@ -214,6 +243,8 @@ final class BattleWeaponModel {
             image.downloadTexture(0, false);
             int left = PIXELS, right = -1, low = PIXELS, high = -1;
             int[] tall = new int[PIXELS];
+            float[] floor = new float[PIXELS];
+            Arrays.fill(floor, Float.NaN);
             for (int x = 0; x < PIXELS; x++) {
                 int first = -1, last = -1;
                 // Row zero is the bottom of the view.
@@ -224,6 +255,7 @@ final class BattleWeaponModel {
                 }
                 if (first < 0) continue;
                 tall[x] = last - first + 1;
+                floor[x] = first * UNIT - REACH;
                 left = Math.min(left, x);
                 right = Math.max(right, x);
                 low = Math.min(low, first);
@@ -236,9 +268,8 @@ final class BattleWeaponModel {
                 start += tall[left + i];
                 finish += tall[right - i];
             }
-            float unit = 2 * REACH / PIXELS;
-            return new Outline(left * unit - REACH, (right + 1) * unit - REACH, low * unit - REACH, (high + 1) * unit - REACH,
-                    start / end, finish / end);
+            return new Outline(left * UNIT - REACH, (right + 1) * UNIT - REACH, low * UNIT - REACH, (high + 1) * UNIT - REACH,
+                    start / end, finish / end, floor);
         }
     }
 }

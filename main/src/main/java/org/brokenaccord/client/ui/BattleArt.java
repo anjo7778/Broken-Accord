@@ -7,6 +7,7 @@ import org.brokenaccord.client.ui.BattleModel.Builder;
 import org.brokenaccord.client.ui.BattleModel.Paint;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
+import org.joml.Vector2f;
 import org.joml.Vector3f;
 
 /**
@@ -41,6 +42,21 @@ final class BattleArt {
     /** Places a rifle centered on the origin with its muzzle toward positive X. */
     static Matrix4f rifleMount() {
         return new Matrix4f().translation(RIFLE_MIDDLE).rotateZ(RIFLE_SLOPE);
+    }
+
+    /**
+     * The same mount moved so a measured rifle's pistol grip sits in the right glove. A deep magazine raises the grip
+     * above the middle of the outline, which would leave the glove hanging below it. The foot of the grip is given in
+     * figure units from the rifle's middle. The move is limited, so an odd shape can never leave the hands entirely.
+     */
+    static Matrix4f rifleMount(Vector2f foot) {
+        Matrix4f mount = rifleMount();
+        if (foot == null) return mount;
+        Vector3f hand = rifleMount().invert().transformPosition(new Vector3f(GRIP_HAND));
+        // The palm closes a little above the foot and, because grips lean back, slightly ahead of it.
+        float along = Math.clamp(hand.x - foot.x - 0.35F, -2.5F, 2.5F);
+        float up = Math.clamp(hand.y - foot.y - 1, -2.5F, 2.5F);
+        return mount.translate(along, up, 0);
     }
 
     /** Places a bow centered on the origin whose tips run from lower left to upper right. */

@@ -11,6 +11,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import org.brokenaccord.BattleMenu.Role;
 import org.joml.Matrix4f;
+import org.joml.Vector2f;
 import org.joml.Vector3f;
 
 /** Studio view of one soldier from helmet to boots, holding the real issued item. It is a sculpt, never an entity. */
@@ -53,10 +54,11 @@ final class BattleFigure {
             stage.draw(out.build(), place);
             if (fit == null) return;
             // Real weapons are scaled to the figure by their measured length.
-            Matrix4f held = new Matrix4f(place).mul(bow ? BattleArt.bowMount() : BattleArt.rifleMount());
             float length = bow ? BattleArt.BOW_LENGTH / (2 * Mth.SQRT_OF_TWO * fit.half().x)
                     : BattleArt.RIFLE_LENGTH / (2 * fit.half().x);
-            BattleWeaponModel.draw(weapon, fit, held.scale(length));
+            Matrix4f mount = bow ? BattleArt.bowMount()
+                    : BattleArt.rifleMount(fit.grip() == null ? null : new Vector2f(fit.grip()).mul(length));
+            BattleWeaponModel.draw(weapon, fit, new Matrix4f(place).mul(mount).scale(length));
         }
     }
 

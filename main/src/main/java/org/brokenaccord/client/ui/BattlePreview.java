@@ -72,11 +72,14 @@ final class BattlePreview {
         return BattleWeaponModel.bow(stack) && !bowKit ? ItemStack.EMPTY : stack;
     }
 
-    /** Rifle names may mention the bow fallback after a slash, so only the first part counts. */
-    private static boolean namesBow(String label) {
+    /** The weapon itself. Rifle names may mention the bow fallback after a slash. */
+    static String primary(String label) {
         int slash = label.indexOf('/');
-        return (slash < 0 ? label : label.substring(0, slash)).toLowerCase(Locale.ROOT).contains("bow");
+        String first = slash < 0 ? label : label.substring(0, slash).trim();
+        return first.isEmpty() ? label : first;
     }
+
+    private static boolean namesBow(String label) { return primary(label).toLowerCase(Locale.ROOT).contains("bow"); }
 
     /**
      * Drops items from another world or loadout. False while the view does not describe the player's private world.
