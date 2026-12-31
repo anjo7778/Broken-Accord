@@ -24,6 +24,11 @@ jobs:
             sha256sum candidate.jar
             unzip -p candidate.jar META-INF/neoforge.mods.toml | grep -Ei '^ *(modId|versionRange|type|mandatory) *=' || true
             jar tf candidate.jar > entries
+            if [[ "$path" =~ (mwc_equipment|fracturepoint) ]]; then
+              grep -Ei '^assets/[a-z0-9_-]+/models/item/[a-z0-9_/-]*(helmet|vest|carrier|usmc|spetsnaz|6b[0-9]|uniform|plate|ratnik|fast_|_ach|chest|goggle|multicam|[[:digit:]]b4)[a-z0-9_-]*\.json$' entries | head -140 || true
+              grep -Ei '/(.*SoldierEntity|.*BanditEntity|.*ArmorItem|.*TacticalVestItem)\.class$' entries | head -40 || true
+              continue
+            fi
             grep -Ei '/(DwFactionApi|DwNpcActorApi|DwNpcRelationsApi|EntityCloneService|EntityCloneTemplate|EntityCloneStorage|NpcActorControl|NpcActorAccess|NpcActor|NpcTemplateRegistry|NpcTemplates|NpcCloneSnapshot|DochiNpcEntity|RecruitCommanderUtil|RecruitEntity|GimmickTimeline|NpcDeployment.*|.*NpcMovement.*|.*NpcOrder.*|.*NpcControl.*|.*NpcDeploy.*|.*CloneSpawn.*)\.class$' entries |
               grep -E '^[a-zA-Z0-9_/]+\.class$' | sed -e 's/\.class$//' -e 's|/|.|g' > focus || true
             if [[ -s focus ]]; then
@@ -44,5 +49,7 @@ jobs:
           10678/88/dochi_npc_core-0.2.0-neoforge-1.21.1.jar
           10270/561/dochi_rpg_maker-0.3.6-neoforge-1.21.1.jar
           9436/841/recruits-1.21.1-1.15.2.jar
+          10132/705/mwc_equipment-1.2.0.jar
+          10319/489/fracturepoint-neoforge-1.21.1-4.2.0.jar
           FILES
           exit "${failed:-0}"
