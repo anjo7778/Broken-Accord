@@ -1422,6 +1422,22 @@ public final class HostedClientSmoke {
     }
     private static long pacingEnded;
     private static boolean pacingClosed;
+    private static int pacingRenders, controlRender;
+    private static net.minecraft.client.player.LocalPlayer controlBody;
+    private static boolean guidanceRendered;
+
+    @SubscribeEvent
+    public static void pacingRender(net.neoforged.neoforge.client.event.RenderFrameEvent.Post event) {
+        if (pacing == null || step != Step.PACING) return;
+        pacingRenders++;
+        Minecraft mc = Minecraft.getInstance();
+        var view = org.brokenaccord.client.ui.BattleUi.shownView();
+        guidanceRendered = controlBody != null && mc.player == controlBody && controlBody.isAlive()
+                && mc.level != null && mc.screen == null && mc.getOverlay() == null && !mc.options.hideGui
+                && !mc.isPaused() && view.stage() == Stage.ACTIVE && view.objective() != null
+                && view.role() == Role.valueOf(PACING_ROLE)
+                && mc.level.dimension().location().toString().equals(view.dimension());
+    }
 
     private static void pacingProfile() {
         require((PACING_ROLE.equals("NATO") || PACING_ROLE.equals("EDC")) && ISOLATED_MODE && MODS
@@ -1438,8 +1454,20 @@ public final class HostedClientSmoke {
         boolean running = pacing.tick(mc);
         String tag = pacing.takeFrame();
         if (tag != null) {
-            require((tag.equals("INITIAL") || tag.equals("DEATH") || tag.equals("CONTROL"))
+            require((tag.equals("INITIAL") || tag.equals("DEATH") || tag.equals("CONTROL") || tag.equals("GUIDANCE"))
                     && pacingImages.add(tag), "Invalid pacing image");
+            if (tag.equals("CONTROL")) {
+                controlBody = mc.player;
+                controlRender = pacingRenders;
+            } else if (tag.equals("GUIDANCE")) {
+                require(guidanceRendered && controlRender > 0 && pacingRenders > controlRender
+                        && mc.player == controlBody && controlBody.isAlive() && mc.screen == null
+                        && mc.getOverlay() == null && !mc.options.hideGui && !mc.isPaused(),
+                        "Guidance without later render on controlled life");
+                LOG.info("BA_CLIENT PACING HUD_RENDER role={} control={} guidance={} sameBody=true",
+                        PACING_ROLE, controlRender, pacingRenders);
+                controlBody = null;
+            }
             var name = PACING_ROLE + "-" + tag + ".png";
             var path = mc.gameDirectory.toPath().resolve("frames").resolve(name);
             require(Files.notExists(path, LinkOption.NOFOLLOW_LINKS), "Unexpected pacing image path");
@@ -1471,8 +1499,8 @@ public final class HostedClientSmoke {
             require(!mc.options.keyUp.isDown() && !mc.options.keyAttack.isDown()
                     && !BattleClient.pending(), "Pacing inputs or submission pending");
             pacing.verifyClosed();
-            require(pacingImages.size() == 3, "Missing pacing image");
-            LOG.info("BA_CLIENT PACING CLOSED role={} frames=3 inputsReleased=true", role);
+            require(pacingImages.size() == 4 && controlBody == null, "Missing pacing image");
+            LOG.info("BA_CLIENT PACING CLOSED role={} frames=4 inputsReleased=true", role);
             step = Step.DONE;
             mc.stop();
             return;

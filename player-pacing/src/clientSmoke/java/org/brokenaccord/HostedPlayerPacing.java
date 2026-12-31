@@ -19,12 +19,14 @@ import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.entity.living.LivingDamageEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.brokenaccord.BattleMenu.Role;
+import org.brokenaccord.client.ui.BattleUi;
 import org.brokenaccord.firelane.LaneDecision;
 import org.brokenaccord.lanesampling.Sampling;
 import static org.brokenaccord.PacingTrace.Mark.*;
@@ -55,6 +57,11 @@ public final class HostedPlayerPacing {
     private double previous;
     private String frame, reason;
     private boolean initialFrame, deathFrame, controlFrame;
+    private Object replacementClient;
+    private UUID beforeRespawn;
+    private BattleMenu.View guidanceRender;
+    private long guidanceRenderTime;
+    private boolean guidanceFrame;
 
     // Server thread
     private Battle battle;
@@ -292,15 +299,60 @@ public final class HostedPlayerPacing {
     private Object renderedDeath;
     private int renderedLife;
 
+    // BattleFeed handles the character change at NORMAL priority. Do not issue a read or
+    // let a cached view from the old body stand in for the replacement's objective.
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void afterClientTick(ClientTickEvent.Post e) {
+        if (closed || ended || reason != null || clicked == null || !trace.seen(RESPAWN)
+                || client.player == null || client.player == initial) return;
+        if (replacementClient == null) replacementClient = client.player;
+        observeView();
+    }
+
+    private boolean matchesReplacement(BattleMenu.View view) {
+        return client.player != null && client.player == replacementClient && owner.equals(client.player.getUUID())
+                && ready(client) && !client.getDebugOverlay().showDebugScreen() && client.level != null
+                && client.player.level() == client.level && client.getSingleplayerServer() == server
+                && !trace.seen(SECOND_DEATH) && view.ready() && view.stage() == BattleMenu.Stage.ACTIVE
+                && view.role() == role && !view.spectatorCamera() && view.objective() != null
+                && view.allows(BattleMenu.Action.REDEPLOY) && view.revision() != null
+                && !view.revision().equals(beforeRespawn)
+                && client.level.dimension().location().toString().equals(view.dimension());
+    }
+
+    private void observeView() {
+        if (trace.seen(FRESH_VIEW) || trace.guidanceExpired(System.nanoTime())) return;
+        var view = BattleUi.shownView();
+        if (matchesReplacement(view)) {
+            event(FRESH_VIEW, System.nanoTime(), -1, "life=2 sector=" + view.objective().sector()
+                    + " cached=true replacement=true");
+        }
+    }
+
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void render(net.neoforged.neoforge.client.event.RenderFrameEvent.Post e) {
         renderedLife = 0;
         renderedDeath = null;
-        if (closed || client.getOverlay() != null) return;
+        guidanceRender = null;
+        if (closed || ended || reason != null || client.getOverlay() != null) return;
         if (client.screen instanceof DeathScreen) renderedDeath = client.screen;
         var s = start;
         if (s != null && ready(client) && (s.life() == 1 ? client.player == initial && trace.seen(INITIAL_CONTROL) :
                 client.player != initial && trace.seen(CONTROL))) renderedLife = s.life();
+        if (replacementClient == null || guidanceFrame) return;
+        // Require a render strictly after the first matching sample and after CONTROL.
+        // Keep only the latest completed render, the one Main can actually capture.
+        if (!trace.seen(FRESH_VIEW)) {
+            observeView();
+            return;
+        }
+        if (controlFrame && renderedLife == 2) {
+            var view = BattleUi.shownView();
+            if (matchesReplacement(view)) {
+                guidanceRenderTime = System.nanoTime();
+                guidanceRender = view;
+            }
+        }
     }
 
     private boolean ready(Minecraft mc) {
@@ -324,6 +376,7 @@ public final class HostedPlayerPacing {
         for (var child : screen.children()) {
             if (child instanceof AbstractButton b && b.active && b.visible && label.equals(b.getMessage().getString())) {
                 clicked = mc.player;
+                beforeRespawn = BattleUi.shownView().revision();
                 event(CLICK, System.nanoTime(), -1, "enabled=true");
                 require(screen.mouseClicked(b.getX() + b.getWidth() / 2.0, b.getY() + b.getHeight() / 2.0, 0),
                         "respawn button");
@@ -339,7 +392,8 @@ public final class HostedPlayerPacing {
     private void advance(Minecraft mc, Start s) {
         var player = mc.player;
         if (!ready(mc) || s == null || (s.life() == 1 ? player != initial || trace.seen(DEATH)
-                : player == initial || clicked == null || trace.seen(SECOND_DEATH))) {
+                : player == initial || clicked == null || trace.seen(SECOND_DEATH)
+                        || replacementClient != null && player != replacementClient)) {
             release();
             return;
         }
@@ -373,6 +427,18 @@ public final class HostedPlayerPacing {
         }
     }
 
+    private void captureGuidance() {
+        if (guidanceFrame || frame != null || guidanceRender == null
+                || trace.guidanceExpired(guidanceRenderTime) || !matchesReplacement(guidanceRender)) return;
+        var current = BattleUi.shownView();
+        if (!matchesReplacement(current) || !current.revision().equals(guidanceRender.revision())
+                || current.objective().sector() != guidanceRender.objective().sector()) return;
+        event(GUIDANCE, guidanceRenderTime, -1, "life=2 sector=" + guidanceRender.objective().sector()
+                + " sameBody=true visualReview=pending");
+        frame = "GUIDANCE";
+        guidanceFrame = true;
+    }
+
     public boolean tick(Minecraft mc) {
         long now = System.nanoTime();
         if (began == 0) began = now;
@@ -384,9 +450,13 @@ public final class HostedPlayerPacing {
         else if (now - began >= 145_000_000_000L) reason = "TIMEOUT";
         else {
             if (mc.screen instanceof DeathScreen screen) respawnButton(mc, screen);
-            else advance(mc, start);
+            else if (!controlFrame || !trace.seen(REENGAGED)) advance(mc, start);
+            captureGuidance();
             if (!trace.seen(REENGAGED) || !controlFrame) return true;
-            reason = "CONTACT";
+            // Preserve the original movement cutoff even if incoming fire beats the HUD.
+            release();
+            if (!guidanceFrame && !trace.guidanceExpired(now)) return true;
+            reason = guidanceFrame ? "CONTACT" : "GUIDANCE_TIMEOUT";
         }
         release();
         long stop = System.nanoTime();
@@ -431,7 +501,7 @@ public final class HostedPlayerPacing {
 
     public void verifyClosed() {
         boolean complete = closed && checked && failure == null && clean && summaryMatches && fullRoster
-                && initialFrame && deathFrame && controlFrame
+                && initialFrame && deathFrame && controlFrame && guidanceFrame && trace.guidanceReady()
                 && "CONTACT".equals(reason) && trace.status().equals("OBSERVED") && !client.options.keyUp.isDown();
         BrokenAccord.LOG.info("BA_CLIENT PACING END role={} complete={} cleaned={} summaryMatches={} {}",
                 role, complete, checked && clean, summaryMatches, trace.intervals());

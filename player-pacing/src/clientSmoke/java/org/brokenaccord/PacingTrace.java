@@ -8,10 +8,11 @@ final class PacingTrace {
     enum Mark {
         DEPLOY, INITIAL_INPUT, INITIAL_CONTROL, THREAT, DAMAGE, DEATH,
         SCREEN, CLICK, RESPAWN, PLACEMENT, INPUT, CONTROL, RETURN_FIRE, RETURN_DAMAGE, REENGAGED,
-        SECOND_DEATH
+        SECOND_DEATH, FRESH_VIEW, GUIDANCE
     }
 
     private final EnumMap<Mark, Long> times = new EnumMap<>(Mark.class);
+    static final long GUIDANCE_LIMIT_NS = 5_000_000_000L;
     private boolean clear, earlyDamage, credited;
 
     synchronized boolean mark(Mark key, long time) {
@@ -22,6 +23,24 @@ final class PacingTrace {
     synchronized void placementClear(boolean value) { clear = value; }
     synchronized void earlyDamage() { earlyDamage = true; }
     synchronized void creditedDeath() { credited = true; }
+
+    synchronized boolean guidanceExpired(long now) {
+        Long control = times.get(Mark.CONTROL);
+        return control != null && now - control >= GUIDANCE_LIMIT_NS;
+    }
+
+    // Keep the UI evidence independent of the original incoming-fire and movement result.
+    synchronized boolean guidanceReady() {
+        return ordered(Mark.RESPAWN, Mark.PLACEMENT, Mark.FRESH_VIEW, Mark.GUIDANCE)
+                && ordered(Mark.PLACEMENT, Mark.CONTROL, Mark.GUIDANCE)
+                && !guidanceExpired(times.get(Mark.GUIDANCE))
+                && !ordered(Mark.SECOND_DEATH, Mark.GUIDANCE);
+    }
+
+    private String fireBeforeGuidance() {
+        if (!guidanceReady()) return "NA";
+        return Boolean.toString(ordered(Mark.RETURN_FIRE, Mark.GUIDANCE));
+    }
 
     private boolean ordered(Mark... sequence) {
         Long last = null;
@@ -80,6 +99,13 @@ final class PacingTrace {
                 + " placementControlMs=" + millis(Mark.PLACEMENT, Mark.CONTROL)
                 + " placementFireMs=" + millis(Mark.PLACEMENT, Mark.RETURN_FIRE)
                 + " placementDamageMs=" + millis(Mark.PLACEMENT, Mark.RETURN_DAMAGE)
+                + " placementViewMs=" + millis(Mark.PLACEMENT, Mark.FRESH_VIEW)
+                + " controlViewMs=" + millis(Mark.CONTROL, Mark.FRESH_VIEW)
+                + " viewBeforeControl=" + (ordered(Mark.PLACEMENT, Mark.FRESH_VIEW) && seen(Mark.CONTROL)
+                        ? Boolean.toString(ordered(Mark.FRESH_VIEW, Mark.CONTROL)) : "NA")
+                + " viewGuidanceMs=" + millis(Mark.FRESH_VIEW, Mark.GUIDANCE)
+                + " controlGuidanceMs=" + millis(Mark.CONTROL, Mark.GUIDANCE)
+                + " fireBeforeGuidance=" + fireBeforeGuidance()
                 + " controlCombatMs=" + millis(Mark.CONTROL, Mark.REENGAGED)
                 + " deathCombatMs=" + millis(Mark.DEATH, Mark.REENGAGED)
                 + " safeReturnMs=" + ("OBSERVED".equals(status()) ? millis(Mark.DEATH, Mark.REENGAGED) : "NA");

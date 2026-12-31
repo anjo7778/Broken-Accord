@@ -44,6 +44,50 @@ public final class PacingTraceChecks {
         check(trace.status().equals(expected) && trace.intervals().contains("safeReturnMs=NA"));
     }
 
+    private static void guidanceChecks() {
+        var fast = returned();
+        fast.mark(FRESH_VIEW, OFFSET + 2260 * MS);
+        fast.mark(GUIDANCE, OFFSET + 2400 * MS);
+        contact(fast);
+        check(fast.guidanceReady() && fast.intervals().contains("viewBeforeControl=true")
+                && fast.intervals().contains("controlViewMs=NA")
+                && fast.intervals().contains("fireBeforeGuidance=false")
+                && fast.intervals().contains("placementViewMs=70.000")
+                && fast.intervals().contains("controlGuidanceMs=60.000"));
+        var delayed = returned();
+        contact(delayed);
+        check(!delayed.guidanceReady() && delayed.intervals().contains("controlGuidanceMs=NA"));
+        delayed.mark(FRESH_VIEW, OFFSET + 2610 * MS);
+        check(!delayed.guidanceReady());
+        delayed.mark(GUIDANCE, OFFSET + 2690 * MS);
+        check(delayed.guidanceReady() && delayed.intervals().contains("viewBeforeControl=false")
+                && delayed.intervals().contains("controlViewMs=270.000")
+                && delayed.intervals().contains("fireBeforeGuidance=true")
+                && delayed.intervals().contains("controlGuidanceMs=350.000")
+                && delayed.intervals().contains("deathCombatMs=1400.000"));
+        var stale = returned();
+        stale.mark(FRESH_VIEW, OFFSET + 2170 * MS);
+        stale.mark(GUIDANCE, OFFSET + 2460 * MS);
+        check(!stale.guidanceReady());
+        var reversed = returned();
+        reversed.mark(FRESH_VIEW, OFFSET + 2450 * MS);
+        reversed.mark(GUIDANCE, OFFSET + 2400 * MS);
+        check(!reversed.guidanceReady());
+        var expired = returned();
+        contact(expired);
+        expired.mark(FRESH_VIEW, OFFSET + 2440 * MS);
+        long limit = OFFSET + 2340 * MS + PacingTrace.GUIDANCE_LIMIT_NS;
+        check(!expired.guidanceExpired(limit - 1) && expired.guidanceExpired(limit));
+        expired.mark(GUIDANCE, limit);
+        check(!expired.guidanceReady() && expired.status().equals("OBSERVED"));
+        var lost = returned();
+        contact(lost);
+        lost.mark(FRESH_VIEW, OFFSET + 2450 * MS);
+        lost.mark(SECOND_DEATH, OFFSET + 2510 * MS);
+        lost.mark(GUIDANCE, OFFSET + 2520 * MS);
+        check(!lost.guidanceReady());
+    }
+
     public static void main(String[] args) {
         check("true".equals(System.getenv("GITHUB_ACTIONS"))
                 && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT")));
@@ -86,6 +130,7 @@ public final class PacingTraceChecks {
         wrong.mark(PLACEMENT, OFFSET + 1450 * MS);
         incomplete(wrong, "INCOMPLETE_RESPAWN");
         check(wrong.intervals().contains("clickRespawnMs=NA"));
+        guidanceChecks();
         System.out.println("BA_PACING_TRACE_CHECKS PASS");
     }
 }

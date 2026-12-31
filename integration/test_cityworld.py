@@ -7,7 +7,7 @@ import unittest
 import zlib
 from struct import pack
 
-from cityworld import (PASS, PHASES, camera, check_scan, expand_path, identities, layout,
+from cityworld import (PASS, PHASES, camera, check_scan, collect_settings, expand_path, identities, layout,
                        occupancy, preserve_exports, records, review, separate, views)
 from cityworld_driver import BRANCH, DECLARATION, insert
 
@@ -61,12 +61,22 @@ class CityIdentity(unittest.TestCase):
 
     def test_camera_abort_keeps_only_verified_export(self):
         lines = [self.rows[0], "BA_CLIENT CITYWORLD abort=CAMERA phase=FIRST screen=none type=IllegalStateException"]
-        preserve_exports(self.root, lines)
-        exports = self.root / "exports"
+        source = self.root / "config/cityworld/exports/ba-first"
+        source.parent.mkdir(parents=True)
+        (self.root / "settings/first").rename(source)
+        (source / "omit.txt").write_text("not JSON")
+        out = self.root / "evidence"
+        (out / "settings").mkdir(parents=True)
+        collect_settings(self.root, out)
+        preserve_exports(out, lines)
+        exports = out / "exports"
         self.assertEqual([path.name for path in exports.iterdir()], ["first"])
         self.assertEqual((exports / "first/a.json").read_bytes(), b"{}")
+        self.assertEqual((exports / "first/nested/language.json").read_bytes(), b'{"key":1}\n')
+        self.assertFalse((exports / "first/omit.txt").exists())
         with self.assertRaises(ValueError):
-            self.read(lines)
+            (out / "steps.log").write_text("\n".join(lines))
+            identities(out)
 
     def test_wrong_digest_never_published(self):
         (self.root / "settings/first/a.json").write_bytes(b'{"different":true}')

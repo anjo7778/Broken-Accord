@@ -55,6 +55,23 @@ def export_digest(root):
     return digest.hexdigest()
 
 
+def collect_settings(home, folder):
+    """Stage JSON files under original relative names for comparison with the server digest."""
+    for phase in PHASES:
+        source = home / "config/cityworld/exports" / ("ba-" + phase.lower())
+        if not source.is_dir():
+            continue
+        require(source.resolve() == source.absolute(), "linked settings source")
+        target = folder / "settings" / phase.lower()
+        target.mkdir()
+        for path in source.rglob("*.json"):
+            require(path.is_file() and path.resolve() == path.absolute()
+                    and 0 < path.stat().st_size <= 4_194_304, "unusable settings source")
+            copy = target / path.relative_to(source)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, copy)
+
+
 def preserve_exports(folder, lines):
     """Keep only validated settings tied to a server identity, even when later cameras fail."""
     exports = folder / "exports"
@@ -445,6 +462,10 @@ if __name__ == "__main__":
             "unexpected CityWorld mod set")
     lines = (folder / "steps.log").read_text().splitlines()
     if sys.argv[1:] == ["--exports"]:
+        home = Path(os.environ["BA_CLIENT_HOME"])
+        require(home.parent == Path(os.environ["RUNNER_TEMP"]) and home.name.startswith("ba-client-city-")
+                and home.resolve() == home.absolute(), "unexpected discovery home")
+        collect_settings(home, folder)
         preserve_exports(folder, lines)
         sys.exit(0)
     require(len(sys.argv) == 1, "unexpected discovery argument")

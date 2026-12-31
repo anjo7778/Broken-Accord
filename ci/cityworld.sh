@@ -86,13 +86,6 @@ for frame in "$BA_CLIENT_HOME"/frames/*.png; do
      ${frame##*/} =~ ^city-(FIRST|RECOVERY|CONTROL)-(spawn|overhead|s[12]-(objective|(NATO|EDC)-[12]-[0-5]))[.]png$ ]]
   cp -- "$frame" "$out/frames/"
 done
-for phase in first recovery control; do
-  folder="$BA_CLIENT_HOME/config/cityworld/exports/ba-$phase"
-  [[ -d "$folder" ]] || continue
-  [[ "$(realpath "$folder")" == "$folder" ]]
-  mkdir "$out/settings/$phase"
-  (cd "$folder" && find . -type f -name '*.json' -exec cp --parents -- '{}' "$out/settings/$phase/" +)
-done
 java -Djava.awt.headless=true ci/CityViews.java
 python3 -B integration/cityworld.py --exports
 [[ $rc == 0 ]]

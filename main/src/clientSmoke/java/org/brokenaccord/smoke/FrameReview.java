@@ -20,7 +20,8 @@ public final class FrameReview {
         }
         boolean partialReplay = args.length == 2 && "--partial-replay".equals(args[0])
                 && Path.of(args[1]).getFileName().toString().matches("3-REPLAY_(ACTIVE|RESULT)[.]png");
-        boolean deployment = args.length == 4 && "--deployment".equals(args[0]);
+        boolean deployment = (args.length == 4 && "--deployment".equals(args[0]))
+                || (args.length == 5 && "--pacing".equals(args[0]));
         boolean deadline = args.length >= 2 && args.length <= 9 && "--deadline".equals(args[0]);
         boolean walk = args.length == 5 && "--walk".equals(args[0]);
         boolean observer = args.length == 10 && "--observer".equals(args[0]);
@@ -29,7 +30,7 @@ public final class FrameReview {
         boolean reload = args.length == 3 && "--reload".equals(args[0]);
         if (deadline || deployment || walk || observer || gunplay || navigation || reload || partialReplay) args = Arrays.copyOfRange(args, 1, args.length);
         else if (args.length != 19)
-            throw new IllegalArgumentException("Expected 19 smoke, three deployment, four walk, nine observer, 12 navigation, two reload or one to two gunplay frames");
+            throw new IllegalArgumentException("Expected 19 smoke, three deployment, four pacing, four walk, nine observer, 12 navigation, two reload or one to two gunplay frames");
         int[] previous = null;
         for (String file : args) {
             Path path = Path.of(file);

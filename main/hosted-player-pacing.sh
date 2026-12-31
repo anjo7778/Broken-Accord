@@ -53,7 +53,10 @@ for frame in "$BA_CLIENT_HOME"/frames/*.png; do
 done
 printf 'BA_PACING_EXIT role=%s code=%d\n' "$role" "$rc" | tee -a "$out/steps.log"
 frames=("$out/frames/$role-INITIAL.png" "$out/frames/$role-DEATH.png" "$out/frames/$role-CONTROL.png")
-if [[ -s ${frames[0]} && -s ${frames[1]} && -s ${frames[2]} ]]; then
+guidance="$out/frames/$role-GUIDANCE.png"
+if [[ -s "$guidance" && -s ${frames[0]} && -s ${frames[1]} && -s ${frames[2]} ]]; then
+  java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --pacing "${frames[@]}" "$guidance"
+elif [[ -s ${frames[0]} && -s ${frames[1]} && -s ${frames[2]} ]]; then
   java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --deployment "${frames[@]}"
 fi
 if (( rc != 0 )) || grep -Eq '^BA_CLIENT (FAIL|GAIT|CONTROL|CROSS|CAPACITY|SQUAD|MOVEMENT|COMBAT_OBS|ISOLATED) ' "$out/steps.log"; then
@@ -62,7 +65,7 @@ if (( rc != 0 )) || grep -Eq '^BA_CLIENT (FAIL|GAIT|CONTROL|CROSS|CAPACITY|SQUAD
 fi
 grep -Fxq 'BA_PACING_LAUNCH oom=0' "$out/steps.log"
 all=("$out"/frames/*.png)
-[[ ${#all[@]} == 3 ]]
+[[ ${#all[@]} == 4 && -s "$guidance" ]]
 for frame in "${frames[@]}"; do [[ -s "$frame" ]]; done
 
 # Leave timing, life identity and safety checks in the connected scenario.
@@ -72,11 +75,20 @@ awk -v role="$role" '
   /^BA_CLIENT PACING START / {if (!ours()) bad=1; a=NR; starts++}
   /^BA_CLIENT PACING EVENT / {events++}
   /^BA_CLIENT DEATH / {deaths++}
+  /^BA_CLIENT PACING HUD_RENDER / {
+    if (!ours() || $5 !~ /^control=[1-9][0-9]*$/ || $6 !~ /^guidance=[1-9][0-9]*$/ || $7 != "sameBody=true") bad=1
+    if (substr($5,9)+0 >= substr($6,10)+0) bad=1
+    render=NR; renders++
+  }
   /^BA_CLIENT PACING FRAME / {
     if (!ours()) bad=1
     if (/ tag=INITIAL /) initial=NR
     if (/ tag=DEATH /) death=NR
     if (/ tag=CONTROL /) control=NR
+    if (/ tag=GUIDANCE /) {
+      if ($0!="BA_CLIENT PACING FRAME role=" role " tag=GUIDANCE file=" role "-GUIDANCE.png screen=world paused=false") bad=1
+      guidance=NR
+    }
     frames++
   }
   /^BA_CLIENT PACING RESULT / {if (!ours()) bad=1; b=NR; results++}
@@ -86,11 +98,12 @@ awk -v role="$role" '
     d=NR; ends++
   }
   /^BA_CLIENT PACING CLOSED / {
-    if ($0!="BA_CLIENT PACING CLOSED role=" role " frames=3 inputsReleased=true") bad=1
+    if ($0!="BA_CLIENT PACING CLOSED role=" role " frames=4 inputsReleased=true") bad=1
     e=NR; closed++
   }
   /^BA_CLIENT PACING SERVER_STOPPED / {if (!ours()) bad=1; f=NR; shutdowns++}
-  END {exit !(!bad && starts==1 && events>0 && deaths>0 && frames==3 && results==1 && stops==1 &&
-    ends==1 && closed==1 && shutdowns==1 && a<initial && initial<death && death<control && control<c &&
+  END {exit !(!bad && starts==1 && events>0 && deaths>0 && frames==4 && renders==1 && results==1 && stops==1 &&
+    ends==1 && closed==1 && shutdowns==1 && a<initial && initial<death && death<control && control<render &&
+    render<guidance && guidance<c &&
     a<b && b<d && c<d && d<e && e<f)}
 ' "$out/steps.log"
