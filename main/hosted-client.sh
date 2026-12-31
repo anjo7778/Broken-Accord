@@ -287,21 +287,32 @@ elif (( ${#casualty[@]} != 0 )) || grep -Fq 'BA_CLIENT RAGDOLL ' "$output/steps.
 fi
 quick=()
 for size in 1280x720-g2 1280x720-g3 1920x1080-g4 1280x960-g2 1280x960-g3 1280x960-g4; do
-  quick+=("$output/access-$size-mode.png")
+  [[ $(grep -Fc "BA_CLIENT ACCESS first=$size action=quick via=" "$output/steps.log") == 1 ]] || exit 1
+  [[ $(grep -Fc "BA_CLIENT ACCESS direct=$size custom=enter,mouse return=back,escape" "$output/steps.log") == 1 ]] || exit 1
+  quick+=("$output/access-$size-customfocus.png")
 done
-for page in play featured escapepreview backpreview watchpreview watchconfirm watchhud result natopreview natoconfirm natohud edcpreview edcconfirm edchud; do
+for page in enter mouse escapepreview backpreview watchpreview watchconfirm watchhud result natopreview natoconfirm natohud edcpreview edcconfirm edchud; do
   quick+=("$output/access-1280x720-g2-quick$page.png")
 done
 for frame in "${quick[@]}"; do [[ -s "$frame" ]] || exit 1; done
 [[ $(grep -Fc 'BA_CLIENT QUICK PASS maps=1 worlds=5 cancel=2 writes=3 results=1 stops=2 frames=14 priorLevelData=unchanged' "$output/steps.log") == 1 ]]
 [[ $(grep -Fc 'BA_CLIENT QUICK empty=blocked ' "$output/steps.log") == 1 ]]
 [[ $(grep -Fc 'BA_CLIENT QUICK preview=' "$output/steps.log") == 5 ]]
+[[ $(grep -Fc 'BA_CLIENT QUICK direct=' "$output/steps.log") == 4 ]] || exit 1
+[[ $(grep -Fc 'BA_CLIENT QUICK direct=0 input=enter' "$output/steps.log") == 1 ]] || exit 1
+[[ $(grep -Fc 'BA_CLIENT QUICK emptyNext=blocked ' "$output/steps.log") == 1 ]] || exit 1
+for input in enter mouse; do
+  [[ $(grep -Fc "BA_CLIENT QUICK repeat=$input blocked=true" "$output/steps.log") == 1 ]] || exit 1
+done
+for cycle in 1 2 4; do
+  [[ $(grep -Fc "BA_CLIENT QUICK direct=$cycle input=mouse" "$output/steps.log") == 1 ]] || exit 1
+done
 for role in SPECTATE NATO EDC; do
   [[ $(grep -Fc "BA_CLIENT QUICK active=$role " "$output/steps.log") == 1 ]]
   [[ $(grep -Fc "BA_CLIENT QUICK finished=$role " "$output/steps.log") == 1 ]]
 done
 [[ $(grep -Fc 'pendingEscape=blocked' "$output/steps.log") == 3 ]]
-echo "::group::Quick Play and Custom Game"
+echo "::group::Quick Play and Custom Games"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${quick[@]}"
 echo "::endgroup::"
 [[ $(grep -Fc 'BA_CLIENT POINTER PASS frames=80 restored=true distance=5 earlyWrites=0 extraCancel=32' "$output/steps.log") == 1 ]]

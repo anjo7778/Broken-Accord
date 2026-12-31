@@ -65,7 +65,7 @@ import org.slf4j.Logger;
 public final class HostedClientSmoke {
     private static final Logger LOG = LogUtils.getLogger();
     private enum Step {
-        TITLE, CUSTOM_MODE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED,
+        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED,
         SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT, DEADLINE,
@@ -298,11 +298,10 @@ public final class HostedClientSmoke {
                 var conflicts = Arrays.stream(mc.options.keyMappings).filter(k -> k != menu && k.same(menu))
                         .map(KeyMapping::getName).toList();
                 LOG.info("BA_CLIENT binding={} conflicts={}", menu.getDefaultKey().getName(), conflicts);
-                press(mc, "Play Broken Accord", Step.CUSTOM_MODE);
-            }
-            case CUSTOM_MODE -> {
-                if (!visible(mc, "BattleModeScreen", 200)) return;
-                press(mc, "Custom Game", Step.PLAY);
+                require("Custom Games".equals(Component.translatable("brokenaccord.ui.title.custom_games").getString())
+                        && "Play Breakthrough".equals(Component.translatable("brokenaccord.ui.title.quick").getString()),
+                        "Missing r4.1 Home translations");
+                press(mc, "Custom Games", Step.PLAY);
             }
             case PLAY -> {
                 if (visible(mc, "BattlePlayScreen")) press(mc, "Quick demo world", Step.SETUP);
@@ -1326,12 +1325,16 @@ public final class HostedClientSmoke {
             if (child instanceof AbstractButton button && label.equals(button.getMessage().getString())) chosen = button;
         }
         if (chosen == null || chosen.getTooltip() != null || !chosen.active || !chosen.visible) return;
-        if (step != Step.CUSTOM_MODE && step != Step.QUIT_ACTIVE && step != Step.QUIT_CLEAN && step != Step.WALK_QUIT) capture(mc);
+        if (step != Step.QUIT_ACTIVE && step != Step.QUIT_CLEAN && step != Step.WALK_QUIT) capture(mc);
         if (!ISOLATED_MODE && run == 0 && (step == Step.TITLE || step == Step.PLAY || step == Step.SETUP || step == Step.CONFIRM)) {
             ACCESS.enter(mc, chosen);
         } else {
             require(mc.screen.mouseClicked(chosen.getX() + chosen.getWidth() / 2.0,
                     chosen.getY() + chosen.getHeight() / 2.0, 0), "Click not handled for " + label);
+        }
+        if (step == Step.TITLE) {
+            require(mc.screen != null && mc.screen.getClass().getSimpleName().equals("BattlePlayScreen")
+                    && mc.level == null && mc.getSingleplayerServer() == null, "Custom Games did not open directly");
         }
         next(following);
     }

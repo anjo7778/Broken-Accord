@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.Util;
+import net.minecraft.client.InputType;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
@@ -33,16 +34,17 @@ import org.slf4j.Logger;
 /** Runs only at Home after the ordinary custom 0-bot, 31-ticket walk and server shutdown. */
 final class HostedQuickPlay {
     private enum Phase {
-        BEGIN, HOME, MODE, PREVIEW, REJECTION, CANCEL, SELECT, CONFIRM, ACTIVE,
+        BEGIN, HOME, ENTER, PREVIEW, REJECTION, CANCEL, SELECT, CONFIRM, ACTIVE,
         RESULT, NEXT, PAUSE, END, STOP, BACK, EXIT, DONE
     }
     private static final Logger LOG = LogUtils.getLogger();
     private static final Settings PRESET = new Settings(8, 30, 120);
-    // Escape, featured Back, watcher to a natural result, Next match, fresh EDC.
+    // Keyboard Escape, mouse Back, watcher to a natural result, Next match, fresh EDC.
     private static final List<Role> ORDER = List.of(Role.NONE, Role.NONE, Role.SPECTATE, Role.NATO, Role.EDC);
     private static final List<String> LABELS = List.of("escape", "back", "watch", "nato", "edc");
     private final Map<Path, byte[]> frozen = new HashMap<>();
     private final Set<Path> worlds = new HashSet<>();
+    private final Set<Path> originalFolders = new HashSet<>();
     private final Set<Long> matches = new HashSet<>();
     private Phase phase = Phase.BEGIN;
     private long entered, settled;
@@ -81,12 +83,11 @@ final class HostedQuickPlay {
         long elapsed = Util.getMillis() - entered;
         if (phase != Phase.BEGIN)
             require(elapsed < (phase == Phase.RESULT ? 360_000 : 90_000), "timeout at " + screen(mc));
-        if (phase != Phase.BEGIN && mc.getOverlay() != null) return false;
-        if (phase != Phase.BEGIN && elapsed < 350) return false;
         String page = screen(mc);
-        require(!page.equals("BattleSetupScreen") && !page.equals("BattlePlayScreen")
-                && !page.equals("SelectWorldScreen") && !page.equals("CreateWorldScreen"),
-                "unexpected detour " + page);
+        require(!page.equals("BattleModeScreen") && !page.equals("BattleSetupScreen")
+                && !page.equals("BattlePlayScreen") && !page.equals("SelectWorldScreen")
+                && !page.equals("CreateWorldScreen"), "unexpected detour " + page);
+        if (phase != Phase.BEGIN && (mc.getOverlay() != null || elapsed < 350)) return false;
         switch (phase) {
             case BEGIN -> {
                 Path home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
@@ -102,11 +103,12 @@ final class HostedQuickPlay {
                 try (var list = Files.list(saves)) {
                     for (Path folder : list.toList()) if (Files.isDirectory(folder)) {
                         require(folder.toRealPath().equals(folder), "unexpected save link");
+                        originalFolders.add(folder);
                         if (Files.isRegularFile(folder.resolve("level.dat"))) freeze(folder);
                     }
                 }
                 require(!frozen.isEmpty(), "missing custom world");
-                emptyCatalogue(mc);
+                emptyCatalogue(mc, false);
                 BattleUi.connect(watch);
                 next(Phase.HOME);
             }
@@ -114,19 +116,37 @@ final class HostedQuickPlay {
                 require(page.equals("BattleTitleScreen") && !BattleUi.quickPlay() && mc.level == null
                         && mc.getSingleplayerServer() == null && !BattleClient.pending(), "home still bound");
                 unchanged();
-                if (cycle == 1) {
-                    capture(mc, "featured");
-                    click(mc, "Play Breakthrough");
-                    next(Phase.PREVIEW);
+                require(ready(mc, "Play Breakthrough") && ready(mc, "Custom Games")
+                        && button(mc, "Play Broken Accord") == null, "wrong Home actions");
+                if (cycle == 0) {
+                    if (mc.screen.getFocused() == null) {
+                        mc.setLastInputType(InputType.KEYBOARD_TAB);
+                        mc.screen.keyPressed(GLFW.GLFW_KEY_TAB, 0, 0);
+                    }
+                    next(Phase.ENTER); // Render the focused action before recording it.
                 } else {
-                    click(mc, "Play Broken Accord");
-                    next(Phase.MODE);
+                    mc.setLastInputType(InputType.MOUSE);
+                    if (cycle == 1) capture(mc, "mouse");
+                    Screen home = mc.screen;
+                    var quick = button(mc, "Play Breakthrough");
+                    click(mc, "Play Breakthrough");
+                    if (cycle == 1) repeat(home, quick, false);
+                    LOG.info("BA_CLIENT QUICK direct={} input=mouse", cycle);
+                    next(Phase.PREVIEW);
                 }
             }
-            case MODE -> {
-                require(page.equals("BattleModeScreen") && button(mc, "Custom Game") != null, "missing mode choice");
-                if (cycle == 0) capture(mc, "play");
-                click(mc, "Breakthrough");
+            case ENTER -> {
+                require(page.equals("BattleTitleScreen") && ready(mc, "Play Breakthrough")
+                        && mc.screen.getFocused() == button(mc, "Play Breakthrough")
+                        && button(mc, "Play Breakthrough").isFocused(), "first Quick Play focus lost");
+                Screen home = mc.screen;
+                var quick = button(mc, "Play Breakthrough");
+                require(notice(home).equals("No compatible battlefield. Retry with Play Breakthrough."),
+                        "Home lost the empty catalogue notice");
+                capture(mc, "enter");
+                require(mc.screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0), "Play Breakthrough Enter unhandled");
+                repeat(home, quick, true);
+                LOG.info("BA_CLIENT QUICK direct={} input=enter", cycle);
                 next(Phase.PREVIEW);
             }
             case PREVIEW -> {
@@ -149,6 +169,7 @@ final class HostedQuickPlay {
                 require(current.getParent().equals(saves) && !frozen.containsKey(current) && worlds.add(current)
                         && current.getFileName().toString().startsWith("Broken Accord - Training Ground"),
                         "ordinary or repeated world");
+                checkFolders();
                 preview = BattleUi.shownView();
                 require(BattleUi.quickPlay() && "Training Ground".equals(BattleUi.quickMapName())
                         && mc.screen.getTitle().getString().equals("Deployment: Training Ground")
@@ -239,6 +260,7 @@ final class HostedQuickPlay {
             }
             case NEXT -> {
                 capture(mc, "result");
+                emptyCatalogue(mc, true);
                 Screen result = mc.screen;
                 click(mc, "Next match");
                 require(!BattleUi.nextQuickMatch(result).getString().isEmpty(), "duplicate Next match accepted");
@@ -283,6 +305,7 @@ final class HostedQuickPlay {
                 freeze(current);
                 unchanged();
                 server = null;
+                checkFolders();
                 if (++cycle < ORDER.size()) next(Phase.HOME);
                 else {
                     require(writes == 3 && stops == 2 && matches.size() == 3 && worlds.size() == 5 && frames == 14,
@@ -298,18 +321,52 @@ final class HostedQuickPlay {
         return false;
     }
 
-    private void emptyCatalogue(Minecraft mc) throws IOException {
-        // Exercise only the unavailable-map path through the production selector.
-        // All actual world starts go through the visible Home, Play and result buttons.
+    private void checkFolders() throws IOException {
+        Set<Path> expected = new HashSet<>(originalFolders);
+        expected.addAll(worlds);
+        try (var list = Files.list(saves)) {
+            require(expected.equals(new HashSet<>(list.filter(Files::isDirectory).toList())),
+                    "unexpected world folder after Quick Play");
+        }
+    }
+
+    private static String notice(Screen home) {
+        try {
+            var reader = home.getClass().getSuperclass().getDeclaredMethod("notice");
+            require(reader.trySetAccessible(), "missing notice reader");
+            return ((net.minecraft.network.chat.Component) reader.invoke(home)).getString();
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Cannot read Home notice", failure);
+        }
+    }
+
+    // Send the repeated input to the original widget, never an unrelated loading screen.
+    private void repeat(Screen home, AbstractButton quick, boolean keyboard) {
+        Screen loading = Minecraft.getInstance().screen;
+        require(notice(home).isEmpty(), "initial action rejected");
+        boolean handled = keyboard ? quick.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0)
+                : quick.mouseClicked(quick.getX() + quick.getWidth() / 2.0, quick.getY() + quick.getHeight() / 2.0, 0);
+        require(handled && Minecraft.getInstance().screen == loading && writes == 0
+                && notice(home).equals("Wait for the current action to finish."), "duplicate Quick Play accepted");
+        LOG.info("BA_CLIENT QUICK repeat={} blocked=true", keyboard ? "enter" : "mouse");
+    }
+
+    private void emptyCatalogue(Minecraft mc, boolean next) throws IOException {
+        // Exercise the real selector with no recipes, before any save reservation.
+        // The Home notice is visible on the Enter frame. Preserve the real result frame.
         try {
             var entry = QuickPlayClient.class.getDeclaredMethod("start", Screen.class, boolean.class, List.class);
             require(entry.trySetAccessible(), "missing catalogue overload");
             Screen before = mc.screen;
-            var notice = (net.minecraft.network.chat.Component) entry.invoke(null, before, false, List.of());
-            require(notice.getString().contains("No compatible battlefield") && before == mc.screen
-                    && mc.getSingleplayerServer() == null && !BattleUi.quickPlay(), "empty pool opened a world");
+            var notice = (net.minecraft.network.chat.Component) entry.invoke(null, before, next, List.of());
+            String action = next ? "Next match" : "Play Breakthrough";
+            require(notice.getString().equals("No compatible battlefield. Retry with " + action + ".")
+                    && before == mc.screen && BattleUi.quickPlay() == next && !BattleClient.pending()
+                    && mc.getSingleplayerServer() == (next ? server : null), "empty pool changed world or route");
+            if (!next) BattleUi.quickNotice(before, notice);
+            checkFolders();
             unchanged();
-            LOG.info("BA_CLIENT QUICK empty=blocked customSaves={}", frozen.size());
+            LOG.info("BA_CLIENT QUICK {}=blocked customSaves={}", next ? "emptyNext" : "empty", frozen.size());
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("Quick Play catalogue probe failed", failure);
         }

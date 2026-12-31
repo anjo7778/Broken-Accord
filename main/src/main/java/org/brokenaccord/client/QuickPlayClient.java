@@ -68,13 +68,13 @@ public final class QuickPlayClient {
             return Component.literal("Return to Home before starting Quick Play.");
         }
         var map = QuickPlayMaps.choose(eligible, previous, ThreadLocalRandom.current());
-        if (map.isEmpty()) return Component.literal("No compatible battlefield is available. Return to Play.");
+        if (map.isEmpty()) return retry("empty", next);
         QuickPlaySession request;
         try {
             request = QuickPlaySession.prepare(map.get(), mc.getLevelSource().getBaseDir(), WorldOptions.randomSeed());
         } catch (IOException | SecurityException error) {
             LogUtils.getLogger().warn("Quick Play could not reserve a new save name", error);
-            return Component.literal("Could not create a new battlefield. Check your saves folder and return to Play.");
+            return retry("reserve", next);
         }
         if (next) {
             rotation = new Rotation(request, from, BattleUi.shownView(), BattleClient.read());
@@ -83,9 +83,14 @@ public final class QuickPlayClient {
         return create(mc, request, from);
     }
 
+    private static Component retry(String problem, boolean next) {
+        return Component.translatable("brokenaccord.ui.quick." + problem,
+                Component.translatable(next ? "brokenaccord.ui.result.next" : "brokenaccord.ui.title.quick"));
+    }
+
     private static Component create(Minecraft mc, QuickPlaySession request, Screen fallback) {
         if (mc.level != null || mc.player != null || mc.getSingleplayerServer() != null || !request.unused())
-            return Component.literal("A new battlefield could not be opened safely. Return to Play.");
+            return retry("unsafe", false);
         var rules = new GameRules();
         rules.getRule(GameRules.RULE_DOMOBSPAWNING).set(false, null);
         rules.getRule(GameRules.RULE_WEATHER_CYCLE).set(false, null);
@@ -101,7 +106,7 @@ public final class QuickPlayClient {
         } catch (RuntimeException error) {
             cancelLoading();
             LogUtils.getLogger().warn("Quick Play world creation failed", error);
-            return Component.literal("Could not load this battlefield. Return to Play.");
+            return retry("load", false);
         }
     }
 
@@ -109,7 +114,7 @@ public final class QuickPlayClient {
         // Returning to the caller or Home after a cancelled load must never arm a later manual login.
         if (loading != null && (screen == loading.fallback() || home && joining == null)) {
             cancelLoading();
-            BattleUi.quickNotice(screen, Component.literal("Battlefield loading stopped. Choose a mode to try again."));
+            BattleUi.quickNotice(screen, retry("cancel", false));
         }
     }
 
@@ -211,7 +216,7 @@ public final class QuickPlayClient {
             mc.level.disconnect();
             mc.disconnect(home);
             mc.setScreen(home);
-            BattleUi.quickNotice(home, Component.literal("Could not verify this battlefield. No battle started."));
+            BattleUi.quickNotice(home, retry("verify", false));
             return true;
         }
         bound = new Bound(loading.session(), joining);

@@ -95,7 +95,7 @@ public final class PackagedPlayer {
                 check("1".equals(System.getenv("BA_PLAYER_DEMO")) && "mods".equals(System.getenv("BA_SOAK_VARIANT")));
                 evidence = new PackagedEvidence(mc);
                 frames.start(evidence.home.resolve("frames"));
-                click(mc, "Play Broken Accord", Phase.PLAY, null);
+                click(mc, "Custom Games", Phase.PLAY, null);
             }
             case PLAY -> {
                 if (screen(mc, "BattlePlayScreen")) click(mc, "Quick demo world", Phase.SETUP, null);
@@ -178,6 +178,9 @@ public final class PackagedPlayer {
                 if (picture != null) frames.screen(mc, picture);
                 phase = next;
                 check(screen.mouseClicked(b.getX() + b.getWidth() / 2.0, b.getY() + b.getHeight() / 2.0, 0));
+                if (next == Phase.PLAY) {
+                    check(screen(mc, "BattlePlayScreen") && mc.level == null && mc.getSingleplayerServer() == null);
+                }
                 System.out.println("BA_PLAYER_CLICK " + label);
                 return;
             }

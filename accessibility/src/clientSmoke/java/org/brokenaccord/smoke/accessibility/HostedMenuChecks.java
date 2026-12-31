@@ -46,7 +46,7 @@ public final class HostedMenuChecks {
         TERRAIN_LOAD, TERRAIN_SETUP, TERRAIN_DRAW, TERRAIN_DEPLOY, TERRAIN_EXIT, TERRAIN_RESTORE, TERRAIN_CLEAN, TERRAIN_DONE,
         POINTER_MOVE, POINTER_WAIT, POINTER_SETUP, POINTER_DEPLOY,
         POINTER_SCALE, POINTER_SLOT, POINTER_WATCH,
-        NEW, RESIZE, SCALE, LAYOUT, TITLE_FRAME, STILL, STILL_AGAIN, PLAY, MODE_FRAME, CUSTOM, PLAY_FRAME, PLAY_ESC,
+        NEW, RESIZE, SCALE, LAYOUT, TITLE_FRAME, STILL, STILL_AGAIN, CUSTOM_FOCUS, CUSTOM, PLAY_FRAME, PLAY_ESC,
         DEMO, SETUP_FRAME, DEPLOY, SHOW_WATCH, INSPECT_EDC, INSPECT_OTHER, RETURN_EDC,
         REST, TURN, TILT, DRAG, RESET, EDC_READY, NATO_READY,
         INSPECT_NATO, RETURN_NATO, FINAL_OPEN, FINAL_INSPECT, FINAL_RETURN, SETUP_BACK, WORLD_BACK,
@@ -192,17 +192,17 @@ public final class HostedMenuChecks {
             case LAYOUT -> {
                 if (baseline == null) {
                     screen(mc, BattleTitleScreen.class);
-                    // The narrow 320x240 case deliberately omits the entire mode card.
-                    if (mc.screen.width == 320) {
-                        checkLayout(mc, "Play Broken Accord", "Minecraft Worlds", "Settings", "Mods",
-                                "Standard title screen", "Quit");
-                    } else {
-                        checkLayout(mc, "Play Broken Accord", "Minecraft Worlds", "Settings", "Mods",
-                                "Standard title screen", "Quit", "Play Breakthrough");
-                    }
+                    AbstractButton quick = button(mc, "Play Breakthrough");
+                    boolean initial = mc.screen.getFocused() != null;
+                    if (!initial) tab(mc);
+                    require(mc.screen.getFocused() == quick && quick.isFocused() && quick.active
+                            && quick.visible && quick.getTooltip() == null, "first focus must be Play Breakthrough");
+                    LOG.info("BA_CLIENT ACCESS first={} action=quick via={}", s.id(), initial ? "initial" : "tab");
+                    checkLayout(mc, "Play Breakthrough", "Custom Games", "Minecraft Worlds", "Settings", "Mods",
+                            "Standard title screen", "Quit");
                     escape(mc);
                     screen(mc, BattleTitleScreen.class);
-                    focus(mc, "Play Broken Accord");
+                    focus(mc, "Play Breakthrough");
                     next(Phase.TITLE_FRAME);
                 } else {
                     screen(mc, BattleSetupScreen.class);
@@ -232,19 +232,13 @@ public final class HostedMenuChecks {
                         s.id(), elapsed / 1_000_000, rendered, rendered * 1_000_000_000.0 / elapsed);
                 frame(mc, "stillagain");
                 motion(false);
-                enterFocused(mc);
-                next(Phase.PLAY);
+                focus(mc, "Custom Games");
+                next(Phase.CUSTOM_FOCUS);
             }
-            case PLAY -> {
-                require(mc.screen != null && mc.screen.getClass().getSimpleName().equals("BattleModeScreen"),
-                        "expected Play before custom games");
-                checkLayout(mc, "Breakthrough", "Custom Game", null, "Back");
-                focus(mc, "Custom Game");
-                next(Phase.MODE_FRAME);
-            }
-            case MODE_FRAME -> {
-                frame(mc, "mode");
+            case CUSTOM_FOCUS -> {
+                frame(mc, "customfocus");
                 enterFocused(mc);
+                screen(mc, BattlePlayScreen.class);
                 next(Phase.CUSTOM);
             }
             case CUSTOM -> {
@@ -256,19 +250,20 @@ public final class HostedMenuChecks {
             case PLAY_FRAME -> {
                 frame(mc, "play");
                 enterFocused(mc);
-                require(mc.screen.getClass().getSimpleName().equals("BattleModeScreen"), "Back skipped Play");
-                press(mc, "Back");
                 screen(mc, BattleTitleScreen.class);
-                press(mc, "Play Broken Accord");
-                press(mc, "Custom Game");
+                var custom = button(mc, "Custom Games");
+                mc.setLastInputType(InputType.MOUSE);
+                require(custom.active && custom.visible && custom.getTooltip() == null
+                        && mc.screen.mouseClicked(custom.getX() + custom.getWidth() / 2.0,
+                        custom.getY() + custom.getHeight() / 2.0, 0), "Custom Games click unhandled");
+                screen(mc, BattlePlayScreen.class);
                 next(Phase.PLAY_ESC);
             }
             case PLAY_ESC -> {
                 screen(mc, BattlePlayScreen.class);
                 escape(mc);
-                require(mc.screen.getClass().getSimpleName().equals("BattleModeScreen"), "Escape skipped Play");
-                escape(mc);
                 screen(mc, BattleTitleScreen.class);
+                LOG.info("BA_CLIENT ACCESS direct={} custom=enter,mouse return=back,escape", s.id());
                 require(mc.level == null && mc.getSingleplayerServer() == null, "world opened before demo");
                 finishRow(Phase.DEMO);
             }
@@ -561,7 +556,7 @@ public final class HostedMenuChecks {
     /** Replace just the four forward mouse clicks of run zero. Preserve the driver's original captures. */
     public void enter(Minecraft mc, AbstractButton chosen) {
         String expected = switch (enters) {
-            case 0 -> "Play Broken Accord";
+            case 0 -> "Custom Games";
             case 1 -> "Quick demo world";
             case 2 -> "Choose side";
             case 3 -> "Deploy";

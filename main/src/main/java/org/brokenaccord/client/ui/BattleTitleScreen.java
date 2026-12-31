@@ -6,7 +6,10 @@ import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.client.gui.ModListScreen;
 
-/** Front page. Resume is absent because battles do not persist across world sessions. */
+/**
+ * Front page. Play Breakthrough starts a match directly. Worlds and rules are only chosen under Custom Games.
+ * Resume is absent because battles do not persist across world sessions.
+ */
 public final class BattleTitleScreen extends BattleScreen {
     private static final int MARGIN = 16;
     private int column;
@@ -32,22 +35,21 @@ public final class BattleTitleScreen extends BattleScreen {
         bar = Math.min(14, height / 30);
         int panel = Math.min(width, Math.max(176, Math.min(width * 2 / 5, 230)));
         column = panel - 2 * MARGIN;
-        // Narrow windows keep the same route through Play Broken Accord, which then carries the emphasis.
-        boolean call = width - panel - 2 * MARGIN >= 180 && height >= 240;
         int tall = height >= 300 ? 34 : 26;
-        int callTop = height - bar - 8 - tall;
+        int space = height >= 300 ? 10 : 6;
         int gap = height >= 340 ? 22 : 20;
-        int room = (call ? callTop - 6 : height - bar - 4) - 6 * gap;
+        int room = height - bar - 8 - tall - space - 6 * gap;
         int y = Math.max(markTop() + Math.round(BattleDisplay.MARK_TALL * mark()) + 4, Math.min(height / 3, room));
-        BattleButton play = nav(y, BattleTheme.text("title.play", "Play Broken Accord"), () -> go(new BattleModeScreen(this)));
-        if (!call) play.action(20);
+        // Added first and placed on top, so Tab, the arrow keys and the eye all reach it before anything else.
+        button(MARGIN, y, column + 24, BattleTheme.text("title.quick", "Play Breakthrough"),
+                () -> say(BattleUi.startQuickPlay(this))).action(tall);
+        y += tall + space;
+        nav(y, BattleTheme.text("title.custom_games", "Custom Games"), () -> go(new BattlePlayScreen(this)));
         nav(y + gap, BattleTheme.text("title.worlds", "Minecraft Worlds"), () -> go(new SelectWorldScreen(this)));
         nav(y + gap * 2, BattleTheme.text("title.settings", "Settings"), () -> go(new BattleOptionsScreen(this)));
         nav(y + gap * 3, BattleTheme.text("title.mods", "Mods"), () -> go(new ModListScreen(this)));
         nav(y + gap * 4, BattleTheme.text("title.standard", "Standard title screen"), BattleUi::showStandardTitle);
         nav(y + gap * 5, BattleTheme.text("title.quit", "Quit"), () -> Minecraft.getInstance().stop());
-        if (call) button(MARGIN, callTop, column + 24, BattleTheme.text("title.quick", "Play Breakthrough"),
-                () -> say(BattleUi.startQuickPlay(this))).action(tall);
     }
 
     private BattleButton nav(int y, Component label, Runnable action) {
