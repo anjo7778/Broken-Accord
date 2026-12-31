@@ -51,6 +51,7 @@ jobs:
           bash -n main/hosted-player-demo.sh
           bash -n main/hosted-player-pacing.sh
           bash -n ci/player-movement.sh
+          bash -n ci/cityworld.sh
           bash -n integration/gore_public_api.sh
           bash -n main/hosted-player-movement.sh
           bash -n performance/ci/stage-profile.sh
@@ -63,6 +64,7 @@ jobs:
           python3 -B packaged-soak/test_check.py -v
           python3 -B integration/test_gait.py -v
           python3 -B integration/test_player_movement.py -v
+          PYTHONPATH=ci:integration python3 -B integration/test_cityworld.py -v
           python3 -B -m performance.ci.test_soak_windows -v
           python3 -B -m unittest -v integration.test_player_demo
       - name: Run suite and check fresh evidence
@@ -378,6 +380,49 @@ jobs:
           path: |
             evidence/deadline-${{ matrix.host }}/steps.log
             evidence/deadline-${{ matrix.host }}/deadline-*.png
+          retention-days: 14
+          if-no-files-found: error
+  cityworld:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[cityworld]') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]') &&
+      !contains(github.event.head_commit.message, '[packaged-soak]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 32
+    env:
+      BA_CITYWORLD: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare the isolated discovery driver and virtual display
+        run: |
+          bash -n ci/cityworld.sh
+          PYTHONPATH=ci:integration python3 -B integration/test_cityworld.py -v
+          python3 -B ci/cityworld_driver.py
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Inspect first generation, reopen and independent same-seed control
+        run: bash ci/cityworld.sh
+      - name: Match identities, settings, planned cells and rendered views
+        run: python3 -B integration/cityworld.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cityworld-discovery-${{ github.run_attempt }}
+          path: |
+            evidence/cityworld/steps.log
+            evidence/cityworld/pins.txt
+            evidence/cityworld/frames/*.png
+            evidence/cityworld/exports/**/*.json
+            evidence/cityworld/index.json
           retention-days: 14
           if-no-files-found: error
   player-movement:
