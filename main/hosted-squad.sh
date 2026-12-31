@@ -4,9 +4,12 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
 size=${1:?expected 2 or 8}
 [[ "$size" == 2 || "$size" == 8 ]]
-export BA_SQUAD_HOME
+export BA_SQUAD_HOME BA_SQUAD_LAYOUT
+BA_SQUAD_LAYOUT=${2:-symmetric}
+[[ "$BA_SQUAD_LAYOUT" == symmetric || ( "$size" == 8 && "$BA_SQUAD_LAYOUT" == approach ) ]]
 BA_SQUAD_HOME=$(mktemp -d "${RUNNER_TEMP:?}/ba-squad-XXXXXXXX")
 out="$PWD/evidence/squad-$size"
+if [[ "$BA_SQUAD_LAYOUT" == approach ]]; then out="$out-approach"; fi
 mkdir -p "$PWD/evidence"
 mkdir "$out"
 rc=0
@@ -14,7 +17,7 @@ rc=0
   cd main
   timeout -k 30s 14m bash gradlew --no-daemon --console=plain --max-workers=2 "-PbaSquadTrial=$size" runGameTestServer
 ) 2>&1 | tee "$BA_SQUAD_HOME/launch.log" | awk '
-  match($0, /BA_SQUAD (START|OBSERVED|PASS) [A-Za-z0-9=_ ]+$/) {print substr($0,RSTART); fflush()}
+  match($0, /BA_SQUAD (TERRAIN|BASE|SCORE|CONTROL|START|OBSERVED|CLEAN|PASS) [A-Za-z0-9=_ ]+$/) {print substr($0,RSTART); fflush()}
   /All 5 required tests passed/ {print "BA_SQUAD TESTS count=5"}
   /^BA_GAME_TEST PASS / {print "BA_SQUAD BASELINE bots"}
   /^BA_LIFECYCLE PASS / {print "BA_SQUAD BASELINE lifecycle"}
@@ -27,7 +30,7 @@ if ((rc != 0)); then echo "::error::Squad trial failed (exit $rc)"; exit 1; fi
 for marker in "TESTS count=5" "BASELINE bots" "BASELINE lifecycle" "LAUNCH oom=0"; do
   [[ $(grep -Fxc "BA_SQUAD $marker" "$log") == 1 ]]
 done
-python3 - "$log" "$size" <<'PY'
+python3 - "$log" "$size" "$BA_SQUAD_LAYOUT" <<'PY'
 from pathlib import Path
 import sys
 
@@ -38,8 +41,36 @@ def once(tag):
         raise SystemExit("Missing or duplicate " + tag)
     return rows[0].split(" ", 2)[2]
 
+blocks = 30 if sys.argv[3] == "approach" else 0
+if once("TERRAIN") != f"layout={sys.argv[3]} posts=2 screenBlocks={blocks}":
+    raise SystemExit("Wrong arena layout")
 start, seen, passed = once("START"), once("OBSERVED"), once("PASS")
 s = dict(token.split("=") for token in seen.split())
+control = dict(token.split("=") for token in once("CONTROL").split())
+if once("BASE") != f"bots={sys.argv[2]} match={control['match']} sectors=2 tickets=30 seconds=35":
+    raise SystemExit("Mismatched control setup")
+if (control["match"] == s["match"] or control["bots"] != sys.argv[2] or control["cleaned"] != "true"
+        or control["winner"] not in ("NATO", "EDC") or control["scans"] != control["orders"]
+        or min(int(control[key]) for key in ("orders", "arrows", "hits")) <= 0
+        or once("CLEAN") != f"match={s['match']} cleaned=true"):
+    raise SystemExit("Invalid control, repeated match or incomplete cleanup")
+scores = [dict(token.split("=") for token in line.split()[2:]) for line in lines if line.startswith("BA_SQUAD SCORE ")]
+if len(scores) != int(s["seconds"]) + int(control["seconds"]):
+    raise SystemExit("Extra or missing scoring samples")
+for arm, summary in (("control", control), ("squad", s)):
+    rows = [row for row in scores if row["arm"] == arm]
+    if not rows or len(rows) != int(summary["seconds"]):
+        raise SystemExit("Missing score trace for " + arm)
+    for second, row in enumerate(rows, 1):
+        if (row["match"] != summary["match"] or int(row["tick"]) != 20 * second
+                or not (0 <= int(row["edc"]) <= int(row["edcAlive"]) <= int(sys.argv[2]))
+                or not (0 <= int(row["nato"]) <= int(sys.argv[2]))
+                or int(row["edcAlive"]) + int(row["edcPending"]) > int(sys.argv[2])
+                or (int(row["nextEdcIn"]) > 0) != (int(row["edcPending"]) > 0)):
+            raise SystemExit("Invalid on-point or defender counts for " + arm)
+    contested = sum(int(row["nato"]) > 0 and int(row["edc"]) > 0 for row in rows)
+    if contested != int(summary["contestedSeconds"]) or max(int(row["points"]) for row in rows) != int(summary["peakPoints"]):
+        raise SystemExit("Score summary differs from live samples for " + arm)
 if start != f"bots={sys.argv[2]} match={s['match']} sectors=2 tickets=30 seconds=35" or s["bots"] != sys.argv[2]:
     raise SystemExit("Squad trial identity mismatch")
 if passed != seen + " cleaned=true" or s["winner"] not in ("NATO", "EDC") or s["closed"] != "true":

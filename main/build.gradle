@@ -287,6 +287,7 @@ tasks.named('processResources') {
 tasks.named('jar') {
     exclude 'org/brokenaccord/smoke/**', 'org/brokenaccord/HostedShotScene*.class', 'org/brokenaccord/HostedIsolatedScene*.class'
     exclude 'org/brokenaccord/HostedControlScene*.class'
+    exclude 'org/brokenaccord/HostedCombatScene*.class'
     exclude 'org/brokenaccord/HostedLaneTrial*.class'
     exclude 'org/brokenaccord/BattleGameTest*.class', 'data/brokenaccord/structure/arena.nbt'
     exclude 'org/brokenaccord/HostedBotReload*.class', 'org/brokenaccord/HostedSquadTrial*.class'

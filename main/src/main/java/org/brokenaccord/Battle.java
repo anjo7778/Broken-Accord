@@ -25,6 +25,14 @@ final class Battle {
     final Targeting targeting;
     // Assigned only by the opt-in hosted squad GameTest before its first tick.
     SquadRuntime squads;
+
+    // Optional hosted comparison. Observe exactly the counts used for scoring before any sector release.
+    interface ScoreObserver {
+        void sample(int tick, int sector, int nato, int edc, int edcAlive, int edcPending,
+                    int nextEdcIn, int edcReturns, int points);
+    }
+    ScoreObserver scoreObserver;
+    private int edcReturns;
     // Only the opt-in lane trials install this for now. No cross-match state.
     Lanes lanes;
 
@@ -249,7 +257,10 @@ final class Battle {
             if (slot.side == Side.NATO) natoDeployed++;
             else edcDeployed++;
         }
-        if (slot.lastGeneration == generation) replacements++;
+        if (slot.lastGeneration == generation) {
+            replacements++;
+            if (slot.side == Side.EDC) edcReturns++;
+        }
         slot.lastGeneration = generation;
         spawns++;
     }
@@ -395,6 +406,18 @@ final class Battle {
             if (nato > 0 && edc > 0) contestedSeconds++;
             int before = round.index();
             round.advance(nato, edc);
+            if (scoreObserver != null) {
+                int alive = 0, pending = 0, next = Integer.MAX_VALUE;
+                for (Slot slot : slots) if (slot.side == Side.EDC) {
+                    if (slot.soldier != null && slot.soldier.isAlive()) alive++;
+                    else if (slot.casualty) {
+                        pending++;
+                        next = Math.min(next, slot.due - ticks);
+                    }
+                }
+                scoreObserver.sample(ticks, before + 1, nato, edc, alive, pending, pending == 0 ? 0 : next,
+                        edcReturns, round.index() == before ? round.progress() : Round.HOLD);
+            }
             if (round.index() != before) {
                 lastAdvanceTick = ticks;
                 rosterRestoredTick = 0;
@@ -454,6 +477,7 @@ final class Battle {
     void close(String reason) {
         if (closed) return;
         closed = true;
+        scoreObserver = null;
         message(reason);
         try {
             if (squads != null) squads.close();

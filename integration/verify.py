@@ -40,6 +40,7 @@ JUNIT_MINIMUMS = {
     "coversampling.CoverSamplerTest": 23, "firelane.FireLaneGuardTest": 45,
     "lanesampling.FriendlyLaneSamplerTest": 53,
     "locomotion.KinematicsTest": 7, "locomotion.LocomotionTest": 16, "locomotion.RigidPoseTest": 4,
+    "locomotion.client.SoldierGaitTest": 11,
     "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
     "tacmap.TacticalMapTest": 14, "tacmap.SectorCuesTest": 10, "tacmap.RegroupTest": 7,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
@@ -129,6 +130,8 @@ def inspect_jar(project):
                 "locomotion/Curves", "locomotion/Joint", "locomotion/Kinematics", "locomotion/Locomotion",
                 "locomotion/Motion", "locomotion/Point", "locomotion/Pose", "locomotion/Rig",
                 "locomotion/RigidPose", "locomotion/Rotation", "locomotion/UpperBody",
+                "locomotion/client/PillagerLocomotion", "locomotion/client/PillagerLocomotion$Limbs",
+                "locomotion/client/PillagerLocomotion$Outcome", "locomotion/client/SoldierGait",
                 "tacmap/TacticalMap", "tacmap/SectorCues", "tacmap/Regroup",
                 "client/mapview/MapLayout", "client/mapview/MapState", "client/mapview/TacticalMapPanel",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
@@ -151,6 +154,7 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedShotScene",
                                          "org/brokenaccord/HostedIsolatedScene",
                                          "org/brokenaccord/HostedControlScene",
+                                         "org/brokenaccord/HostedCombatScene",
                                          "org/brokenaccord/HostedSquadTrial",
                                          "org/brokenaccord/HostedLaneTrial",
                                          "org/brokenaccord/HostedBotReload",
@@ -159,6 +163,7 @@ def inspect_jar(project):
                                          "org/brokenaccord/locomotion/KinematicsTest",
                                          "org/brokenaccord/locomotion/LocomotionTest",
                                          "org/brokenaccord/locomotion/RigidPoseTest",
+                                         "org/brokenaccord/locomotion/client/SoldierGaitTest",
                                          "org/brokenaccord/lanesampling/FriendlyLaneSamplerTest",
                                          "org/brokenaccord/spawnreview/",
                                          "org/brokenaccord/soak/",
@@ -440,7 +445,7 @@ def heavy(log):
 
 
 def smoke_outputs(build):
-    scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene")
+    scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
         ordinary = build / "classes/java" / source_set / package
@@ -458,7 +463,8 @@ def smoke_outputs(build):
                  "reload/ReloadReader", "isolated/IsolatedReview",
                  "late/HostedLateObservation", "late/LateReview",
                  "control/HostedRagdollControl", "control/ControlReview", "control/HostedRagdollStatus",
-                 "control/HostedRagdollStatus$Sink", *scenes):
+                 "control/HostedRagdollStatus$Sink", "control/HostedCombatObservation",
+                 "control/CombatReview", *scenes):
         folder = package.parent if name in scenes else package
         path = build / "clientSmoke/classes" / folder / f"{name}.class"
         require(path.is_file() and path.stat().st_size > 0,

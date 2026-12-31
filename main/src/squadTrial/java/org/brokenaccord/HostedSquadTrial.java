@@ -26,7 +26,27 @@ public final class HostedSquadTrial {
         throw new IllegalStateException("Squad arena missing clear feet column");
     }
 
-    @GameTest(template = "arena", batch = "brokenaccord.squads", timeoutTicks = 1680)
+    private static final class Trace implements Battle.ScoreObserver {
+        final long match;
+        final String arm;
+        int peak, seconds;
+
+        Trace(Battle battle, String arm) {
+            match = battle.profileCounters().get("matchId");
+            this.arm = arm;
+            battle.scoreObserver = this;
+        }
+
+        @Override public void sample(int tick, int sector, int nato, int edc, int alive, int pending,
+                                     int next, int returns, int points) {
+            peak = Math.max(peak, points);
+            seconds++;
+            BrokenAccord.LOG.info("BA_SQUAD SCORE arm={} match={} tick={} sector={} nato={} edc={} edcAlive={} edcPending={} nextEdcIn={} edcReturns={} points={}",
+                    arm, match, tick, sector, nato, edc, alive, pending, next, returns, points);
+        }
+    }
+
+    @GameTest(template = "arena", batch = "brokenaccord.squads", timeoutTicks = 3180)
     public static void squadOrders(GameTestHelper helper) {
         int size = Integer.getInteger("brokenaccord.squadTrial", 0);
         helper.assertTrue((size == 2 || size == 8) && "true".equals(System.getenv("GITHUB_ACTIONS"))
@@ -44,14 +64,58 @@ public final class HostedSquadTrial {
             helper.assertTrue(level.setBlockAndUpdate(base, stone) && level.setBlockAndUpdate(base.above(), stone),
                     "Could not place squad cover");
         }
+        String layout = System.getenv("BA_SQUAD_LAYOUT");
+        helper.assertTrue("symmetric".equals(layout) || size == 8 && "approach".equals(layout),
+                "Unexpected squad layout");
+        if ("approach".equals(layout)) {
+            // Outside the circle and clear of the deployment lines. Both ends have open walking routes.
+            for (int z = 2; z <= 16; z++) {
+                var base = feet(helper, 32, z);
+                helper.assertTrue(level.setBlockAndUpdate(base, stone) && level.setBlockAndUpdate(base.above(), stone),
+                        "Could not place approach screen");
+            }
+        }
+        BrokenAccord.LOG.info("BA_SQUAD TERRAIN layout={} posts=2 screenBlocks={}", layout,
+                "approach".equals(layout) ? 30 : 0);
+        // Compare the ordinary movement path first in the exact same arena, including both posts.
+        var control = new Battle(level, route, size, 30, 35);
+        var baseline = new Trace(control, "control");
+        BrokenAccord.battle = control;
+        BrokenAccord.LOG.info("BA_SQUAD BASE bots={} match={} sectors=2 tickets=30 seconds=35", size, baseline.match);
+        Runnable[] finish = new Runnable[1];
+        helper.runAfterDelay(1500, () -> {
+            helper.assertTrue(control.closed && control.squads == null && control.scoreObserver == null
+                    && control.round.winner() != null && BrokenAccord.battle == null
+                    && BrokenAccord.profileCounters(level).isEmpty(), "Control battle did not end naturally");
+            var summary = BrokenAccord.lastRound(level).orElseThrow();
+            helper.assertTrue(summary.matchId() == baseline.match && summary.winner().name().equals(control.round.winner().name())
+                    && summary.natoDeployed() == size && summary.edcDeployed() == size && baseline.seconds > 0
+                    && summary.remainingArrows() == 0 && summary.remainingSoldiers() == 0 && control.arrows.isEmpty()
+                    && summary.targetingFailures() == 0 && summary.soldierFallbacks() == 0 && summary.playerDeaths() == 0
+                    && summary.arrowsFired() > 0 && summary.rifleShots() == 0 && control.hits > 0
+                    && control.ordersIssued == control.fallbackScans && control.providerTargets == 0,
+                    "Control combat or cleanup failed");
+            var area = new AABB(helper.absolutePos(new BlockPos(23, 1, 17))).inflate(40);
+            helper.assertTrue(level.getEntitiesOfClass(Soldier.class, area, bot -> bot.battle == control && bot.isAlive())
+                    .isEmpty(), "Control soldier leaked");
+            BrokenAccord.LOG.info("BA_SQUAD CONTROL bots={} match={} seconds={} peakPoints={} contestedSeconds={} natoReached={} edcReached={} orders={} scans={} arrows={} hits={} deaths={} replacements={} winner={} cleaned=true",
+                    size, baseline.match, baseline.seconds, baseline.peak, control.contestedSeconds,
+                    control.natoOnPoint, control.edcOnPoint, control.ordersIssued, control.fallbackScans,
+                    control.weapons.arrows, control.hits, control.deaths, control.replacements, control.round.winner());
+            finish[0] = startSquads(helper, route, size);
+        });
+        helper.runAfterDelay(3000, () -> finish[0].run());
+    }
+
+    private static Runnable startSquads(GameTestHelper helper, List<Sector> route, int size) {
+        var level = helper.getLevel();
         var battle = new Battle(level, route, size, 30, 35);
         battle.squads = new SquadRuntime(level);
+        var trace = new Trace(battle, "squad");
         BrokenAccord.battle = battle;
-        long match = BrokenAccord.profileCounters(level).get("matchId");
+        long match = trace.match;
         BrokenAccord.LOG.info("BA_SQUAD START bots={} match={} sectors=2 tickets=30 seconds=35", size, match);
-        int[] peak = {0};
-        helper.onEachTick(() -> peak[0] = Math.max(peak[0], battle.round.progress()));
-        helper.runAfterDelay(1500, () -> {
+        return () -> {
             var s = battle.squads.stats();
             String row = "bots=" + size + " match=" + match + " passes=" + s.passes()
                     + " orders=" + battle.ordersIssued + " natoOrders=" + s.natoOrders() + " edcOrders=" + s.edcOrders()
@@ -62,7 +126,7 @@ public final class HostedSquadTrial {
                     + " localTargets=" + battle.localTargets + " scans=" + battle.fallbackScans
                     + " arrows=" + battle.weapons.arrows + " hits=" + battle.hits + " deaths=" + battle.deaths
                     + " replacements=" + battle.replacements + " sector=" + (battle.round.index() + 1)
-                    + " peakPoints=" + peak[0] + " contestedSeconds=" + battle.contestedSeconds
+                    + " seconds=" + trace.seconds + " peakPoints=" + trace.peak + " contestedSeconds=" + battle.contestedSeconds
                     + " winner=" + battle.round.winner();
             BrokenAccord.LOG.info("BA_SQUAD OBSERVED {}", row);
             helper.assertTrue(battle.closed && battle.round.winner() != null && BrokenAccord.battle == null
@@ -80,12 +144,14 @@ public final class HostedSquadTrial {
                     && s.edcMoved() > 0 && s.fallbacks() == 0 && s.natoOrders() + s.edcOrders() == battle.ordersIssued
                     && s.probes() > 0 && s.closed() && s.retained() == 0 && s.totalNanos() >= s.maxNanos() && s.maxNanos() > 0,
                     "Missing controller movement, inconsistent orders, fallback or stale history");
-            helper.assertTrue(battle.natoOnPoint > 0 && battle.edcOnPoint > 0 && peak[0] > 0,
+            helper.assertTrue(battle.scoreObserver == null && trace.seconds > 0, "Missing or retained score observer");
+            BrokenAccord.LOG.info("BA_SQUAD CLEAN match={} cleaned=true", match);
+            helper.assertTrue(battle.natoOnPoint > 0 && battle.edcOnPoint > 0 && trace.peak > 0,
                     "Both sides must reach the objective and NATO must make real capture progress");
             helper.assertTrue(battle.fallbackScans == battle.ordersIssued && battle.providerTargets == 0
                     && battle.localTargets > 0 && battle.hits > 0 && battle.deaths > 0, "Missing synchronous combat");
             BrokenAccord.LOG.info("BA_SQUAD PASS {} cleaned=true", row);
             helper.succeed();
-        });
+        };
     }
 }

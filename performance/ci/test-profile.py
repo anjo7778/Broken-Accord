@@ -389,10 +389,14 @@ class ProfileEvidence(unittest.TestCase):
         trace = two / "trace.log"
         self.invoke("check-profile.py", "targeting", trace, automatic=True, failure="Unexpected worker timing")
         row = result["two"]
+        # Preserve the launch, front and completion markers so validation reaches
+        # the malformed timing counters before checking the original receipt.
+        lines = trace.read_text(encoding="utf-8").splitlines()
+        result_index, = [i for i, line in enumerate(lines) if line.startswith("BA_PROFILE_RESULT ")]
         for counters in (None, {}, timing | dict(batches=98), timing | dict(parts=100),
                          timing | dict(dispatchNanos=False), timing | dict(applyNanos=-1)):
-            trace.write_text("BA_PROFILE_RESULT " + json.dumps(row | dict(providerTiming=counters)) + "\n",
-                             encoding="utf-8")
+            lines[result_index] = "BA_PROFILE_RESULT " + json.dumps(row | dict(providerTiming=counters))
+            trace.write_text("\n".join(lines) + "\n", encoding="utf-8")
             self.invoke(script, "--worker-pair", baseline, two, four, failure="worker trial settings")
         self.write_short(two, "targeting", workers=2, worker_limit="2", providerTiming=timing,
                          sampleId="four")

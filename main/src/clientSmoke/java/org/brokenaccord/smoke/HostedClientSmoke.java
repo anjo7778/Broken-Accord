@@ -34,6 +34,8 @@ import org.brokenaccord.BattleMenu.*;
 import org.brokenaccord.BrokenAccord;
 import org.brokenaccord.HostedIsolatedScene;
 import org.brokenaccord.HostedControlScene;
+import org.brokenaccord.HostedCombatScene;
+import org.brokenaccord.smoke.control.HostedCombatObservation;
 import org.brokenaccord.smoke.control.HostedRagdollControl;
 import org.brokenaccord.smoke.control.HostedRagdollStatus;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -63,7 +65,7 @@ public final class HostedClientSmoke {
         SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
-        ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE,
+        ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
@@ -98,11 +100,16 @@ public final class HostedClientSmoke {
             new java.util.concurrent.ArrayBlockingQueue<>(128);
     private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));
     private static final boolean CONTROL_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_RAGDOLL_CONTROL"));
+    private static final boolean COMBAT_MODE = ISOLATED_MODE && System.getenv("BA_RAGDOLL_COMBAT") != null;
+    private static final HostedCombatObservation COMBAT = new HostedCombatObservation();
+    private static volatile HostedCombatScene combatScene;
+    private static boolean firing;
+    private static int playerShots;
     private static final HostedRagdollControl CONTROL = new HostedRagdollControl();
     private static HostedControlScene controlScene;
     private static final HostedIsolatedScene ISOLATED = new HostedIsolatedScene();
     private static final HostedLateObservation LATE = new HostedLateObservation();
-    private static final Settings DUEL = new Settings(CONTROL_MODE ? 0 : 1, 30, 30);
+    private static final Settings DUEL = new Settings(CONTROL_MODE || COMBAT_MODE ? 0 : 1, 30, 30);
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
     private static long visibleSince;
@@ -185,6 +192,11 @@ public final class HostedClientSmoke {
             } catch (RuntimeException | LinkageError cleanup) {
                 e.addSuppressed(cleanup);
             }
+            try {
+                if (COMBAT_MODE) COMBAT.close();
+            } catch (RuntimeException | LinkageError cleanup) {
+                e.addSuppressed(cleanup);
+            }
             if (step == Step.ASCEND) mc.options.keyJump.setDown(false);
             if (walk != null) mc.options.keyUp.setDown(false);
             try {
@@ -200,9 +212,9 @@ public final class HostedClientSmoke {
                 LOG.warn("BA_CLIENT failure frame unavailable", frameError);
             }
             step = Step.DONE;
-            if (scene != null || controlScene != null) {
+            if (scene != null || controlScene != null || combatScene != null) {
                 try {
-                    (controlScene != null ? controlScene.closeAsync() : scene.closeAsync()).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    (combatScene != null ? combatScene.closeAsync() : controlScene != null ? controlScene.closeAsync() : scene.closeAsync()).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                             .whenComplete((unused, problem) -> mc.execute(() -> {
                                 if (problem != null) LOG.error("BA_CLIENT FAIL scene cleanup", problem);
                                 mc.stop();
@@ -483,9 +495,58 @@ public final class HostedClientSmoke {
                         && server.getWorldPath(LevelResource.ROOT).toRealPath().equals(
                                 mc.gameDirectory.toPath().toRealPath().resolve("saves/Broken Accord Demo")),
                         "Expected the private isolated demo");
+                if (COMBAT_MODE) {
+                    combatScene = new HostedCombatScene(mc);
+                    next(Step.COMBAT_SETUP);
+                    return;
+                }
                 run = ROLES.length;
                 mc.player.connection.sendCommand("gamemode spectator");
                 next(Step.MODE);
+            }
+            case COMBAT_SETUP -> {
+                require(Util.getMillis() - started < 10_000, "Combat deployment timeout");
+                if (!combatScene.configured(mc) || !visible(mc, "", 350) || !kitVisible(mc)) return;
+                View view = read();
+                if (view == null) return;
+                require(view.stage() == Stage.ACTIVE && view.role() == Role.NATO && GUNPLAY.applies(Role.NATO),
+                        "Expected live combat rifleman");
+                shotView = view;
+                COMBAT.begin(mc);
+                combatScene.place(COMBAT);
+                next(Step.COMBAT_SAMPLE);
+            }
+            case COMBAT_SAMPLE -> {
+                boolean alive = combatScene.aim(mc);
+                if (!COMBAT.tick(mc)) {
+                    require(COMBAT.captured() && !firing && playerShots > 0, "Incomplete player combat sequence");
+                    COMBAT.close();
+                    visualDefaults(mc);
+                    next(Step.COMBAT_END);
+                    return;
+                }
+                if (firing) {
+                    if (!GUNPLAY.tick(mc)) {
+                        playerShots++;
+                        firing = false;
+                    }
+                } else if (alive && COMBAT.ready()) {
+                    require(playerShots < 10, "No verified lethal impact in ten player shots");
+                    GUNPLAY.begin(mc, shotView);
+                    firing = true;
+                }
+            }
+            case COMBAT_END -> {
+                require(Util.getMillis() - started < 10_000, "Combat cleanup timeout");
+                var cleanup = combatScene.closeAsync();
+                if (!cleanup.isDone()) return;
+                cleanup.join();
+                if (!verifiedRound(mc, Role.NONE, 0)) return;
+                require(previousMatch == 1 && !mc.player.isSpectator() && mc.player.isAlive()
+                        && !mc.options.keyAttack.isDown() && !BattleClient.pending(), "Invalid combat teardown");
+                LOG.info("BA_CLIENT COMBAT_OBS END captured=true cleaned=true");
+                step = Step.DONE;
+                mc.stop();
             }
             case MODE -> {
                 if (!visible(mc, "") || mc.player == null || !mc.player.isSpectator()) return;
@@ -783,6 +844,8 @@ public final class HostedClientSmoke {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void controlFrame(RenderLevelStageEvent event) {
+        if (step == Step.COMBAT_SAMPLE && (event.getStage() == RenderLevelStageEvent.Stage.AFTER_SKY
+                || event.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL)) COMBAT.frame(event);
         if (step == Step.CONTROL_SAMPLE && (event.getStage() == RenderLevelStageEvent.Stage.AFTER_SKY
                 || event.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL)) CONTROL.frame(event);
     }
@@ -817,7 +880,7 @@ public final class HostedClientSmoke {
     }
 
     private static void renderTrace(RenderLivingEvent<?, ?> event, boolean pre, boolean canceled) {
-        if (!MODS || (step != Step.REPLAY_RESULT && step != Step.ISOLATED_SAMPLE && step != Step.CONTROL_SAMPLE)
+        if (!MODS || (step != Step.REPLAY_RESULT && step != Step.ISOLATED_SAMPLE && step != Step.CONTROL_SAMPLE && step != Step.COMBAT_SAMPLE)
                 || !(event.getEntity() instanceof net.minecraft.world.entity.monster.Pillager actor)) return;
         UUID id = actor.getUUID();
         RenderTrace trace = renderTraces.get(id);
@@ -877,7 +940,9 @@ public final class HostedClientSmoke {
         if (!server.isSameThread() || !server.isSingleplayer() || server.isPublished()
                 || level.players().size() != 1 || !"Broken Accord Demo".equals(server.getWorldData().getLevelName())) return;
         var spectator = level.players().getFirst();
-        if (!spectator.isSpectator()) return;
+        if (COMBAT_MODE && combatScene != null && !spectator.isSpectator() && !spectator.isCreative())
+            combatScene.death(event);
+        else if (!spectator.isSpectator()) return;
         var offset = victim.position().subtract(spectator.position());
         // Do no log I/O in the death callback ahead of the sampler's timestamp.
         ranges.offer(new Range(victim.getUUID(), victim.getId(), server.getTickCount(),
@@ -962,7 +1027,7 @@ public final class HostedClientSmoke {
                 && row.remainingSoldiers() == 0 && row.remainingArrows() == 0
                 && row.soldierFallbacks() == 0 && row.targetingFailures() == 0
                 && (!MODS || row.arrowsFired() == 0)
-                && (!CONTROL_MODE || row.rifleShots() == 0)
+                && (!(CONTROL_MODE || COMBAT_MODE) || row.rifleShots() == 0)
                 && (winner == Role.NONE || row.spectatorSeconds() > 0 && row.natoPlayerSeconds() == 0
                         && row.edcPlayerSeconds() == 0 && row.watcherSeconds() == 0),
                 "Unexpected final observations " + row);
