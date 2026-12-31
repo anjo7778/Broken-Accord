@@ -211,6 +211,56 @@ Keep locomotion, equipment alignment, TaCZ poses and death transitions independe
 of this schedule. It never controls entity visibility, base pose timing, hitboxes,
 server ticks or authoritative effects. No renderer or third-party hook is installed.
 
+### Optional live fallback search
+
+```java
+BiFunction<LivingEntity, Integer, LivingEntity> localSearch(
+    ServerLevel level, List<? extends LivingEntity> actors, int[] teams, double range,
+    BiPredicate<LivingEntity, LivingEntity> enemy)
+Map<String, Long> localStats(ServerLevel level)
+```
+
+Only the later opt-in comparison uses this extension. Set
+`-Dbrokenaccord.activity=true -Dbrokenaccord.localTiming=true` in both client JVMs.
+Use `-Dbrokenaccord.localSearch=false` in control and `-Dbrokenaccord.localSearch=true`
+in nearest. Keep normal timing and search switches off. Missing optional methods or
+a disabled provider leave the existing v1 path and ordinary local loop available.
+
+Resolve the factory once by reflection using ServerLevel, List, int[], double and
+BiPredicate. Call once per Battle.orders pass on the server thread after v1 update
+with the same live roster, side ordinals, RANGE and this::enemy. Support a stable
+random-access roster of 1–2048 actors and sides 0 and 1. No membership, ordering
+or side reassignment during a pass. The engine owns only reusable primitive
+arrays. The returned function borrows the current roster and callback. Never
+retain it beyond this order pass. Starting another pass, cancellation, unload,
+shutdown or advancing a tick invalidates it.
+
+For each missing proposal, increment fallbackScans exactly once. If the factory
+returned null or failed, use Main's original loop. Otherwise call
+`search.apply(bot, slot.side.ordinal())` at the same point in that bot's turn.
+A null **lookup** result means the search ran and no enemy qualified. Discard a
+faulted function and repeat that lookup through the ordinary loop. Preserve normal
+localTargets, providerTargets, order dispatch, damage and final fire checks.
+The predicate must be a read-only live eligibility, range and sight test.
+The search computes current opponent distances anew for each seeker. Strict
+improvement in original roster order breaks ties. If the nearest fails, it uses
+the other distances from that lookup and continues in roster order.
+
+With `brokenaccord.localTiming` and activity enabled, Main exposes four cumulative
+per-match longs via profileCounters, including zero. `localDistances` counts
+direct-loop distance calls, and `localPredicates` counts direct-loop enemy calls.
+Both must remain zero when nearest handles all fallback work. `localSetupNanos`
+sums factory preparation time over all passes, including those requiring no lookup.
+The control has no factory and may report zero. `localSearchNanos` sums elapsed
+time for the selected fallback branch only, measured with System.nanoTime in
+both arms. Exclude async work, setup, orders, firing and navigation.
+
+Performance's localStats map counts searches, covered rosterEntries, distances,
+predicates, blockedNearest, selected and resizes for the integrated server lifetime.
+It is sampled at both measurement boundaries. Predicate counts include rejected
+pairs and are distinct from actual visibility ray counts. The observer also
+reports approximate whole-window server-thread heap allocations when available.
+
 ## Short spectator activity counters
 
 The optional hosted diagnostic adds no methods to TargetingApi. Both the control

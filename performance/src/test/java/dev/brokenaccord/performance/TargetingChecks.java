@@ -223,6 +223,7 @@ public final class TargetingChecks {
         deliveryBoundaries();
         equivalence();
         timings();
+        LocalSearchChecks.run();
         ScaleChecks.run();
         dev.brokenaccord.profile.RedeploymentChecks.run();
         System.out.println("PASS targeting geometry, lifecycle, bounds, thread ownership and oracle comparisons");

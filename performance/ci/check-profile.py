@@ -126,6 +126,8 @@ if activity == "true":
     check_activity(data)
 elif activity != "false" or "activity" in data:
     sys.exit("Unexpected activity sampling")
+from local_evidence import check_local
+check_local(data, os.getenv("BA_PROFILE_LOCAL_SEARCH", "off"))
 if output:
     data["fixture"] = labels
     data["commit"] = os.environ["GITHUB_SHA"]

@@ -23,7 +23,10 @@ if optimizer_pair and (len(sys.argv) != 5 or sys.argv[2] not in extras):
 activity_pair = sys.argv[1:2] == ["--activity-pair"]
 if activity_pair and len(sys.argv) != 4:
     sys.exit("Supply isolated activity artifacts in order: baseline, targeting")
-if not pair and not activity_pair and not optimizer_pair and len(sys.argv) != 5:
+local_pair = sys.argv[1:2] == ["--local-pair"]
+if local_pair and len(sys.argv) != 4:
+    sys.exit("Supply local search trials in order: control, nearest")
+if not pair and not activity_pair and not local_pair and not optimizer_pair and len(sys.argv) != 5:
     sys.exit("Supply four spectator artifact directories from this attempt")
 origin = {k: os.environ["GITHUB_" + k] for k in ("SHA", "RUN_ID", "RUN_ATTEMPT")}
 validator = Path(__file__).resolve().with_name("check-profile.py")
@@ -31,7 +34,7 @@ env = dict(os.environ, BA_PROFILE_MODE="spectator", BA_PROFILE_DRIVE="spectator-
            BA_PROFILE_SECONDS="60", BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER="none")
 
 
-def read_sample(directory, candidates=None, *, trial="none", workers=""):
+def read_sample(directory, candidates=None, *, trial="none", workers="", local_mode="off"):
     trace = directory / "trace.log"
     text = trace.read_text(encoding="utf-8")
     starts = re.findall(r"BA_PROFILE_BEGIN variant=(\w+) mode=spectator seconds=60\b", text)
@@ -50,7 +53,8 @@ def read_sample(directory, candidates=None, *, trial="none", workers=""):
     if activity_pair and variant != ("baseline" if candidates is None else "targeting"):
         sys.exit("Activity pair requires baseline then targeting")
     expected = dict(env, BA_OPTIONAL_OPTIMIZER=trial, BA_PROFILE_WORKERS=workers,
-                    BA_PROFILE_ACTIVITY="true" if activity_pair else "false")
+                    BA_PROFILE_ACTIVITY="true" if activity_pair or local_pair else "false",
+                    BA_PROFILE_LOCAL_SEARCH=local_mode)
     if candidates is not None:
         expected["BA_PROFILE_CANDIDATES"] = str(candidates)
     check = subprocess.run([sys.executable, "-B", validator, variant, trace],
@@ -137,6 +141,24 @@ def compare_ranked(single, ranked):
                 liveChecks={key: checks(row) for key, row in rows.items()},
                 timedEmptyTicks={key: timed_empty_ticks(row) for key, row in rows.items()},
                 rankedMinusSingle=differences, single=single, ranked=ranked)
+
+
+if local_pair:
+    from activity_evidence import highlights
+    from local_evidence import compare_local
+    control = read_sample(Path(sys.argv[2]), 1, local_mode="control")
+    nearest = read_sample(Path(sys.argv[3]), 1, local_mode="nearest")
+    settings = pair_conditions(control, nearest, "local search")
+    settings.update(candidates=1, particleSetting=control["activity"]["particleSetting"])
+    if nearest["activity"]["particleSetting"] != settings["particleSetting"]:
+        sys.exit("Cannot match local search pair: different particles")
+    result = dict(scope="hosted 8v8 fallback comparison", origin=origin,
+                  conditions=settings, control=control, nearest=nearest,
+                  observations=dict(control=highlights(control), nearest=highlights(nearest)),
+                  fallbackWork=compare_local(control, nearest),
+                  nearestMinusControl=pacing_delta(control, nearest) | paired_trial(nearest, control)["delta"])
+    print(json.dumps(result, indent=2, allow_nan=False))
+    sys.exit(0)
 
 
 if activity_pair:

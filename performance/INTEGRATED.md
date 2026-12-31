@@ -246,6 +246,33 @@ frames and ticks. Coincidence cannot identify the cause of a stall. This small s
 does not reproduce a 256-slot encounter or establish performance on the user's PC.
 A cosmetic change needs a separate controlled trial and visual review.
 
+## Matching fallback search trials
+
+Use the same short hosted environment for both arms of this separate comparison.
+Each job runs `bash performance/ci/spectator.sh targeting` with `BA_PROFILE_ACTIVITY=true`.
+Set `BA_PROFILE_LOCAL_SEARCH=control` or `BA_PROFILE_LOCAL_SEARCH=nearest` for that job.
+Retain both files in evidence/spectator-targeting under distinct artifact names for
+this attempt. Use [the optional search API](API.md#optional-live-fallback-search)
+and leave ordinary control jobs unchanged.
+
+```sh
+python3 -B performance/ci/compare-spectators.py --local-pair samples/local-control samples/local-nearest
+```
+
+Both arms use the same two workers, one candidate and unchanged battle order cadence.
+Compare observed timing per fallback lookup including all pass preparation, raw query
+counts, CPU seconds, sample heap, allocation, frame pacing and integrated tick tails.
+The estimated server-thread allocation covers the whole sample between observer reads.
+It includes combat and observer work. It excludes worker threads and native memory.
+
+For the treatment, rosterEntries minus distances counts the exact number of same-side
+distance computations avoided relative to the full loop on those same rosters.
+The original control will see its own live populations and casualty patterns.
+Require coverage of every fallback lookup, including unsuccessful searches.
+The number selected must equal Main's localTargets. Zero search coverage or a
+mixed path invalidates the treatment. Keep the ordinary battle evidence and
+cleanup checks. Do not extrapolate 8v8 timings to a larger deployment.
+
 ## Separate optimizer trials
 
 Run one optimizer per isolated GitHub-hosted job, using the same Ubuntu image, Java 21, Xvfb, Mesa and 8v8 spectator conditions as the ordinary short baseline. Choose exactly one of `sodium`, `immediatelyfast`, `entityculling` or `ferritecore`. The existing staging script selects [the reviewed releases](AUDIT.md) and verifies their upstream hashes. Keep third-party binaries on the runner only. A missing dependency or a launch failure leaves that trial unresolved.

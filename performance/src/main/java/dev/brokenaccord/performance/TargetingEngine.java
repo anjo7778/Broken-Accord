@@ -79,6 +79,19 @@ final class TargetingEngine implements AutoCloseable {
     private final Map<Key, Batch> pending = new HashMap<>();
     private final ThreadPoolExecutor pool;
     private final PerformancePolicy policy;
+    private LocalSearch local;
+
+    LocalSearch localSearch() {
+        checkOwner();
+        if (pool.isShutdown()) throw new IllegalStateException("Targeting stopped");
+        if (local == null) local = new LocalSearch();
+        return local;
+    }
+
+    private void invalidateLocal() {
+        if (local != null) local.invalidate();
+    }
+
     // Only one advisory request can occupy spare capacity. No queue of old plans.
     private record Plan(Key key, int tick, FutureTask<TacticalPlan.Advice> task) {}
     private Plan planning;
@@ -331,6 +344,7 @@ final class TargetingEngine implements AutoCloseable {
 
     void cancel(Key key) {
         checkOwner();
+        invalidateLocal();
         if (planning != null && planning.key.equals(key)) abandonPlan();
         var batch = pending.remove(key);
         if (batch != null) discard(batch);
@@ -338,6 +352,7 @@ final class TargetingEngine implements AutoCloseable {
 
     void unload(String dimension) {
         checkOwner();
+        invalidateLocal();
         if (planning != null && planning.key.dimension.equals(dimension)) abandonPlan();
         pending.entrySet().removeIf(entry -> {
             if (!entry.getKey().dimension.equals(dimension)) return false;
@@ -361,6 +376,7 @@ final class TargetingEngine implements AutoCloseable {
 
     @Override public void close() {
         checkOwner();
+        invalidateLocal();
         abandonPlan();
         pending.values().forEach(this::discard);
         pending.clear();

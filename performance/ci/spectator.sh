@@ -33,6 +33,12 @@ case "$BA_PROFILE_ACTIVITY" in
     false) ;;
     *) exit 2 ;;
 esac
+export BA_PROFILE_LOCAL_SEARCH=${BA_PROFILE_LOCAL_SEARCH:-off}
+case "$BA_PROFILE_LOCAL_SEARCH" in
+    control|nearest) [[ "$variant" == targeting && "$BA_PROFILE_ACTIVITY" == true ]] ;;
+    off) ;;
+    *) exit 2 ;;
+esac
 if [[ -n ${BA_PROFILE_WORKERS:-} ]]; then
     [[ "$variant" == targeting && ${2:-short} == short && "$BA_PROFILE_CANDIDATES" == 1 ]]
     case "$BA_PROFILE_WORKERS" in 2|4) ;; *) exit 2 ;; esac
@@ -64,6 +70,11 @@ rc=0
         if [[ "$variant" == targeting ]]; then
             export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dbrokenaccord.workers=2"
         fi
+    fi
+    if [[ "$BA_PROFILE_LOCAL_SEARCH" != off ]]; then
+        optimized=false
+        if [[ "$BA_PROFILE_LOCAL_SEARCH" == nearest ]]; then optimized=true; fi
+        export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dbrokenaccord.localTiming=true -Dbrokenaccord.localSearch=$optimized"
     fi
     if [[ "$variant" == targeting || "$variant" == both ]]; then
         export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dbrokenaccord.candidates=$BA_PROFILE_CANDIDATES"

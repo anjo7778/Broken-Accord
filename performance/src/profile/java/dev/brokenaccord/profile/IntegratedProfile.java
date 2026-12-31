@@ -248,6 +248,7 @@ public final class IntegratedProfile {
                 "localTargets", "natoPlayerSeconds", "edcPlayerSeconds", "spectatorSeconds", "watcherSeconds");
         final Method battleQuery;
         Map<String, Long> before = Map.of(), initialBattle = Map.of(), initialTiming = Map.of();
+        private LocalTrace local;
         volatile long started;
         long tickStart, previousFrame, nextPoll, heap, peakPending, peakQueued;
         int peakSoldiers, emptyPolls, queuedTicks, longestQueued, consecutiveQueued;
@@ -297,6 +298,7 @@ public final class IntegratedProfile {
             roster.begin(initialBattle, this::soldiers);
             before = stats();
             initialTiming = timings();
+            if (activity != null) local = LocalTrace.begin(level, query);
             observeBacklog(before);
             initialCpu = ProcessHandle.current().info().totalCpuDuration();
             started = System.nanoTime();
@@ -343,6 +345,7 @@ public final class IntegratedProfile {
             out.put("matchId", end.get("matchId"));
             out.put("botsPerSide", end.get("botsPerSide"));
             out.put("battle", delta);
+            if (local != null) out.put("localSearch", local.finish(initialBattle, end));
             return "aligned";
         }
 

@@ -11,7 +11,7 @@ import net.neoforged.fml.ModList;
 final class Targeting {
     private final UUID id = UUID.randomUUID();
     private final ServerLevel level;
-    private Method submit, drain, cancel;
+    private Method submit, drain, cancel, localFactory;
     private boolean enabled;
     int accepted, applied, failures;
 
@@ -25,6 +25,36 @@ final class Targeting {
             cancel = api.getMethod("cancel", ServerLevel.class, UUID.class);
             enabled = true;
         } catch (ReflectiveOperationException | LinkageError error) { disable(error); }
+        if (!enabled || !Boolean.getBoolean("brokenaccord.localSearch")) return;
+        try {
+            localFactory = Class.forName("dev.brokenaccord.performance.TargetingApi").getMethod(
+                    "localSearch", ServerLevel.class, List.class, int[].class, double.class, BiPredicate.class);
+        } catch (NoSuchMethodException absent) {
+            // Older v1 jars can still service the ordinary targeting queue.
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
+            disableLocal(error);
+        }
+    }
+
+    boolean hasLocalFactory() { return enabled && localFactory != null; }
+
+    /** Borrow a synchronous lookup for this pass only. Null requests the direct loop. */
+    @SuppressWarnings("unchecked")
+    BiFunction<LivingEntity, Integer, LivingEntity> localSearch(List<LivingEntity> actors, int[] teams,
+            double range, BiPredicate<LivingEntity, LivingEntity> enemy) {
+        try {
+            return (BiFunction<LivingEntity, Integer, LivingEntity>)
+                    localFactory.invoke(null, level, actors, teams, range, enemy);
+        } catch (ReflectiveOperationException | LinkageError | RuntimeException error) {
+            disableLocal(error);
+            return null;
+        }
+    }
+
+    void disableLocal(Throwable error) {
+        localFactory = null;
+        failures++;
+        BrokenAccord.LOG.warn("Using direct roster scan for remaining fallback searches", error);
     }
 
     void update(List<LivingEntity> roster, int[] teams, double range,

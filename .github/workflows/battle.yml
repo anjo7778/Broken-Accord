@@ -231,7 +231,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   combat-vanilla:
-    # Review the vanilla combat sequence before adding a separate Soldier job.
+    # Establish a positive vanilla control before requesting the Soldier comparison.
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
       contains(github.event.head_commit.message, '[combat-vanilla]')
@@ -260,6 +260,38 @@ jobs:
           path: |
             evidence/client-combat-vanilla/steps.log
             evidence/client-combat-vanilla/combat-*.png
+          retention-days: 14
+          if-no-files-found: error
+  combat-soldier:
+    # Match the visually reviewed vanilla control in a separate, fresh demo.
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[combat-soldier]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          bash -n main/hosted-combat.sh
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Observe an off-roster crossbow Soldier in close combat with the player
+        run: bash main/hosted-combat.sh soldier
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: client-combat-soldier-${{ github.run_attempt }}
+          path: |
+            evidence/client-combat-soldier/steps.log
+            evidence/client-combat-soldier/combat-*.png
           retention-days: 14
           if-no-files-found: error
   lane-player:
@@ -552,6 +584,71 @@ jobs:
         with:
           name: activity-comparison-${{ github.run_attempt }}
           path: activity-comparison.json
+          retention-days: 14
+          if-no-files-found: error
+  local-spectator:
+    # Both clients use the targeting provider. Change only the optional fallback search.
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[local-pair]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control, nearest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0
+      - name: Measure live fallback searches in a 60-second window
+        env:
+          BA_PROFILE_ACTIVITY: 'true'
+          BA_PROFILE_LOCAL_SEARCH: ${{ matrix.variant }}
+        run: bash performance/ci/spectator.sh targeting
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: |
+            evidence/spectator-targeting/trace.log
+            evidence/spectator-targeting/validation.log
+          retention-days: 14
+          if-no-files-found: error
+  compare-local:
+    needs: local-spectator
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: local-control-${{ github.run_attempt }}
+          path: samples/local-control
+      - uses: actions/download-artifact@v4
+        with:
+          name: local-nearest-${{ github.run_attempt }}
+          path: samples/local-nearest
+      - name: Revalidate both search traces and compare matched windows
+        shell: bash
+        run: |
+          python3 -B performance/ci/compare-spectators.py --local-pair \
+            samples/local-control samples/local-nearest | tee local-comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-comparison-${{ github.run_attempt }}
+          path: local-comparison.json
           retention-days: 14
           if-no-files-found: error
   worker-spectator:

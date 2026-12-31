@@ -2,6 +2,7 @@ package dev.brokenaccord.performance;
 
 import java.util.*;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 
 import net.minecraft.server.MinecraftServer;
@@ -163,6 +164,37 @@ public final class TargetingApi {
         var attempts = new Attempts();
         engine.drain(new Key(dimension(level), match), server.getTickCount(), attempts);
         return attempts.applied;
+    }
+
+    /**
+     * Optional fallback inside one synchronous order pass. Null factory result
+     * requests the ordinary loop. A valid search can itself return no enemy.
+     * Roster order, membership and assigned sides must stay stable for this pass.
+     */
+    public static BiFunction<LivingEntity, Integer, LivingEntity> localSearch(
+            ServerLevel level, List<? extends LivingEntity> actors, int[] teams, double range,
+            BiPredicate<LivingEntity, LivingEntity> enemy) {
+        var server = level.getServer();
+        var engine = engine(server);
+        if (engine == null || !(actors instanceof RandomAccess) || teams == null || enemy == null
+                || actors.size() != teams.length || !(range > 0 && range <= 256)
+                || server.getLevel(level.dimension()) != level) return null;
+        var scratch = engine.localSearch();
+        long pass = scratch.begin(teams);
+        if (pass == 0) return null;
+        int tick = server.getTickCount();
+        double limit = range * range;
+        return (source, team) -> {
+            if (!server.isSameThread() || tick != server.getTickCount() || source.level() != level)
+                throw new IllegalStateException("Local targeting outside current level or tick");
+            return scratch.find(pass, actors, source, team, limit, LivingEntity::distanceToSqr, enemy);
+        };
+    }
+
+    /** Optional cumulative counts for a matched live fallback comparison. */
+    public static Map<String, Long> localStats(ServerLevel level) {
+        var engine = engine(level.getServer());
+        return engine == null ? Map.of() : engine.localSearch().stats();
     }
 
     /** Optional per-order visibility memo. Recreate for every pass, never use for final fire checks. */

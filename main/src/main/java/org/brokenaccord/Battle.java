@@ -1,6 +1,7 @@
 package org.brokenaccord;
 
 import java.util.*;
+import java.util.function.BiFunction;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.*;
@@ -26,6 +27,8 @@ final class Battle {
     // Only timed profile jobs request these counters. They belong to the current match across sectors.
     static final class Activity {
         long spawnCollisionChecks, spawnEntityQueries, navigationRequests;
+        final boolean localTiming = Boolean.getBoolean("brokenaccord.localTiming");
+        long localDistances, localPredicates, localSearchNanos, localSetupNanos;
     }
     final Activity activity = Boolean.getBoolean("brokenaccord.activity") ? new Activity() : null;
     // Assigned only by the opt-in hosted squad GameTest before its first tick.
@@ -122,6 +125,12 @@ final class Battle {
         extended.put("spawnCollisionChecks", activity.spawnCollisionChecks);
         extended.put("spawnEntityQueries", activity.spawnEntityQueries);
         extended.put("navigationRequests", activity.navigationRequests);
+        if (activity.localTiming) {
+            extended.put("localDistances", activity.localDistances);
+            extended.put("localPredicates", activity.localPredicates);
+            extended.put("localSearchNanos", activity.localSearchNanos);
+            extended.put("localSetupNanos", activity.localSetupNanos);
+        }
         return Map.copyOf(extended);
     }
 
@@ -357,6 +366,13 @@ final class Battle {
         Set<LivingEntity> present = new HashSet<>(actors);
         int[] teams = actors.stream().mapToInt(actor -> team(actor).ordinal()).toArray();
         targeting.update(actors, teams, RANGE, (a,b) -> present.contains(a) && present.contains(b) && enemy(a,b), decisions::put);
+        boolean measure = activity != null && activity.localTiming;
+        BiFunction<LivingEntity, Integer, LivingEntity> search = null;
+        if (targeting.hasLocalFactory()) {
+            long start = measure ? System.nanoTime() : 0L;
+            search = targeting.localSearch(actors, teams, RANGE, this::enemy);
+            if (measure) activity.localSetupNanos += System.nanoTime() - start;
+        }
         for (Slot slot : slots) {
             Soldier bot = slot.soldier;
             if (bot == null) continue;
@@ -369,14 +385,35 @@ final class Battle {
             if (target == null) {
                 // One scan per seeker without a usable decision, even if no enemy is visible.
                 fallbackScans++;
-                double best = Double.MAX_VALUE;
-                for (LivingEntity candidate : actors) {
-                    double distance = bot.distanceToSqr(candidate);
-                    if (distance < best && enemy(bot, candidate)) {
-                        target = candidate;
-                        best = distance;
+                long start = measure ? System.nanoTime() : 0L;
+                if (search != null) {
+                    try {
+                        target = search.apply(bot, slot.side.ordinal());
+                        if (target != null && !present.contains(target)) {
+                            throw new IllegalStateException("Local target outside this roster");
+                        }
+                    } catch (RuntimeException | LinkageError error) {
+                        targeting.disableLocal(error);
+                        search = null;
+                        target = null;
                     }
                 }
+                // An active lookup returning no enemy has already completed its scan.
+                if (search == null) {
+                    double best = Double.MAX_VALUE;
+                    for (LivingEntity candidate : actors) {
+                        double distance = bot.distanceToSqr(candidate);
+                        if (measure) activity.localDistances++;
+                        if (distance < best) {
+                            if (measure) activity.localPredicates++;
+                            if (enemy(bot, candidate)) {
+                                target = candidate;
+                                best = distance;
+                            }
+                        }
+                    }
+                }
+                if (measure) activity.localSearchNanos += System.nanoTime() - start;
                 if (target != null) localTargets++;
             } else {
                 providerTargets++;

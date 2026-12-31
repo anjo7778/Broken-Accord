@@ -112,6 +112,9 @@ public final class HostedClientSmoke {
     private static HostedControlScene controlScene;
     private static final HostedIsolatedScene ISOLATED = new HostedIsolatedScene();
     private static final HostedLateObservation LATE = new HostedLateObservation();
+    // Give the existing 12 s observation window room before a first-sector timeout.
+    // Only the modded hosted spectator pair needs the extra time.
+    private static final Settings OBSERVER = new Settings(8, 30, MODS ? 15 : 10);
     private static final Settings DUEL = new Settings(CONTROL_MODE || COMBAT_MODE ? 0 : 1, 30, 30);
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
@@ -598,7 +601,7 @@ public final class HostedClientSmoke {
                         && !view.allows(Action.NATO) && !view.allows(Action.EDC), "Spectator setup mismatch");
                 observerRoute = view.route();
                 if (ISOLATED_MODE) typeSetting(mc, "Bots per side", 8, DUEL.botsPerSide());
-                typeSetting(mc, "Seconds per sector", 120, ISOLATED_MODE ? DUEL.secondsPerSector() : 10);
+                typeSetting(mc, "Seconds per sector", 120, (ISOLATED_MODE ? DUEL : OBSERVER).secondsPerSector());
                 next(Step.SHORT_CLOCK);
             }
             case SHORT_CLOCK -> {
@@ -631,7 +634,7 @@ public final class HostedClientSmoke {
                     observerRoute = view.route();
                 }
                 require(view.stage() == Stage.ACTIVE && view.role() == Role.SPECTATE && view.spectatorCamera()
-                        && view.settings().equals(ISOLATED_MODE ? DUEL : new Settings(8, 30, 10))
+                        && view.settings().equals(ISOLATED_MODE ? DUEL : OBSERVER)
                         && view.objective() != null
                         && view.objective().sector() == 1 && !view.objective().inside()
                         && view.route().equals(observerRoute) && view.freeSlots() == initialFree && view.result() == null
@@ -661,6 +664,12 @@ public final class HostedClientSmoke {
                 }
                 require(centered, "Camera did not center above the first objective");
                 if (observing) {
+                    // Seconds round up. Allow for the partial second and a queued view reply.
+                    // A capture interrupted by another outcome or a transfer must still fail.
+                    require(view.objective().seconds() >= 14 && Util.getMillis() - started < 2000,
+                            "Insufficient first-sector time to arm replay");
+                    LOG.info("BA_CLIENT REPLAY_WINDOW match={} configured={} remaining={} samplerMs=12000",
+                            previousMatch + 1, OBSERVER.secondsPerSector(), view.objective().seconds());
                     LOG.info("BA_CLIENT REPLAY ready match={} menuToCameraMs={} unobstructedMs={}",
                             previousMatch + 1, Util.getMillis() - started, Util.getMillis() - visibleSince);
                     RAGDOLL.begin(mc, view, previousMatch + 1);
@@ -720,7 +729,9 @@ public final class HostedClientSmoke {
                 require(view.stage() == Stage.RESULT && view.role() == Role.NONE && view.spectatorCamera()
                         && view.freeSlots() == initialFree && view.objective() == null && view.route().equals(observerRoute)
                         && result != null && result.sectors() == 2 && result.elapsedSeconds() > 0
-                        && result.elapsedSeconds() <= 20 && !result.reason().isBlank()
+                        && view.settings().equals(OBSERVER)
+                        && result.elapsedSeconds() <= OBSERVER.secondsPerSector() * result.sectors()
+                        && !result.reason().isBlank()
                         && (result.winner() == Role.NATO && result.sectorsTaken() == 2
                         || result.winner() == Role.EDC && result.sectorsTaken() < 2),
                         "Invalid natural result " + view);
