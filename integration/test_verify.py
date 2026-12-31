@@ -328,7 +328,7 @@ class EvidenceTests(unittest.TestCase):
                         "HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
                         "HostedPlayerCrossing", "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
                         "HostedPlayerMovement", "MovementControls", "MovementObserver",
-                        "HostedPlayerPacing", "PacingTrace",
+                        "HostedPlayerPacing", "PacingTrace", "HostedMatchPause",
                         "HostedCapacityPhases",
                         "HostedSquadDeployment")
             for name in expected:
@@ -336,7 +336,7 @@ class EvidenceTests(unittest.TestCase):
                                                      "HostedControlScene", "HostedCombatScene",
                                                      "HostedPlayerCrossing", "HostedDeployment",
                                                      "HostedPlayerMovement", "MovementControls", "MovementObserver",
-                                                     "HostedPlayerPacing", "PacingTrace",
+                                                     "HostedPlayerPacing", "PacingTrace", "HostedMatchPause",
                                                      "HostedCapacityPhases",
                                                      "HostedCapacity", "HostedGait", "HostedDeadline", "HostedSquadDeployment",
                                                      "smoke/HostedDeployment") else isolated
@@ -360,7 +360,7 @@ class EvidenceTests(unittest.TestCase):
                 for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
                               "HostedCombatScene", "HostedPlayerCrossing", "HostedBotReload",
                               "HostedPlayerMovement", "MovementControls", "MovementObserver",
-                              "HostedPlayerPacing", "PacingTrace",
+                              "HostedPlayerPacing", "PacingTrace", "HostedMatchPause",
                               "HostedCapacityPhases",
                               "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
                               "SectorDeadlineGameTest", "HostedSquadDeployment",

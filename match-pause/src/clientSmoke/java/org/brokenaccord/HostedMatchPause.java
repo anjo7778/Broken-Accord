@@ -1,0 +1,523 @@
+package org.brokenaccord;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.levelgen.FlatLevelSource;
+import net.minecraft.world.level.storage.LevelResource;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
+import net.neoforged.neoforge.client.event.ScreenEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import org.brokenaccord.BattleMenu.Role;
+import org.brokenaccord.client.BattleClient;
+import org.brokenaccord.client.ui.BattleUi;
+import org.lwjgl.glfw.GLFW;
+
+/** One disposable hosted client, one deployment, no game-state writes. */
+public final class HostedMatchPause {
+    private enum Phase { DEPLOY, OPEN, ENTER, HOLD, RETURN, RUN, END }
+    private record Body(int id, Side side, Vec3 position, float health) {}
+    private record Kit(int weapon, int supply, int reserve) {}
+    private record State(int tick, long world, long matchTick, int sector, int seconds, int tickets,
+            int progress, String status, int shots, int spawns, int deaths, int replacements,
+            Map<String, Long> counters, Body player, Kit kit, Map<UUID, Body> soldiers) {}
+    private record Sample(long nanos, State state) {}
+    private record Render(int number, long nanos, String tag, BattleMenu.Objective objective) {}
+
+    private final long start = System.nanoTime();
+    private final Minecraft client;
+    private final ClientLevel level;
+    private final MinecraftServer server;
+    private final LocalPlayer local;
+    private final UUID owner;
+    private final Role role;
+    private final Side side;
+    private final boolean mods;
+
+    // Server-thread state. Publish only immutable observations to the client.
+    private Battle battle;
+    private ServerPlayer body;
+    private Sample last, frozen;
+    private Kit issued;
+    private boolean roster, inPlace;
+    private int resumedTicks;
+    private long firstNanos;
+    private final Set<UUID> observedArrows = new HashSet<>();
+    private int arrowsAtPause;
+    private volatile Sample combat, follow;
+    private volatile RuntimeException failure;
+    private volatile boolean closed, ending, cleaned;
+    private volatile long resumeRequest;
+
+    // Client thread only.
+    private Phase phase = Phase.DEPLOY;
+    private PauseScreen menu;
+    private int renders, samples, captures, neutralTicks, forwardDown, forwardUp;
+    private long firstRead;
+    private CompletableFuture<Sample> read;
+    private Render render;
+    private String frame;
+
+    public HostedMatchPause(Minecraft mc, Role role, boolean mods) throws IOException {
+        client = mc;
+        server = mc.getSingleplayerServer();
+        level = mc.level;
+        local = mc.player;
+        this.role = role;
+        this.mods = mods;
+        check(Boolean.getBoolean("brokenaccord.clientSmoke") && mc.isSameThread()
+                && "true".equals(System.getenv("GITHUB_ACTIONS"))
+                && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                && "Linux".equals(System.getenv("RUNNER_OS"))
+                && "true".equals(System.getenv("BA_ISOLATED_SCENE"))
+                && (role == Role.NATO || role == Role.EDC) && role.name().equals(System.getenv("BA_MATCH_PAUSE"))
+                && System.getenv("BA_PLAYER_PACING") == null && ModList.get().isLoaded("tacz") == mods
+                && ModList.get().isLoaded("activeragdoll") == mods, "profile");
+        Path home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
+        check(home.equals(mc.gameDirectory.toPath().toRealPath())
+                && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
+                && home.getFileName().toString().startsWith("ba-client-isolated-")
+                && server != null && server.isSingleplayer() && !server.isPublished()
+                && server.getWorldPath(LevelResource.ROOT).toRealPath().equals(home.resolve("saves/Broken Accord Demo"))
+                && level != null && local != null && mc.isPaused() && server.isPaused(), "private demo");
+        side = Side.valueOf(role.name());
+        owner = local.getUUID();
+        try {
+            NeoForge.EVENT_BUS.register(this);
+        } catch (RuntimeException | Error ex) {
+            NeoForge.EVENT_BUS.unregister(this);
+            throw ex;
+        }
+    }
+
+    private static void check(boolean ok, String why) {
+        if (!ok) throw new IllegalStateException("Match pause " + why);
+    }
+
+    private void log(String marker, String values) {
+        BrokenAccord.LOG.info("BA_CLIENT MATCH_PAUSE {} role={} {}", marker, role, values);
+    }
+
+    private long now() { return System.nanoTime() - start; }
+
+    private static Body actor(LivingEntity e, Side team) {
+        return new Body(e.getId(), team, e.position(), e.getHealth());
+    }
+
+    private Kit kit(Player p) {
+        var inv = p.getInventory();
+        int supply = -1, reserve = mods ? 30 : 32;
+        for (int i = 0; i < inv.getContainerSize(); i++) {
+            var stack = inv.getItem(i);
+            if (stack.isEmpty()) continue;
+            boolean tacz = "tacz".equals(BuiltInRegistries.ITEM.getKey(stack.getItem()).getNamespace());
+            if (i == inv.selected) {
+                check(stack.getCount() == 1 && (mods ? tacz : stack.is(Items.BOW)), "selected weapon");
+            } else {
+                check(supply == -1 && stack.getCount() == reserve && (mods ? tacz : stack.is(Items.ARROW)),
+                        "extra or changed kit stack");
+                supply = i;
+            }
+        }
+        check(supply >= 0 && !p.getMainHandItem().isEmpty() && !p.isUsingItem(), "missing kit or use");
+        return new Kit(inv.selected, supply, reserve);
+    }
+
+    private void attach(Battle live) {
+        body = server.getPlayerList().getPlayer(owner);
+        var reply = BattleMenu.handle(server, owner, null, BattleMenu.Action.READ, null);
+        var view = reply.view();
+        check(body != null && live.level == server.overworld()
+                && live.level.getChunkSource().getGenerator() instanceof FlatLevelSource
+                && "Broken Accord Demo".equals(server.getWorldData().getLevelName())
+                && reply.accepted() && view.stage() == BattleMenu.Stage.ACTIVE && view.role() == role
+                && view.settings().equals(BattleMenu.Settings.DEFAULT) && view.route().size() == 2
+                && view.ragdoll() == mods && live.shotProbe == null && live.lanes == null && live.squads == null,
+                "unexpected deployment");
+        battle = live;
+        issued = kit(body);
+        check(live.profileCounters().get("matchId") == 1 && body.gameMode.getGameModeForPlayer() == GameType.SURVIVAL,
+                "first Survival round");
+        log("START", "match=1 bots=8 tickets=30 seconds=120 sectors=2 survival=true synthetic=true tacz="
+                + mods + " activeragdoll=" + mods + " seed=" + live.level.getSeed());
+    }
+
+    private State state() {
+        check(server.isSameThread() && server.isRunning() && !server.isPublished()
+                && server.getPlayerCount() == 1 && server.getPlayerList().getPlayer(owner) == body
+                && server.isSingleplayerOwner(body.getGameProfile()) && body.connection.player == body
+                && body.isAlive() && body.gameMode.getGameModeForPlayer() == GameType.SURVIVAL
+                && battle == BrokenAccord.battle && !battle.closed && battle.playerDeaths == 0
+                && body.level() == battle.level && battle.team(body) == side && battle.players.size() == 1
+                && !battle.rifleman.pending(owner) && !battle.rifleman.arriving(owner), "owner or battle changed");
+        Kit current = kit(body);
+        check(current.equals(issued), "kit changed");
+        var c = battle.profileCounters();
+        var w = battle.weapons;
+        var round = battle.round;
+        check(c.get("matchId") == 1 && c.get("botsPerSide") == 8 && round.index() == 0
+                && round.winner() == null && w.available() == mods && w.ragdoll == mods && w.fallbacks == 0
+                && (mods ? w.arrows == 0 : w.shots == 0), "match, front or weapon path changed");
+        Map<UUID, Body> soldiers = new HashMap<>();
+        int nato = 0, edc = 0;
+        for (var e : battle.level.getAllEntities()) {
+            if (!(e instanceof Soldier s) || !s.isAlive()) continue;
+            check(s.battle == battle && s.rifle == mods && !s.isNoAi()
+                    && soldiers.put(s.getUUID(), actor(s, s.side)) == null, "foreign or duplicate soldier");
+            if (s.side == Side.NATO) nato++; else edc++;
+        }
+        if (!roster && nato == 8 && edc == 8) {
+            roster = true;
+            log("ROSTER", "nato=8 edc=8 tick=" + server.getTickCount());
+        }
+        long dying = c.get("unprocessedDeaths");
+        check(nato <= 8 && edc <= 8 && c.get("liveSoldiers") == soldiers.size()
+                && battle.spawns == soldiers.size() + battle.deaths + dying
+                && (!roster || (battle.spawns == 16 + battle.replacements
+                && soldiers.size() + dying + c.get("pendingReplacements") + c.get("spawnRetries") == 16)),
+                "roster mismatch");
+        for (var arrow : battle.arrows) observedArrows.add(arrow.getUUID());
+        return new State(server.getTickCount(), battle.level.getGameTime(), c.get("battleTick"), 1 + round.index(),
+                round.seconds(), round.tickets(), round.progress(), round.state(), mods ? w.shots : w.arrows,
+                battle.spawns, battle.deaths, battle.replacements, c, actor(body, side), current, Map.copyOf(soldiers));
+    }
+
+    private static String describe(Sample sample) {
+        var s = sample.state;
+        return "us=" + sample.nanos / 1000 + " tick=" + s.tick + " world=" + s.world
+                + " battle=" + s.matchTick + " sector=" + s.sector + " seconds=" + s.seconds
+                + " tickets=" + s.tickets + " progress=" + s.progress + " state=" + s.status.replace(' ', '_')
+                + " shots=" + s.shots + " spawns=" + s.spawns + " deaths=" + s.deaths
+                + " replacements=" + s.replacements + " live=" + s.soldiers.size()
+                + " pending=" + s.counters.get("pendingReplacements") + " dying=" + s.counters.get("unprocessedDeaths")
+                + " retries=" + s.counters.get("spawnRetries") + " rosterHash=" + s.soldiers.hashCode()
+                + " player=" + s.player.id + " hp=" + s.player.health + " x=" + s.player.position.x
+                + " y=" + s.player.position.y + " z=" + s.player.position.z + " reserve=" + s.kit.reserve;
+    }
+
+    // NeoForge increments the server tick immediately before Pre. Compare the actual
+    // bodies before the world can move a soldier or apply a legitimate incoming hit.
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void before(ServerTickEvent.Pre e) {
+        if (e.getServer() != server || closed || failure != null || frozen == null || inPlace) return;
+        try {
+            check(resumeRequest > 0 && !server.isPaused(), "server advanced during pause");
+            State s = state();
+            State base = frozen.state;
+            check(s.tick == base.tick + 1 && s.world == base.world && s.matchTick == base.matchTick
+                    && s.player.equals(base.player) && s.soldiers.equals(base.soldiers) && s.kit.equals(base.kit)
+                    && s.counters.equals(base.counters) && s.seconds == base.seconds && s.tickets == base.tickets
+                    && s.sector == base.sector && s.progress == base.progress && s.shots == base.shots,
+                    "changed before first resumed world tick");
+            inPlace = true;
+            log("IN_PLACE", describe(new Sample(now(), s)));
+        } catch (RuntimeException ex) {
+            failure = ex;
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void post(ServerTickEvent.Post e) {
+        if (e.getServer() != server || closed || cleaned || failure != null) return;
+        try {
+            if (battle == null) {
+                if (BrokenAccord.battle == null) return;
+                attach(BrokenAccord.battle);
+            }
+            if (battle.closed) {
+                summary();
+                return;
+            }
+            Sample next = new Sample(now(), state());
+            var s = next.state;
+            if (last != null) {
+                var prev = last.state;
+                check(s.tick == prev.tick + 1 && s.world == prev.world + 1 && s.matchTick == prev.matchTick + 1,
+                        "discontinuous server, world or match tick at " + describe(next));
+                check(s.seconds == prev.seconds - (s.matchTick % 20 == 0 ? 1 : 0), "clock jump");
+            }
+            if (frozen != null) {
+                resumed(next);
+            } else if (combat == null && roster && s.matchTick >= 20 && s.shots > 0
+                    && (mods || !observedArrows.isEmpty())) {
+                check(last != null && s.seconds < 120, "no running clock");
+                log("COMBAT", describe(next));
+                combat = next;
+            }
+            last = next;
+        } catch (RuntimeException ex) {
+            failure = ex;
+        }
+    }
+
+    // Called by three distinct server tasks. Post ticks are deliberately unnecessary here.
+    private Sample sample(int index) {
+        check(!closed && server.isPaused() && combat != null && resumeRequest == 0, "read outside pause");
+        State actual = state();
+        Sample result = new Sample(now(), actual);
+        if (index == 1) {
+            check(last != null && actual.tick == last.state.tick && actual.matchTick == last.state.matchTick
+                            && actual.world == last.state.world,
+                    "missing pre-pause tick");
+            frozen = result;
+            arrowsAtPause = observedArrows.size();
+        }
+        check(actual.equals(frozen.state), "paused state changed at " + describe(result));
+        StringBuilder actors = new StringBuilder();
+        actual.soldiers.values().stream().sorted(java.util.Comparator.comparingInt(Body::id)).forEach(b ->
+                actors.append(' ').append(b.id).append('=').append(b.side).append(',').append(b.health)
+                        .append(',').append(b.position.x).append(',').append(b.position.y).append(',').append(b.position.z));
+        log("ACTORS", "sample=" + index + actors);
+        log("FROZEN", "sample=" + index + " spanUs=" + (result.nanos - frozen.nanos) / 1000
+                + " serverPaused=true " + describe(result));
+        return result;
+    }
+
+    private void resumed(Sample next) {
+        long request = resumeRequest;
+        check(inPlace && request > 0 && next.nanos >= request && !server.isPaused(), "tick during pause");
+        var s = next.state;
+        var base = frozen.state;
+        int n = ++resumedTicks;
+        check(s.tick - base.tick == n && s.world - base.world == n && s.matchTick - base.matchTick == n
+                && base.seconds - s.seconds == s.matchTick / 20 - base.matchTick / 20, "resume discontinuity");
+        if (n == 1) {
+            firstNanos = next.nanos;
+            log("FIRST", "requestUs=" + request / 1000 + " " + describe(next));
+        }
+        // One partial tick plus two ticks of scheduling jitter. Check every prefix, not just the last one.
+        long elapsed = next.nanos - firstNanos;
+        check(n <= 3 + elapsed / 50_000_000L, "accelerated resume n=" + n + " elapsedUs=" + elapsed / 1000);
+        if (follow == null && n >= 20 && s.shots > base.shots && (mods || observedArrows.size() > arrowsAtPause)) {
+            log("FOLLOW", "ticks=" + n + " elapsedUs=" + elapsed / 1000 + " newShots=" + (s.shots - base.shots)
+                    + " newArrows=" + (observedArrows.size() - arrowsAtPause) + " " + describe(next));
+            follow = next;
+        }
+    }
+
+    private void summary() {
+        check(ending && follow != null && BrokenAccord.battle == null, "premature stop");
+        var row = BrokenAccord.lastRound(server.overworld()).orElseThrow();
+        log("SUMMARY", row.toString());
+        check(row.matchId() == 1 && row.winner() == Role.NONE && row.natoDeployed() == 8 && row.edcDeployed() == 8
+                && row.playerDeaths() == 0 && row.playerCombatDeaths() == 0 && row.soldierFallbacks() == 0
+                && row.targetingFailures() == 0 && row.watcherSeconds() == 0 && row.spectatorSeconds() == 0
+                && row.rifleShots() == battle.weapons.shots && row.arrowsFired() == battle.weapons.arrows
+                && (mods ? row.arrowsFired() == 0 && row.rifleShots() >= follow.state.shots
+                         : row.rifleShots() == 0 && row.arrowsFired() >= follow.state.shots)
+                && (side == Side.NATO ? row.natoPlayerSeconds() > 0 && row.edcPlayerSeconds() == 0
+                                      : row.edcPlayerSeconds() > 0 && row.natoPlayerSeconds() == 0),
+                "round summary");
+        check(row.remainingSoldiers() == 0 && row.remainingArrows() == 0 && battle.arrows.isEmpty()
+                && BrokenAccord.profileCounters(battle.level).isEmpty(), "cleanup counters");
+        for (var e : battle.level.getAllEntities()) {
+            check(!(e instanceof Soldier && e.isAlive()) && !observedArrows.contains(e.getUUID()), "stale actor");
+        }
+        cleaned = true;
+    }
+
+    private boolean world() {
+        return client.screen == null && !client.isPaused() && !server.isPaused();
+    }
+
+    private boolean paused() {
+        return menu != null && client.screen == menu && client.isPaused() && server.isPaused()
+                && menu.children().stream().anyMatch(c -> c instanceof Button b && b.active && b.visible
+                && b.getMessage().getString().equals(Component.translatable("menu.returnToGame").getString()));
+    }
+
+    @SubscribeEvent
+    public void rendered(RenderFrameEvent.Post e) {
+        renders++;
+        render = null;
+        if (closed || client.player != local || client.level != level || client.getOverlay() != null
+                || client.options.hideGui || client.getDebugOverlay().showDebugScreen()
+                || !client.options.getCameraType().isFirstPerson() || client.getCameraEntity() != local) return;
+        var v = BattleUi.shownView();
+        if (v.stage() != BattleMenu.Stage.ACTIVE || v.role() != role || v.objective() == null
+                || v.objective().sector() != 1 || v.objective().count() != 2 || v.spectatorCamera()
+                || !v.dimension().equals(level.dimension().location().toString())) return;
+        String tag = switch (phase) {
+            case DEPLOY -> combat != null && world() ? "ACTIVE" : null;
+            case HOLD -> paused() ? "PAUSED" : null;
+            case RUN -> follow != null && world() ? "RESUMED" : null;
+            default -> null;
+        };
+        if (tag != null) render = new Render(renders, now(), tag, v.objective());
+    }
+
+    private boolean capture(String tag) {
+        if (render == null || !render.tag.equals(tag)) return false;
+        check(frame == null && kit(local).reserve == (mods ? 30 : 32), "frame or client kit");
+        var o = render.objective;
+        log("HUD", "tag=" + tag + " render=" + render.number + " us=" + render.nanos / 1000
+                + " sector=" + o.sector() + " progress=" + o.progress() + " seconds=" + o.seconds()
+                + " tickets=" + o.tickets() + " hand=" + BuiltInRegistries.ITEM.getKey(local.getMainHandItem().getItem())
+                + " screen=" + (client.screen == null ? "world" : client.screen.getClass().getSimpleName())
+                + " paused=" + client.isPaused() + " serverPaused=" + server.isPaused());
+        frame = tag;
+        render = null;
+        return true;
+    }
+
+    @SubscribeEvent
+    public void pressed(ScreenEvent.KeyPressed.Pre e) {
+        if (menu != null && e.getScreen() == menu && e.getKeyCode() == GLFW.GLFW_KEY_W) forwardDown++;
+    }
+
+    @SubscribeEvent
+    public void released(ScreenEvent.KeyReleased.Pre e) {
+        if (menu != null && e.getScreen() == menu && e.getKeyCode() == GLFW.GLFW_KEY_W) forwardUp++;
+    }
+
+    private void tap(String action, int key) {
+        long window = client.getWindow().getWindow();
+        int scan = GLFW.glfwGetKeyScancode(key);
+        check(window != 0 && scan >= 0 && client.isSameThread(), "window or key");
+        long at = now();
+        if (action.equals("RESUME")) resumeRequest = at;
+        try {
+            client.keyboardHandler.keyPress(window, key, scan, GLFW.GLFW_PRESS, 0);
+        } finally {
+            client.keyboardHandler.keyPress(window, key, scan, GLFW.GLFW_RELEASE, 0);
+        }
+        log("KEY", "action=" + action + " synthetic=true pressUs=" + at / 1000 + " releaseUs=" + now() / 1000);
+    }
+
+    private void neutral() {
+        var k = client.options;
+        check(!k.keyUp.isDown() && !k.keyDown.isDown() && !k.keyLeft.isDown() && !k.keyRight.isDown()
+                && !k.keyJump.isDown() && !k.keySprint.isDown() && !k.keyShift.isDown()
+                && !k.keyAttack.isDown() && !k.keyUse.isDown() && !local.isUsingItem()
+                && local.input.forwardImpulse == 0 && local.input.leftImpulse == 0
+                && !local.input.jumping && !local.input.shiftKeyDown && !BattleClient.pending()
+                && Arrays.stream(k.keyMappings).noneMatch(key -> key.isDown()
+                && ("key.tacz.shoot.desc".equals(key.getName()) || "key.brokenaccord.battle_menu".equals(key.getName()))),
+                "input leaked in " + phase);
+    }
+
+    private void hold() {
+        check(paused(), "lost pause");
+        neutral();
+        if (read == null) {
+            int index = samples + 1;
+            if (index > 1 && now() - firstRead < (index - 1) * 1_500_000_000L) return;
+            read = server.submit(() -> sample(index));
+        }
+        if (!read.isDone()) return;
+        Sample result = read.join();
+        read = null;
+        switch (++samples) {
+            case 1 -> firstRead = result.nanos;
+            case 2 -> {
+                check(client.options.keyUp.matches(GLFW.GLFW_KEY_W, GLFW.glfwGetKeyScancode(GLFW.GLFW_KEY_W)),
+                        "Forward binding changed");
+                tap("FORWARD", GLFW.GLFW_KEY_W);
+                check(forwardDown == 1 && forwardUp == 1 && paused(), "Forward missed pause screen");
+                neutral();
+            }
+            case 3 -> {
+                check(result.nanos - firstRead >= 3_000_000_000L && capture("PAUSED"), "freeze span or frame");
+                phase = Phase.RETURN;
+            }
+            default -> throw new IllegalStateException("Extra pause read");
+        }
+    }
+
+    public boolean tick(Minecraft mc) {
+        if (failure != null) throw failure;
+        check(!closed && mc == client && mc.isSameThread() && mc.getSingleplayerServer() == server
+                && mc.player == local && mc.level == level && local.isAlive() && !local.isSpectator()
+                && !local.isCreative() && frame == null && now() < 60_000_000_000L, "client, life or timeout " + phase);
+        if (phase != Phase.DEPLOY) {
+            check(mc.getOverlay() == null && !BattleClient.pending(), "overlay or action");
+            neutral();
+        }
+        switch (phase) {
+            case DEPLOY -> {
+                if (world() && mc.getOverlay() == null && !BattleClient.pending() && capture("ACTIVE")) {
+                    neutral();
+                    phase = Phase.OPEN;
+                }
+            }
+            case OPEN -> {
+                check(captures == 1 && world(), "unexpected screen before Escape");
+                tap("OPEN", GLFW.GLFW_KEY_ESCAPE);
+                check(mc.screen != null && mc.screen.getClass() == PauseScreen.class, "ordinary PauseScreen missing");
+                menu = (PauseScreen) mc.screen;
+                phase = Phase.ENTER;
+            }
+            case ENTER -> {
+                check(mc.screen == menu, "pause screen replaced");
+                if (paused()) phase = Phase.HOLD;
+            }
+            case HOLD -> hold();
+            case RETURN -> {
+                check(captures == 2 && paused(), "lost pause before Escape");
+                tap("RESUME", GLFW.GLFW_KEY_ESCAPE);
+                check(mc.screen == null, "Escape did not resume");
+                phase = Phase.RUN;
+            }
+            case RUN -> {
+                check(mc.screen == null, "unexpected screen on resume");
+                if (!mc.isPaused() && ++neutralTicks == 1)
+                    log("INPUT", "us=" + now() / 1000 + " first=true neutral=true forwardPress="
+                            + forwardDown + " forwardRelease=" + forwardUp);
+                if (world() && neutralTicks >= 2 && capture("RESUMED")) phase = Phase.END;
+            }
+            case END -> {
+                check(world() && captures == 3 && samples == 3 && follow != null,
+                        "resume incomplete");
+                ending = true;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public String takeFrame() {
+        String tag = frame;
+        if (tag != null) captures++;
+        frame = null;
+        return tag;
+    }
+
+    public void close() {
+        if (closed) return;
+        closed = true;
+        NeoForge.EVENT_BUS.unregister(this);
+        if (read != null) read.cancel(false);
+    }
+
+    public void verifyClosed() {
+        if (failure != null) throw failure;
+        neutral();
+        check(closed && cleaned && ending && captures == 3 && frame == null && read == null
+                && forwardDown == 1 && forwardUp == 1 && neutralTicks >= 2 && world(), "incomplete cleanup");
+        log("END", "complete=true cleaned=true summaryMatches=true neutralTicks=" + neutralTicks);
+    }
+}

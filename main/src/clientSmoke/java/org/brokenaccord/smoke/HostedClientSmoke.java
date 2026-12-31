@@ -74,7 +74,7 @@ public final class HostedClientSmoke {
         ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING, GAIT, CAPACITY_LIMIT, DEPLOYMENT_SETUP, DEPLOYMENT_HUD, SQUAD_BATTLE, CAPACITY_BATTLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
-        PACING, PACING_STOP,
+        PACING, PACING_STOP, MATCH_PAUSE, MATCH_PAUSE_STOP,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
         LOAD_AFTER_QUIT, CHECK_AFTER_QUIT, QUIT_CLEAN, FINAL_TITLE,
         OPEN_WALK, START_WALK, WALKING, WALK_SUMMARY, WALK_RESULT, WALK_RETURN, WALK_QUIT, WALK_TITLE, DONE
@@ -230,6 +230,13 @@ public final class HostedClientSmoke {
             }
             if (step == Step.ASCEND) mc.options.keyJump.setDown(false);
             if (walk != null) mc.options.keyUp.setDown(false);
+            if (matchPause != null && !pauseClosed) {
+                try {
+                    matchPause.close();
+                } catch (Exception | LinkageError cleanup) {
+                    e.addSuppressed(cleanup);
+                }
+            }
             if (pacing != null && !pacingClosed) {
                 try {
                     pacing.close();
@@ -285,12 +292,14 @@ public final class HostedClientSmoke {
     }
 
     private static void advance(Minecraft mc, Role normalRole) throws IOException {
-        Role role = PACING_ROLE == null ? normalRole : Role.valueOf(PACING_ROLE);
+        Role role = MATCH_PAUSE_ROLE != null ? Role.valueOf(MATCH_PAUSE_ROLE)
+                : PACING_ROLE == null ? normalRole : Role.valueOf(PACING_ROLE);
         if (!ISOLATED_MODE && run == 0 && EDITOR.tick(mc)) return;
         if (!ISOLATED_MODE && run == 0 && ACCESS.tick(mc, menu)) return;
         if (deadline != null) deadline.requireHealthy();
         switch (step) {
             case TITLE -> {
+                if (MATCH_PAUSE_ROLE != null) matchPauseProfile();
                 if (PACING_ROLE != null) pacingProfile();
                 if (!visible(mc, "BattleTitleScreen")) return;
                 require(mc.gameDirectory.toPath().toRealPath().equals(Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath()),
@@ -312,7 +321,7 @@ public final class HostedClientSmoke {
                     require((DEADLINE_MODE ? MODS && !GAIT_MODE && !CONTROL_MODE && !COMBAT_MODE && !SQUAD_MODE && !CROSSING_MODE && !CAPACITY_MODE
                             : GAIT_MODE ? !CONTROL_MODE && !COMBAT_MODE && !SQUAD_MODE && !CROSSING_MODE && !CAPACITY_MODE
                             : CAPACITY_MODE ? !CONTROL_MODE && !COMBAT_MODE && !CROSSING_MODE && !SQUAD_MODE
-                            : CROSSING_MODE ? !CONTROL_MODE && !COMBAT_MODE : MODS)
+                            : CROSSING_MODE ? !CONTROL_MODE && !COMBAT_MODE : MODS || MATCH_PAUSE_ROLE != null)
                             && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
                             && "Linux".equals(System.getenv("RUNNER_OS"))
                             && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
@@ -376,6 +385,10 @@ public final class HostedClientSmoke {
                 }
                 if (ISOLATED_MODE) {
                     initialFree = view.freeSlots();
+                    if (MATCH_PAUSE_ROLE != null) {
+                        beginMatchPause(mc, role);
+                        return;
+                    }
                     if (PACING_ROLE != null) {
                         var server = mc.getSingleplayerServer();
                         require(server != null && server.isSingleplayer() && !server.isPublished()
@@ -463,6 +476,11 @@ public final class HostedClientSmoke {
             }
             case CONFIRM -> {
                 if (!visible(mc, "BattleDeployScreen") || !paused(mc)) return;
+                if (matchPause != null) {
+                    press(mc, "Deploy", Step.MATCH_PAUSE);
+                    if (step == Step.MATCH_PAUSE) matchPauseObservation(mc);
+                    return;
+                }
                 if (pacing != null) {
                     press(mc, "Deploy", Step.PACING);
                     if (step == Step.PACING) pacingObservation(mc);
@@ -470,6 +488,8 @@ public final class HostedClientSmoke {
                 }
                 press(mc, role == Role.SPECTATE ? "Watch with HUD" : "Deploy", Step.ACTIVE);
             }
+            case MATCH_PAUSE -> matchPauseObservation(mc);
+            case MATCH_PAUSE_STOP -> stopMatchPause(mc, role);
             case PACING -> pacingObservation(mc);
             case PACING_STOP -> stopPacing(mc, role);
             case ACTIVE -> {
@@ -1406,6 +1426,144 @@ public final class HostedClientSmoke {
         } else if (step == Step.REJOINED) {
             mapRespawns++;
         }
+    }
+
+    private static final String MATCH_PAUSE_ROLE = System.getenv("BA_MATCH_PAUSE");
+    private static org.brokenaccord.HostedMatchPause matchPause;
+    private static net.minecraft.client.player.LocalPlayer pauseOwner;
+    private static volatile MinecraftServer pauseServer;
+    private static volatile int pausePost = -1;
+    private static boolean pauseClosed, pauseEndSent;
+    private static CompletableFuture<Reply> pauseStop;
+    private static CompletableFuture<Integer> pauseReleased;
+    private static int pauseFrames;
+    private static final String[] PAUSE_TAGS = { "ACTIVE", "PAUSED", "RESUMED" };
+
+    private static void matchPauseProfile() {
+        require(ISOLATED_MODE && run == 0 && ("NATO".equals(MATCH_PAUSE_ROLE) || "EDC".equals(MATCH_PAUSE_ROLE))
+                && (MODS ? "mods" : "standalone").equals(System.getenv("BA_MATCH_PAUSE_PROFILE"))
+                && PACING_ROLE == null && !MOVEMENT_MODE && !CONTROL_MODE && !COMBAT_MODE && !GAIT_MODE
+                && !CAPACITY_MODE && !SQUAD_MODE && !DEADLINE_MODE && !CROSSING_MODE
+                && "false".equals(System.getenv("BA_LATE_OBSERVATION"))
+                && !ModList.get().isLoaded("brokenaccord_performance")
+                && !ModList.get().isLoaded("tacz_lean_crawl") && !ModList.get().isLoaded("playeranimator"),
+                "Unexpected match pause configuration");
+    }
+
+    private static void beginMatchPause(Minecraft mc, Role role) throws IOException {
+        var server = mc.getSingleplayerServer();
+        require(server != null && server.isSingleplayer() && !server.isPublished()
+                && "Broken Accord Demo".equals(server.getWorldData().getLevelName())
+                && server.getWorldPath(LevelResource.ROOT).toRealPath().equals(
+                        mc.gameDirectory.toPath().toRealPath().resolve("saves/Broken Accord Demo"))
+                && Settings.DEFAULT.equals(new Settings(8, 30, 120)) && !BattleClient.pending(),
+                "Expected private match pause demo");
+        if (matchPause == null) {
+            pauseServer = server;
+            pauseOwner = mc.player;
+            matchPause = new org.brokenaccord.HostedMatchPause(mc, role, MODS);
+        }
+        require(pauseServer == server && pauseOwner == mc.player, "Changed pause setup");
+        press(mc, "Choose side", Step.SIDE);
+    }
+
+    private static void pauseIdentity(Minecraft mc) {
+        require(mc.getSingleplayerServer() == pauseServer && pauseServer != null && pauseServer.isRunning()
+                && !pauseServer.isPublished() && mc.level != null && mc.player != null && mc.player == pauseOwner
+                && mc.player.isAlive() && !mc.player.isCreative() && !mc.player.isSpectator(),
+                "Lost original pause player or world");
+    }
+
+    private static void matchPauseObservation(Minecraft mc) throws IOException {
+        pauseIdentity(mc);
+        boolean running = matchPause.tick(mc);
+        String tag = matchPause.takeFrame();
+        if (tag != null) {
+            require(pauseFrames < PAUSE_TAGS.length && PAUSE_TAGS[pauseFrames].equals(tag),
+                    "Unexpected pause frame " + tag);
+            boolean menuOpen = tag.equals("PAUSED");
+            var server = mc.getSingleplayerServer();
+            require(server != null && mc.isPaused() == menuOpen && server.isPaused() == menuOpen
+                    && (menuOpen ? mc.screen instanceof net.minecraft.client.gui.screens.PauseScreen : mc.screen == null)
+                    && mc.getOverlay() == null && !mc.options.hideGui && mc.options.getCameraType().isFirstPerson()
+                    && mc.getCameraEntity() == pauseOwner && !BattleClient.pending() && kitVisible(mc),
+                    "Unexpected match pause screen, camera or kit");
+            String name = MATCH_PAUSE_ROLE + "-" + tag + ".png";
+            Path path = mc.gameDirectory.toPath().resolve("frames").resolve(name);
+            require(Files.notExists(path, LinkOption.NOFOLLOW_LINKS), "Existing pause frame");
+            try (var frame = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+                require(frame.getWidth() == 1280 && frame.getHeight() == 720, "Incorrect pause dimensions");
+                frame.writeToFile(path);
+            }
+            pauseFrames++;
+            LOG.info("BA_CLIENT MATCH_PAUSE FRAME role={} tag={} file={} screen={} paused={} serverPaused={}",
+                    MATCH_PAUSE_ROLE, tag, name, menuOpen ? "PauseScreen" : "world", mc.isPaused(), server.isPaused());
+        }
+        if (!running) {
+            require(pauseFrames == PAUSE_TAGS.length && !BattleClient.pending()
+                    && mc.screen == null && !mc.isPaused(), "Incomplete pause sequence");
+            pauseStop = BattleClient.read();
+            next(Step.MATCH_PAUSE_STOP);
+        }
+    }
+
+    private static void stopMatchPause(Minecraft mc, Role role) throws IOException {
+        pauseIdentity(mc);
+        require(Util.getMillis() - started < 15_000L && !mc.isPaused() && mc.screen == null,
+                "Interrupted match pause teardown");
+        var server = mc.getSingleplayerServer();
+        if (pauseReleased != null) {
+            if (!pauseReleased.isDone()) return;
+            int stoppedTick = pauseReleased.join();
+            if (pausePost < stoppedTick + 2) return;
+            LOG.info("BA_CLIENT MATCH_PAUSE STOP role={} stage=SETUP match=1", role);
+            matchPause.close();
+            pauseClosed = true;
+            matchPause.verifyClosed();
+            require(!BattleClient.pending() && kitVisible(mc) && !mc.options.keyUp.isDown()
+                    && !mc.options.keyAttack.isDown() && !mc.options.keyUse.isDown(), "Unexpected pause exit");
+            LOG.info("BA_CLIENT MATCH_PAUSE CLOSED role={} frames=3 inputsReleased=true", role);
+            step = Step.DONE;
+            mc.stop();
+            return;
+        }
+        if (!pauseStop.isDone()) return;
+        Reply reply = pauseStop.join();
+        require(reply.accepted(), reply.message());
+        View view = reply.view();
+        if (!pauseEndSent) {
+            require(view.stage() == Stage.ACTIVE && view.role() == role && view.objective() != null
+                    && view.settings().equals(Settings.DEFAULT) && view.route().size() == 2
+                    && view.allows(Action.END) && initialFree - view.freeSlots() == 2 && !BattleClient.pending(),
+                    "Unexpected battle before End");
+            pauseEndSent = true;
+            pauseStop = BattleClient.submit(view, Action.END, view.settings());
+            return;
+        }
+        require(view.stage() == Stage.SETUP && view.role() == Role.NONE && view.objective() == null
+                && !BattleClient.pending(), "Expected manual stop");
+        pauseReleased = server.submit(() -> {
+            var row = BrokenAccord.lastRound(server.overworld()).orElseThrow();
+            require(BrokenAccord.profileCounters(server.overworld()).isEmpty() && row.matchId() == 1
+                    && row.winner() == Role.NONE && row.natoDeployed() == 8 && row.edcDeployed() == 8
+                    && row.playerDeaths() == 0 && row.playerCombatDeaths() == 0 && row.remainingSoldiers() == 0
+                    && row.remainingArrows() == 0 && row.soldierFallbacks() == 0 && row.targetingFailures() == 0
+                    && (MODS ? row.arrowsFired() == 0 && row.rifleShots() >= 2
+                             : row.rifleShots() == 0 && row.arrowsFired() >= 2),
+                    "Invalid pause summary " + row);
+            return server.getTickCount();
+        });
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void matchPauseTick(ServerTickEvent.Post event) {
+        if (event.getServer() == pauseServer) pausePost = event.getServer().getTickCount();
+    }
+
+    @SubscribeEvent
+    public static void matchPauseShutdown(net.neoforged.neoforge.event.server.ServerStoppedEvent event) {
+        if (event.getServer() == pauseServer)
+            LOG.info("BA_CLIENT MATCH_PAUSE SERVER_STOPPED role={}", MATCH_PAUSE_ROLE);
     }
 
     private static final String PACING_ROLE = System.getenv("BA_PLAYER_PACING");

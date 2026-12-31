@@ -42,6 +42,7 @@ jobs:
           bash -n main/hosted-squad-deploy.sh
           bash -n main/hosted-combat.sh
           bash -n main/hosted-gait.sh
+          bash -n main/hosted-match-pause.sh
           bash -n main/hosted-deadline.sh
           bash -n main/hosted-isolated.sh
           bash -n main/hosted-lane.sh
@@ -63,6 +64,7 @@ jobs:
           python3 -B soak/test_validate.py -v
           python3 -B packaged-soak/test_check.py -v
           python3 -B integration/test_gait.py -v
+          python3 -B integration/test_match_pause.py -v
           python3 -B integration/test_player_movement.py -v
           PYTHONPATH=ci:integration python3 -B integration/test_cityworld.py -v
           python3 -B -m performance.ci.test_soak_windows -v
@@ -537,6 +539,58 @@ jobs:
           path: |
             evidence/player-pacing-${{ matrix.role }}/steps.log
             evidence/player-pacing-${{ matrix.role }}/frames/*.png
+          retention-days: 14
+          if-no-files-found: error
+  match-pause:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[match-pause]') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]') &&
+      !contains(github.event.head_commit.message, '[packaged-soak]') &&
+      !contains(github.event.head_commit.message, '[packaged-preflight]') &&
+      !contains(github.event.head_commit.message, '[player-pacing]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [standalone, mods]
+        role: [NATO, EDC]
+    env:
+      BA_MATCH_PAUSE: ${{ matrix.role }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Verify pinned client dependencies
+        if: matrix.profile == 'mods'
+        run: bash ci/mods.sh
+      - name: Pause and resume the same Survival battle with Escape
+        id: exercise
+        run: bash main/hosted-match-pause.sh "${{ matrix.profile }}"
+      - name: Report bounded startup diagnostics on client failure
+        if: failure() && steps.exercise.outcome == 'failure'
+        run: python3 -B integration/client_failure.py
+      - name: Reconcile active play, paused samples and resumed combat
+        run: python3 -B integration/match_pause.py "${{ matrix.profile }}" "${{ matrix.role }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: match-pause-${{ matrix.profile }}-${{ matrix.role }}-${{ github.run_attempt }}
+          path: |
+            evidence/match-pause-${{ matrix.profile }}-${{ matrix.role }}/steps.log
+            evidence/match-pause-${{ matrix.profile }}-${{ matrix.role }}/frames/${{ matrix.role }}-*.png
+            evidence/match-pause-${{ matrix.profile }}-${{ matrix.role }}/index.json
           retention-days: 14
           if-no-files-found: error
   gait:
