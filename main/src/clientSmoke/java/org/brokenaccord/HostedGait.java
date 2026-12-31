@@ -428,6 +428,8 @@ public final class HostedGait {
     private final boolean compareFire = "rifle".equals(System.getenv("BA_GAIT_LOADOUT"));
     private boolean fireControl;
     private int fireBefore, fireAfter, fireHands, sampledOn, sampledOff;
+    private int validHolds, returnedHolds;
+    private HostedRifleHold hold;
     private float[] anchor;
     private Outcome fireOutcome;
 
@@ -470,12 +472,34 @@ public final class HostedGait {
     private final RiflemanRenderer.Probe armObserver = new RiflemanRenderer.Probe() {
         @Override public void sample(Pillager actor, ModelPart root, RiflemanRenderer.Stage stage, Outcome outcome,
                                      boolean reduced) {
+            if (stage == RiflemanRenderer.Stage.RESTORED && hold != null) {
+                // Validate gait against the post-hold pivots before returning the arms to vanilla.
+                try {
+                    HostedGait.this.sample(actor, root, stage, outcome, reduced);
+                } finally {
+                    var current = hold;
+                    hold = null;
+                    if (current.restore()) returnedHolds++;
+                    else counts.get(Phase.FIRE).bad++;
+                }
+                return;
+            }
+            if (fireSubject(actor) && stage == RiflemanRenderer.Stage.BEFORE) {
+                if (hold != null) {
+                    hold.restore();
+                    counts.get(Phase.FIRE).bad++;
+                }
+                hold = new HostedRifleHold(actor, root, 1000 + sequence, fireControl);
+                if (hold.apply()) validHolds++;
+                else counts.get(Phase.FIRE).bad++;
+            }
             if (fireSubject(actor) && (stage == RiflemanRenderer.Stage.BEFORE || stage == RiflemanRenderer.Stage.AFTER))
                 fireSample(actor, root, stage, outcome);
             HostedGait.this.sample(actor, root, stage, outcome, reduced);
         }
 
-        @Override public boolean vanillaControl(Pillager actor) { return fireControl && fireSubject(actor); }
+        // The control skips only the TaCZ call. Gait stays on for both.
+        @Override public boolean vanillaControl(Pillager actor) { return false; }
 
         @Override public void hand(Pillager actor, net.minecraft.world.entity.HumanoidArm arm,
                                    com.mojang.blaze3d.vertex.PoseStack poses) {
@@ -550,7 +574,7 @@ public final class HostedGait {
         if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_SKY) {
             frame = shot;
             fireControl = (counts.get(Phase.FIRE).frames & 1) == 1;
-            fireBefore = fireAfter = fireHands = 0;
+            fireBefore = fireAfter = fireHands = validHolds = returnedHolds = 0;
             fireOutcome = null;
             anchor = null;
         }
@@ -580,7 +604,8 @@ public final class HostedGait {
             if (same) c.present++;
             if (compareFire && s.phase == Phase.FIRE) {
                 boolean paired = same && fireBefore > 0 && fireBefore == fireAfter && fireHands > 0
-                        && fireOutcome == (fireControl ? Outcome.VANILLA_STATE : Outcome.APPLIED);
+                        && validHolds == fireBefore && returnedHolds == fireBefore && hold == null
+                        && fireOutcome == Outcome.APPLIED;
                 if (paired) {
                     if (fireControl) sampledOff++;
                     else sampledOn++;

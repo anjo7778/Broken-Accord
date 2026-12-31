@@ -1,7 +1,7 @@
 name: Broken Accord client trial
 on:
   push:
-    branches: [test/client-fire-arm-3e4527b-r1]
+    branches: [test/client-fire-hold-d184b3b-r1]
 permissions:
   contents: read
 concurrency:
@@ -10,7 +10,7 @@ concurrency:
 jobs:
   gait:
     if: >-
-      github.ref == 'refs/heads/test/client-fire-arm-3e4527b-r1' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/test/client-fire-hold-d184b3b-r1' && github.event_name == 'push' &&
       (contains(github.event.head_commit.message, '[gait]') ||
        contains(github.event.head_commit.message, '[gait-rifle]') ||
        contains(github.event.head_commit.message, '[gait-fresh]')) &&
