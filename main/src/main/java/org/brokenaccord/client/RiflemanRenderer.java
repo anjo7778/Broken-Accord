@@ -21,6 +21,8 @@ public final class RiflemanRenderer extends PillagerRenderer {
     public enum Stage { VANILLA, BEFORE, AFTER, RESTORED }
     public interface Probe {
         void sample(Pillager actor, ModelPart root, Stage stage, Outcome outcome, boolean reducedMotion);
+        default boolean vanillaControl(Pillager actor) { return false; }
+        default void hand(Pillager actor, net.minecraft.world.entity.HumanoidArm arm, PoseStack poses) {}
     }
 
     private static Probe observer;
@@ -64,12 +66,14 @@ public final class RiflemanRenderer extends PillagerRenderer {
             return;
         }
         model = stride;
+        stride.subject = actor;
         stride.partial = partial;
         stride.outcome = null;
         try {
             super.render(actor, yaw, partial, poses, buffers, light);
         } finally {
             model = previous;
+            stride.subject = null;
             stride.motion.restore();
             if (observer != null) observer.sample(actor, stride.root(), Stage.RESTORED, stride.outcome, stride.reduced);
         }
@@ -77,18 +81,26 @@ public final class RiflemanRenderer extends PillagerRenderer {
 
     private static final class StrideModel extends IllagerModel<Pillager> {
         final PillagerLocomotion motion = new PillagerLocomotion(this, RiflemanRenderer::owned);
+        Pillager subject;
         float partial;
         boolean reduced;
         Outcome outcome;
 
         StrideModel(ModelPart root) { super(root); }
 
+        // Hosted comparison only. Observe the hand transform used by the actual item layer.
+        @Override public void translateToHand(net.minecraft.world.entity.HumanoidArm arm, PoseStack poses) {
+            super.translateToHand(arm, poses);
+            if (observer != null && subject != null) observer.hand(subject, arm, poses);
+        }
+
         @Override public void setupAnim(Pillager actor, float swing, float strength, float age, float yaw, float pitch) {
             motion.restore();
             super.setupAnim(actor, swing, strength, age, yaw, pitch);
             reduced = BattleUi.reducedMotion();
             if (observer != null) observer.sample(actor, root(), Stage.BEFORE, null, reduced);
-            outcome = motion.apply(actor, partial, reduced);
+            outcome = observer != null && observer.vanillaControl(actor)
+                    ? Outcome.VANILLA_STATE : motion.apply(actor, partial, reduced);
             if (observer != null) observer.sample(actor, root(), Stage.AFTER, outcome, reduced);
         }
     }

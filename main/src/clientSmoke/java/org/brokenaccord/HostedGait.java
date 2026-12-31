@@ -134,7 +134,7 @@ public final class HostedGait {
         previousGui = mc.options.hideGui;
         mc.options.hideGui = true;
         for (var phase : Phase.values()) counts.put(phase, new Counts());
-        RiflemanRenderer.observe(this::sample);
+        RiflemanRenderer.observe(armObserver);
         NeoForge.EVENT_BUS.register(this);
     }
 
@@ -423,6 +423,71 @@ public final class HostedGait {
             counts.get(s.phase).post++;
     }
 
+    // Only the TaCZ-only comparison alternates adjacent FIRE draws. All other phases retain
+    // their original behavior and casualty gate, including during renderer bypass.
+    private final boolean compareFire = "rifle".equals(System.getenv("BA_GAIT_LOADOUT"));
+    private boolean fireControl;
+    private int fireBefore, fireAfter, fireHands, sampledOn, sampledOff;
+    private float[] anchor;
+    private Outcome fireOutcome;
+
+    private boolean fireSubject(Pillager actor) {
+        return compareFire && frame != null && frame.phase == Phase.FIRE && frame.age >= 8
+                && counts.get(Phase.FIRE).frames < 4 && actor.getId() == frame.id && actor.getUUID().equals(frame.uuid);
+    }
+
+    private static float[] orientation(com.mojang.blaze3d.vertex.PoseStack poses) {
+        var m = poses.last().pose();
+        return new float[] {m.m00(), m.m01(), m.m02(), m.m10(), m.m11(), m.m12(), m.m20(), m.m21(), m.m22()};
+    }
+
+    private static float[] armBasis(Pillager actor, ModelPart root) {
+        var local = new com.mojang.blaze3d.vertex.PoseStack();
+        root.getChild(actor.getMainArm() == net.minecraft.world.entity.HumanoidArm.LEFT ? "left_arm" : "right_arm")
+                .translateAndRotate(local);
+        return orientation(local);
+    }
+
+    private static String vector(float[] values) {
+        return Arrays.toString(values).replace(" ", "");
+    }
+
+    private void fireSample(Pillager actor, ModelPart root, RiflemanRenderer.Stage stage, Outcome result) {
+        float[] local = armBasis(actor, root);
+        if (stage == RiflemanRenderer.Stage.BEFORE) {
+            fireBefore++;
+            anchor = local;
+        } else {
+            fireAfter++;
+            fireOutcome = result;
+            if (!Arrays.equals(anchor, local)) counts.get(Phase.FIRE).bad++;
+        }
+        BrokenAccord.LOG.info("BA_CLIENT AIM stage={} control={} seq={} uuid={} age={} tick={} hand={} item={} pose={} rotations={} localBasis={} outcome={}",
+                stage, fireControl, 1000 + sequence, frame.uuid, frame.age, actor.tickCount, actor.getMainArm(),
+                actor.getMainHandItem().getItem(), actor.getArmPose(), vector(pair(root, "arm")), vector(local), result);
+    }
+
+    private final RiflemanRenderer.Probe armObserver = new RiflemanRenderer.Probe() {
+        @Override public void sample(Pillager actor, ModelPart root, RiflemanRenderer.Stage stage, Outcome outcome,
+                                     boolean reduced) {
+            if (fireSubject(actor) && (stage == RiflemanRenderer.Stage.BEFORE || stage == RiflemanRenderer.Stage.AFTER))
+                fireSample(actor, root, stage, outcome);
+            HostedGait.this.sample(actor, root, stage, outcome, reduced);
+        }
+
+        @Override public boolean vanillaControl(Pillager actor) { return fireControl && fireSubject(actor); }
+
+        @Override public void hand(Pillager actor, net.minecraft.world.entity.HumanoidArm arm,
+                                   com.mojang.blaze3d.vertex.PoseStack poses) {
+            if (!fireSubject(actor) || arm != actor.getMainArm() || actor.getMainHandItem().isEmpty()) return;
+            float[] transform = orientation(poses);
+            for (float n : transform) if (!Float.isFinite(n)) counts.get(Phase.FIRE).bad++;
+            fireHands++;
+            BrokenAccord.LOG.info("BA_CLIENT AIM stage=HAND control={} seq={} uuid={} age={} hand={} drawBasis={}",
+                    fireControl, 1000 + sequence, frame.uuid, frame.age, arm, vector(transform));
+        }
+    };
+
     private void sample(Pillager actor, ModelPart root, RiflemanRenderer.Stage stage, Outcome result, boolean reduced) {
         Shot s = frame;
         if (s == null || actor.getId() != s.id || !actor.getUUID().equals(s.uuid)) return;
@@ -482,7 +547,13 @@ public final class HostedGait {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void capture(RenderLevelStageEvent event) {
-        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_SKY) frame = shot;
+        if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_SKY) {
+            frame = shot;
+            fireControl = (counts.get(Phase.FIRE).frames & 1) == 1;
+            fireBefore = fireAfter = fireHands = 0;
+            fireOutcome = null;
+            anchor = null;
+        }
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_LEVEL || failed != null || done) return;
         Shot s = frame;
         if (s == null) return;
@@ -507,6 +578,16 @@ public final class HostedGait {
             var entity = mc.level.getEntity(s.id);
             boolean same = entity instanceof Pillager && s.uuid.equals(entity.getUUID());
             if (same) c.present++;
+            if (compareFire && s.phase == Phase.FIRE) {
+                boolean paired = same && fireBefore > 0 && fireBefore == fireAfter && fireHands > 0
+                        && fireOutcome == (fireControl ? Outcome.VANILLA_STATE : Outcome.APPLIED);
+                if (paired) {
+                    if (fireControl) sampledOff++;
+                    else sampledOn++;
+                }
+                BrokenAccord.LOG.info("BA_CLIENT AIM file={} uuid={} age={} control={} before={} after={} hands={} paired={}",
+                        name, s.uuid, s.age, fireControl, fireBefore, fireAfter, fireHands, paired);
+            }
             BrokenAccord.LOG.info("BA_CLIENT GAIT FRAME file={} uuid={} same={} travel={} draws={} applied={} restored={} sprint={} crouch={} vanilla={} elapsedMs={}",
                     name, s.uuid, same, s.travel, c.draws, c.applied, c.restored, c.sprint, c.crouch,
                     c.vanilla, (time - c.first) / 1000000);
@@ -558,6 +639,10 @@ public final class HostedGait {
         check(profileVerified, "gait animation settings and ragdoll capability");
         check(casualtyVerified, "gait casualty");
         check(valid, "pose, identity or restore evidence");
+        if (compareFire) {
+            BrokenAccord.LOG.info("BA_CLIENT AIM summary on={} off={} visual=REVIEW_REQUIRED", sampledOn, sampledOff);
+            check(sampledOn == 2 && sampledOff == 2, "missing paired FIRE draws or held-item hand callbacks");
+        }
         detach(mc);
         return true;
     }
