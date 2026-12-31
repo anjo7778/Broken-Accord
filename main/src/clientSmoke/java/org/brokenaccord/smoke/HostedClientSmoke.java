@@ -33,6 +33,10 @@ import org.brokenaccord.BrokenAccord;
 import org.brokenaccord.HostedIsolatedScene;
 import org.brokenaccord.HostedShotScene;
 import org.brokenaccord.client.BattleClient;
+import org.brokenaccord.client.BattleMap;
+import org.brokenaccord.client.mapview.MapLayout;
+import org.brokenaccord.tacmap.LocalPlayer;
+import org.brokenaccord.tacmap.TacticalMap;
 import org.brokenaccord.smoke.accessibility.HostedMenuChecks;
 import org.brokenaccord.smoke.gunplay.HostedGunplayChecks;
 import org.brokenaccord.smoke.player.HostedPlayerChecks;
@@ -57,6 +61,8 @@ public final class HostedClientSmoke {
     private static final Role[] ROLES = { Role.NATO, Role.EDC, Role.SPECTATE };
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
     private static final HostedMenuChecks ACCESS = new HostedMenuChecks();
+    private static final BattleMap MAP = new BattleMap();
+    private static int mapDeployments, mapRespawns, mapStops;
     private static final HostedPlayerChecks PLAYER = new HostedPlayerChecks();
     private static final HostedGunplayChecks GUNPLAY = new HostedGunplayChecks();
     private static final HostedProjectileChecks HIT = new HostedProjectileChecks();
@@ -222,6 +228,7 @@ public final class HostedClientSmoke {
                 int expected = role == Role.SPECTATE ? 0 : 2;
                 require(initialFree - view.freeSlots() == expected, "Unexpected issued slots " + view.freeSlots());
                 if (expected > 0 && !kitVisible(mc)) return;
+                checkMap(mc, view);
                 if (run == 0) ACCESS.accepted();
                 LOG.info("BA_CLIENT role={} sector={} issuedSlots={} pausedSetup=true", role, view.objective().sector(), expected);
                 capture(mc);
@@ -244,6 +251,7 @@ public final class HostedClientSmoke {
                 if (view == null) return;
                 require(view.stage() == Stage.ACTIVE && view.role() == role && view.allows(Action.REDEPLOY)
                         && !view.allows(Action.SUPPLY), "Lost the respawned role or kit");
+                checkMap(mc, view);
                 // Kit checks require untouched stacks. Only fire once those checks finish.
                 if (GUNPLAY.applies(role)) {
                     shotView = view;
@@ -366,6 +374,7 @@ public final class HostedClientSmoke {
                     mc.stop();
                     return;
                 }
+                checkMap(mc, view);
                 if (++run < ROLES.length) {
                     KeyMapping.click(menu.getDefaultKey());
                     next(Step.SETUP);
@@ -549,6 +558,8 @@ public final class HostedClientSmoke {
                 capture(mc);
                 step = Step.DONE;
                 LOG.info("BA_CLIENT NAVIGATION PASS savedWorld=true stopped=true standardTitle=true restoredTitle=true");
+                require(mapDeployments == 3 && mapRespawns == 2 && mapStops == 3, "Incomplete map observations");
+                LOG.info("BA_CLIENT MAP PASS deployments=3 respawns=2 stops=3 rendered=false");
                 LOG.info("BA_CLIENT PASS compat={} roles=NATO,EDC,HUD stops=3", MODS);
                 mc.stop();
             }
@@ -677,6 +688,40 @@ public final class HostedClientSmoke {
             }
         }
         return weapons == run + 1 && supplies == run + 1;
+    }
+
+    // Exercise real accepted snapshots without adding a panel or changing any image gate.
+    private static void checkMap(Minecraft mc, View view) {
+        long now = Util.getMillis();
+        MAP.observe(view, now);
+        var player = mc.player;
+        require(player != null, "Map has no local player");
+        var local = new LocalPlayer(player.getX(), player.getY(), player.getZ(), player.getYRot());
+        var area = MapLayout.topRight(320, 240).orElseThrow().map();
+        var next = MAP.frame(player.level().dimension().location().toString(), area, local, now, false);
+        if (step == Step.STOPPED) {
+            require(next.isEmpty(), "Map retained a stopped battle");
+            mapStops++;
+            return;
+        }
+        var frame = next.orElseThrow();
+        var state = frame.state();
+        int n = state.currentSector();
+        var marks = frame.projection().objectives(n);
+        var anchor = view.route().get(n - 1);
+        var mark = marks.get(n - 1);
+        require(view.role() == ROLES[run] && marks.size() == view.objective().count()
+                && n == view.objective().sector() && state.inside() == view.objective().inside()
+                && mark.state() == TacticalMap.State.CURRENT && !mark.center().clipped()
+                && mark.center().equals(frame.projection().project(anchor.x() + 0.5, anchor.z() + 0.5))
+                && state.player().orElseThrow().equals(local) && state.regroup().isPresent(),
+                "Map disagrees with the current deployment");
+        if (step == Step.ACTIVE) {
+            require(state.cue().isEmpty() && !state.regrouping(), "Map carried a cue into a new deployment");
+            mapDeployments++;
+        } else if (step == Step.REJOINED) {
+            mapRespawns++;
+        }
     }
 
     private static View read() {

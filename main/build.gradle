@@ -48,6 +48,29 @@ if (smoke) {
 }
 
 def expectParallel = providers.gradleProperty('expectPerformance').getOrElse('false')
+// Optional fifth GameTest, in its own hosted job with the two pinned mods.
+// No TaCZ compile dependency or extra test discovery on the ordinary matrix.
+def reloadTrial = providers.gradleProperty('baBotReloadTrial').isPresent()
+def reloadHome = null
+if (reloadTrial) {
+    def root = System.getenv('RUNNER_TEMP')
+    def folder = System.getenv('BA_RELOAD_HOME')
+    if (smoke || profile || mapPreview || expectParallel != 'false' || !compatDir.isPresent() ||
+            !root || !folder || System.getenv('GITHUB_ACTIONS') != 'true' ||
+            System.getenv('RUNNER_ENVIRONMENT') != 'github-hosted' || System.getenv('RUNNER_OS') != 'Linux') {
+        throw new GradleException('Use the standalone GitHub-hosted Linux bot reload launcher with pinned mods')
+    }
+    reloadHome = file(folder).canonicalFile
+    def compat = file(compatDir.get()).canonicalFile
+    if (reloadHome.parentFile != file(root).canonicalFile || !(reloadHome.name ==~ /ba-reload-[A-Za-z0-9]+/) ||
+            !reloadHome.isDirectory() || new File(reloadHome, 'game').exists() ||
+            compat != new File(file(root).canonicalFile, 'compat') ||
+            !new File(compat, 'tacz.jar').isFile() || !new File(compat, 'gore.jar').isFile()) {
+        throw new GradleException('Expected fresh bot reload home and pinned compatibility directory')
+    }
+    sourceSets.main.java.srcDir 'src/botReloadTrial/java'
+    dependencies { compileOnly files(new File(compat, 'tacz.jar')) }
+}
 neoForge {
     version = '21.1.262'
     runs {
@@ -71,6 +94,10 @@ neoForge {
         // Headless internal regression check for the single-player simulation.
         gameTestServer {
             type = 'gameTestServer'
+            if (reloadTrial) {
+                gameDirectory = new File(reloadHome, 'game')
+                systemProperty 'brokenaccord.botReloadTrial', 'true'
+            }
             systemProperty 'neoforge.enabledGameTestNamespaces', 'brokenaccord'
             systemProperty 'brokenaccord.expectCompat', compatDir.isPresent().toString()
             systemProperty 'brokenaccord.expectPerformance', expectParallel
@@ -205,4 +232,5 @@ tasks.named('processResources') {
 tasks.named('jar') {
     exclude 'org/brokenaccord/smoke/**', 'org/brokenaccord/HostedShotScene*.class', 'org/brokenaccord/HostedIsolatedScene*.class'
     exclude 'org/brokenaccord/BattleGameTest*.class', 'data/brokenaccord/structure/arena.nbt'
+    exclude 'org/brokenaccord/HostedBotReload*.class'
 }

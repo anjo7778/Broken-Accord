@@ -129,12 +129,12 @@ public final class HostedMapPreview {
         BattlefieldPlan route = new BattlefieldPlan("Route", "preview:map", bounds, List.of(first, next));
         var rows = new ArrayList<Sample>();
         rows.add(new Sample("01-route", 4, false, route.remove(1), MapState.preview(), false,
-                "Route: 1 sectors", ""));
+                "Route: 1 sector", ""));
         SectorCues cues = new SectorCues();
         require(cues.observe(1, 2, false, 0).isEmpty(), "join");
         rows.add(new Sample("02-approach", 4, false, route,
                 state(route, 1, new LocalPlayer(-23.75, 64, 0.5, 180), cues, 0, false, false),
-                false, "1/2 Checkpoint", "Zone: E, 19 blocks"));
+                false, "1/2 Checkpoint", "Zone edge: E, 19 blocks"));
 
         require(cues.observe(2, 2, false, 1000).orElseThrow().from() == 1, "transition");
         LocalPlayer walking = new LocalPlayer(-12.5, 64, 0.5, -90);
@@ -146,12 +146,12 @@ public final class HostedMapPreview {
             MapState state = state(route, 2, walking, cues, time, reduced, false);
             require(state.cue().isPresent() != expired && state.regrouping(), "cue-lifetime");
             rows.add(new Sample(id, 4, false, route, state, false,
-                    expired ? "2/2 Village" : "New: 2 Village", "Regroup: E, 39 blocks"));
+                    expired ? "2/2 Village" : "New: 2 Village", "Regroup: E, 39 to edge"));
         }
         // Exact 3:4:5 diagonal, forcing compact text and a hollow south-facing marker.
         rows.add(new Sample("08-corner", 4, false, route,
                 state(route, 2, new LocalPlayer(600032.5, 64, 800000.5, 0), cues, 6100, false, false),
-                true, "2/2 Village", "NW 999994"));
+                true, "2/2 Village", "Edge NW 999994"));
         rows.add(new Sample("09-above", 4, false, route,
                 state(route, 2, new LocalPlayer(32.5, 57, 0.5, 90), cues, 6200, false, false),
                 false, "2/2 Village", "Zone: 7 blocks above"));
@@ -172,7 +172,7 @@ public final class HostedMapPreview {
         require(cues.observe(11, 12, false, 0).isEmpty(), "reset");
         rows.add(new Sample("12-expanded", 2, true, twelve,
                 state(twelve, 11, new LocalPlayer(0.5, 64, 32.5, 180), cues, 0, false, false),
-                false, "11/12 Point 11", "Zone: E, 10 blocks"));
+                false, "11/12 Point 11", "Zone edge: E, 10 blocks"));
         return List.copyOf(rows);
     }
 
@@ -185,12 +185,18 @@ public final class HostedMapPreview {
     private static final class Preview extends Screen {
         private final Sample sample;
         private final TacticalMapPanel panel;
+        private final TacticalMapPanel crowded;
         private int renders;
 
         Preview(Sample sample, TacticalMapPanel panel) {
             super(Component.literal("Synthetic map preview"));
             this.sample = sample;
             this.panel = panel;
+            // Preserve the expanded approach and add a second view of arrival on the same frame.
+            if (sample.expanded) {
+                MapLayout small = MapLayout.fit(192, 6, 324, 160).orElseThrow();
+                crowded = new TacticalMapPanel(small, new TacticalMap(sample.plan, small.map()));
+            } else crowded = null;
         }
 
         @Override
@@ -206,6 +212,12 @@ public final class HostedMapPreview {
             g.enableScissor(164, 0, width, height);
             try {
                 panel.render(g, font, sample.state);
+                if (crowded != null) {
+                    // Facing north at point 11, with points 10 and 12 close on either side.
+                    crowded.render(g, font, state(sample.plan, 11, new LocalPlayer(16.5, 64, 32.5, 180),
+                            new SectorCues(), 0, false, true));
+                    g.drawString(font, "Arrival at point 11", 196, 168, 0xFF81DACB, false);
+                }
                 // Only the right half can survive if the panel restored our scissor.
                 g.fill(158, 18, 170, 24, 0xFF38D9BC);
             } finally {

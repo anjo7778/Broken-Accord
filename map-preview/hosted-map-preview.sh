@@ -45,6 +45,6 @@ fi
 
 java -Djava.awt.headless=true map-preview/MapPreviewReview.java "$out" | tee "$BA_CLIENT_HOME/review.log"
 [[ $(grep -c '^BA_MAP_PREVIEW ' "$BA_CLIENT_HOME/review.log") == 12 ]]
-grep -E '^BA_MAP_CHECK PASS synthetic=true frames=12 labels=24 scissors=12 corner=true ringPixels=[0-9]+/[0-9]+/[0-9]+ review=pending$' \
+grep -E '^BA_MAP_CHECK PASS synthetic=true frames=12 labels=24 scissors=12 corner=true overlaps=4 ringPixels=[0-9]+/[0-9]+/[0-9]+ review=pending$' \
   "$BA_CLIENT_HOME/review.log" >> "$out/steps.log"
 echo 'Synthetic tactical map checks passed. Main visual review pending. No gameplay tested.' >> "$GITHUB_STEP_SUMMARY"

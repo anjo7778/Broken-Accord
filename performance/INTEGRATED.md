@@ -179,6 +179,21 @@ The observer reads the configured frame cap, VSync, render distance, simulation 
 
 The report includes raw longest tick and frame intervals in milliseconds, plus counts strictly above 50 ms. This threshold tracks long stalls and the simulation deadline. A 164 Hz display needs much shorter frame intervals. Review percentiles and 1% lows even if the long-frame count is zero. The longest observations retain durations beyond the histogram limit. Inspect `firstFrameGapMs` and `lastFrameGapMs` for stalls at the edges of the sample. They are partial intervals outside the complete frame-to-frame distribution.
 
+## Packaged timing diagnostic
+
+For GitHub-hosted Actions only, from the repository root. The first command runs four synthetic cases alongside the existing soak fixtures. The second is an optional read-only follow-up in the same job after the combined full launcher and validator have succeeded.
+
+```sh
+python3 -B -m performance.ci.test_soak_windows -v
+python3 -B -m performance.ci.soak_windows evidence/soak-combined-full records
+```
+
+The diagnostic requires a successful full receipt for this attempt, checks the build records and repeats the existing trace validation. It compares the computed summary with the receipt. The receipt covers aggregate values, not the individual timing observations. Use the original trace directly in that job. Keep the validator and its exit status authoritative.
+
+Read ticks and frame intervals separately. For each, the JSON identifies the first worst window, including match, role, position in the round, whether the round followed a reopen and sampled heap. It counts windows whose p95 exceeded 50 ms by role and by first, interior, last or sole window. The longest consecutive run resets at a round boundary. These are counts of windows with different lengths and sample counts. Roles can have very different play time. A spike in the first window does not establish what caused it.
+
+For a window with N observations, the recorder uses the nearest rank at 95% and rounds durations up to tenths of a millisecond. If its p95 exceeds 50 ms, at least floor(N / 20) + 1 observations exceed 50 ms. Otherwise at most floor(N / 20) do. The report sums those lower and upper bounds across windows without averaging percentiles. A full-run p95, exact stall count and 1% low cannot be recovered from this trace. Use the separate integrated comparisons for M3.
+
 ## Reading the evidence
 
 - `tickP95Ms` measures integrated ServerTickEvent Pre to Post. `frameIntervalP95Ms` measures elapsed time between client render starts, including pacing and stalls. This is a frame interval, not GPU execution time. Both use 0.1 ms bins capped at 10 seconds. A paused window is unusable.

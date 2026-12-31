@@ -6,6 +6,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 import verify
+from bot_reload import reconcile
 from client_failure import soak_errors, summarize
 from replay import describe, matched
 
@@ -19,12 +20,14 @@ COMBINED = (
     "edcPlayerSeconds=0 spectatorSeconds=0 watcherSeconds=0"
 )
 LIVE = """PASS targeting geometry, lifecycle
+PASS targeting tick wrap, recursive drain, callback failure and batch replacement
 PASS indexed ranking, pressure
 PASS grid pruning against sorted oracle, 12 layouts and 1/2/3 candidates
 PASS redeployment timing, identity, continuity and world recovery
 PASS frozen timing boundary and first roster fault
 PASS casualty-only slot and world recovery
 BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2
+BA_VISIBILITY PASS positiveLive=true negativeCached=true directed=true moved=true invalidated=true expired=true
 BA_VALIDATION passed {workers=2, candidates=1, grid=0, adaptive=0, completed=4, applied=2, invalidated=6, invalidSeeker=1, invalidTarget=1, outsideRange=2, predicateVeto=2, alternateApplied=0, pending=0, expired=0, failed=0}
 BA_SYNC rounds=20
 live sync_ticks=20 async_ticks=21 sync_p95_us=12 async_p95_us=14 mismatches=0 stats={workers=2, candidates=1, grid=0, adaptive=0, invalidated=6, completed=24, pending=0, applied=3202, expired=0, failed=0, invalidSeeker=1, invalidTarget=1, outsideRange=2, predicateVeto=2, alternateApplied=0}
@@ -176,6 +179,30 @@ class EvidenceTests(unittest.TestCase):
                                       "api.entity.IGunOperator": None, "entity.EntityKineticBullet": []})
             self.assertEqual(javap.call_count, 2)
 
+    def test_bot_reload_summaries(self):
+        guns = ("tacz:m4a1", "tacz:ak47")
+        cycles = [f"BA_BOT_CYCLE gun={gun} cycle={n} rounds={amount} ticks=12 shots={shots}"
+                  for n, amount, shots in ((1, 2, 1), (2, 30, 32), (3, 3, 62)) for gun in guns]
+        traces = [f"BA_BOT_TRACE gun={gun} ticks=100 shots=65 native=3 conserved=true" for gun in guns]
+        steps = "\n".join([*cycles, "BA_BOT_RELOAD PASS guns=2 shots=130 requests=6 completed=6 resupplies=0 quiet=20",
+                            *traces, "BA_BOT_CHECK PASS synthetic=true rifles=2 cycles=6"])
+        # The launcher's independent inventory validator owns per-tick values.
+        observations = ""
+        for tick in range(100):
+            completed, offset = divmod(tick, 25)
+            pending = completed < 3 and offset >= 13
+            phase = "RELOADING" if pending else "READY"
+            for gun in guns:
+                observations += (f"BA_BOT_ROW {gun} {tick} 0 0 0 false {phase} 0 "
+                                 f"{completed + int(pending)} {completed}\n")
+        self.assertEqual(reconcile(steps, observations), 100)
+        for old, new in ((cycles[0], cycles[1]), (traces[1], traces[0]), ("rounds=30", "rounds=3"),
+                         ("ticks=100", "ticks=99"), ("ticks=12", "ticks=11"), ("PASS", "FAIL")):
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                reconcile(steps.replace(old, new), observations)
+        with self.assertRaises(ValueError):
+            reconcile(steps, observations.split("\n", 1)[1])
+
     def test_smoke_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp)
@@ -204,7 +231,7 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):
                     verify.smoke_outputs(build)
                 leaked.rmdir()
-                for scene in ("HostedShotScene", "HostedIsolatedScene"):
+                for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedBotReload"):
                     nested = leaked.parent / f"{scene}$Placement.class"
                     nested.touch()
                     with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):
@@ -300,6 +327,10 @@ class EvidenceTests(unittest.TestCase):
                             (LIVE.replace("invalidated=6", "invalidated=0"), ACTIVE),
                             (LIVE.replace("invalidSeeker=1", "invalidSeeker=2", 1), ACTIVE),
                             (LIVE.replace("PASS redeployment", "SKIP redeployment"), ACTIVE),
+                            (LIVE.replace("PASS targeting tick wrap", "SKIP targeting tick wrap"), ACTIVE),
+                            (LIVE.replace("BA_VISIBILITY", "SKIP_VISIBILITY"), ACTIVE),
+                            (LIVE.replace("expired=true", "expired=false"), ACTIVE),
+                            (LIVE + "BA_VISIBILITY PASS\n", ACTIVE),
                             (LIVE.replace("PASS grid pruning", "SKIP grid pruning"), ACTIVE),
                             (LIVE.replace("PASS frozen", "SKIP frozen"), ACTIVE),
                             (LIVE.replace("PASS casualty-only", "SKIP casualty-only"), ACTIVE),
@@ -324,6 +355,15 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(field=old), self.assertRaises(ValueError):
                 verify.targeting_trial(log.replace(old, new), marker, ranked=True)
 
+    def test_map_labels(self):
+        import json
+        labels = json.loads(Path("main/src/main/resources/assets/brokenaccord/lang/en_us.json").read_bytes())
+        verify.map_labels(labels)
+        for key, value in (("route_one", None), ("edge_short", ""), ("sector", "%s/%s"),
+                           ("edge_compact", "Edge %s"), ("unknown", "%s")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "map label"):
+                verify.map_labels({**labels, "brokenaccord.mapview." + key: value})
+
     def test_junit_classes(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -332,7 +372,14 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 174)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 224)
+            for cls in ("pathrecovery.PathRecoveryTest", "editorpreview.EditorPreviewServiceTest", "client.BattleMapTest"):
+                suite = directory / f"TEST-{cls}.xml"
+                complete = suite.read_text()
+                suite.write_text(complete.replace('name="1"', 'name="0"'))
+                with self.assertRaisesRegex(ValueError, cls):
+                    verify.junit(directory)
+                suite.write_text(complete)
             cues = directory / "TEST-tacmap.SectorCuesTest.xml"
             original = cues.read_text()
             cues.write_text(original.replace('name="9"', 'name="8"'))

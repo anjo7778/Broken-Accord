@@ -43,6 +43,18 @@ The example callbacks are presentation responsibilities. Use the actual Reply re
 | LEAVE | Unenlist or stop watching. The battle continues. |
 | END | Require explicit end confirmation in the UI. Stop the battle, retain the plan, and return to the world. Minecraft Save and Quit stays available. |
 
+## Tactical map adapter for 0.2
+
+[BattleMap](src/main/java/org/brokenaccord/client/BattleMap.java) prepares a projection and a [MapState](src/main/java/org/brokenaccord/client/mapview/MapState.java) from an accepted menu view. Only the hosted client driver exercises it so far. The 0.1 HUD remains unchanged.
+
+On the render thread call `observe(view, nowMillis)` once per accepted, ordered view. A front change starts the five-second cue. Regrouping continues until the server first reports arrival. A spectator sees the new front without a regroup order. A brief unavailable view hides the previous position until a fresh one arrives. Setup, results, leaving the battle and replacing the route reset the cue. Call `clear()` on world exit even when the new world has the same dimension ID. A replay of the very same route could otherwise look like an advance if all intervening result and setup snapshots were missed.
+
+For each visible frame supply the current dimension, `MapLayout.map()`, the local player’s feet and yaw, the same millisecond clock and the reduced-motion setting to `frame`. Suppress the panel if the frame is absent, the HUD is off or the debug screen is open. Rebuild the panel on projection or layout changes. Do not add another polling loop. The derived bounds use the outermost route anchors and the demo’s 32-block horizontal margin. These bounds only control map scale. The adapter receives no soldier list, targeting data or deployment grids.
+
+The HUD shows the server’s rounded-up 3D distance to the sector center. The map reports a horizontal distance to the **edge**. At the first anchor on flat terrain the second anchor is 32 blocks away and its six-block zone begins 26 blocks away. A player directly above it can still be outside because capture permits a vertical difference of at most four blocks. Only the server’s `inside` flag establishes arrival.
+
+The hosted driver requires `BA_CLIENT MAP PASS deployments=3 respawns=2 stops=3 rendered=false` after exercising three roles, both player respawns and all three manual stops. These checks use actual menu replies and local poses with a 320×240 layout. The separate synthetic renderer job uses controlled snapshots. Both checks leave the live overlay and an on-foot transition between sectors for a later graphical trial.
+
 ## GitHub-hosted graphical check
 
 The [driver](src/clientSmoke/java/org/brokenaccord/smoke/HostedClientSmoke.java) uses a physical-client [NeoForge event subscriber](https://docs.neoforged.net/docs/1.21.1/concepts/events/). Normal builds type-check it with the game classpath in a separate `compileClientSmoke` task under `check`. Its output is excluded from the gameplay jar and the Jupiter runtime. The [ModDevGradle client run](https://github.com/neoforged/ModDevGradle#runs) uses a fresh game directory only when explicitly enabled in Actions.

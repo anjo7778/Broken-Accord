@@ -26,9 +26,11 @@ JUNIT_MINIMUMS = {
     "battlefield.SpawnPreviewTest": 4, "infantry.InfantryTacticsTest": 14,
     "infantry.SquadOrdersTest": 6,
     "client.editor.BattlefieldDraftTest": 10,
+    "client.BattleMapTest": 9, "editorpreview.EditorPreviewServiceTest": 20,
     "village.VillageBlueprintTest": 13,
     "placement.VillagePlacementTest": 15, "presetcatalog.PresetCatalogTest": 8,
     "botreload.BotReloadControllerTest": 27,
+    "pathrecovery.PathRecoveryTest": 21,
     "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
     "tacmap.TacticalMapTest": 14, "tacmap.SectorCuesTest": 10, "tacmap.RegroupTest": 7,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
@@ -70,6 +72,19 @@ def check_blockout(jar, source):
     require(jar.read(BLOCKOUT) == source.read_bytes(), "Packaged blockout differs from source")
 
 
+def map_labels(labels):
+    # The renderer has English fallbacks. A working screenshot alone cannot
+    # establish that the packaged translations exist and accept their arguments.
+    for count, keys in enumerate((("inside", "unknown", "edge"),
+                                 ("route_one", "route", "edge_short", "above", "below"),
+                                 ("next", "edge_compact", "regroup_edge", "edge_block", "edge_blocks"),
+                                 ("sector",))):
+        for key in keys:
+            value = labels.get("brokenaccord.mapview." + key)
+            require(isinstance(value, str) and value.strip() and value.count("%s") == count,
+                    f"Missing or inconsistent packaged map label {key}")
+
+
 def inspect_jar(project):
     main = project == "main"
     filename = "brokenaccord-0.1.0.jar" if main else PROVIDER
@@ -80,10 +95,14 @@ def inspect_jar(project):
                 "BattleMenu", "MenuController", "client/BattleClient", "client/ui/BattleUi",
                 "client/editor/BattlefieldEditorScreen", "client/editor/BattlefieldMap",
                 "client/editor/BattlefieldDraft", "client/editor/EditorGateway",
+                "client/BattleMap", "client/BattleMap$Frame",
+                "editorpreview/EditorPreviewService", "editorpreview/EditorPreviewService$Preview",
+                "editorpreview/EditorPreviewService$Confirmed",
                 "village/VillageBlueprint", "village/VillageBlueprint$Material",
                 "placement/VillagePlacement", "presetcatalog/PresetCatalog",
                 "presetcatalog/PresetCatalog$Listing", "presetcatalog/PresetCatalog$Summary",
                 "botreload/BotReloadController", "botreload/ReloadAdapter", "botreload/ReloadAdapter$Observation",
+                "pathrecovery/PathRecovery", "pathrecovery/PathRecovery$Memory", "pathrecovery/PathRecovery$Terrain",
                 "tacmap/TacticalMap", "tacmap/SectorCues", "tacmap/Regroup",
                 "client/mapview/MapLayout", "client/mapview/MapState", "client/mapview/TacticalMapPanel",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
@@ -95,15 +114,17 @@ def inspect_jar(project):
         if main:
             check_blockout(jar, Path("main/src/main/resources") / BLOCKOUT)
             language = "assets/brokenaccord/lang/en_us.json"
-            require(entries.count(language) == 1 and
-                    json.loads(jar.read(language)).get("key.brokenaccord.battle_menu", "").strip(),
-                    "Missing packaged battle menu translation")
+            require(entries.count(language) == 1, "Missing or duplicate English language file")
+            labels = json.loads(jar.read(language))
+            require(labels.get("key.brokenaccord.battle_menu", "").strip(), "Missing packaged battle menu translation")
+            map_labels(labels)
         for cls in classes:
             require(entries.count(prefix + cls + ".class") == 1, f"Missing or duplicate {cls}")
         for name in entries:
             require(not name.startswith(("org/brokenaccord/BattleGameTest",
                                          "org/brokenaccord/HostedShotScene",
                                          "org/brokenaccord/HostedIsolatedScene",
+                                         "org/brokenaccord/HostedBotReload",
                                          "org/brokenaccord/smoke/",
                                          "org/brokenaccord/soak/",
                                          "org/brokenaccord/integration/",
@@ -254,6 +275,7 @@ def controlled_combat(log, suite):
 
 def targeting(log, marker):
     require("PASS targeting geometry," in log and "PASS indexed ranking," in log
+            and "PASS targeting tick wrap, recursive drain, callback failure and batch replacement" in log
             and "PASS grid pruning against sorted oracle, 12 layouts and 1/2/3 candidates" in log
             and "PASS redeployment timing, identity, continuity and world recovery" in log
             and "PASS frozen timing boundary and first roster fault" in log
@@ -264,6 +286,10 @@ def targeting(log, marker):
 
 def targeting_trial(log, marker, *, ranked):
     candidates, vetoes = (3, 20) if ranked else (1, 0)
+    sight = re.findall(r"\bBA_VISIBILITY .*", log)
+    require(len(sight) == 1 and sight[0].strip() == (
+        "BA_VISIBILITY PASS positiveLive=true negativeCached=true directed=true "
+        "moved=true invalidated=true expired=true"), "Missing or inconsistent live visibility checks")
     require("BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2" in log
             and "BA_VALIDATION passed " in log and re.search(r"\bBA_SYNC rounds=20\b", log),
             "Incomplete live targeting phases")
@@ -315,7 +341,7 @@ def smoke_outputs(build):
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
         ordinary = build / "classes/java" / source_set / package
-        require(not ordinary.exists() and not any(path for scene in scenes
+        require(not ordinary.exists() and not any(path for scene in (*scenes, "HostedBotReload")
                                                   for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}

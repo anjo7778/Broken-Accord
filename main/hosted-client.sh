@@ -157,6 +157,7 @@ echo "::group::Equipped weapons after player shots"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --gunplay "${weapons[@]}"
 echo "::endgroup::"
 [[ $(grep -Fc 'BA_CLIENT SUMMARY ' "$output/steps.log") == 5 ]] || exit 1
+[[ $(grep -Fc 'BA_CLIENT MAP PASS deployments=3 respawns=2 stops=3 rendered=false' "$output/steps.log") == 1 ]] || exit 1
 grep -Fq 'BA_CLIENT OBSERVER PASS ascent=true results=2 replay=1 issuedSlots=0' "$output/steps.log" || exit 1
 observer=()
 for image in SHORT_CLOCK OBSERVE CONFIRM_CAMERA CAMERA FLIGHT RESULT REPLAY REPLAY_ACTIVE REPLAY_RESULT; do

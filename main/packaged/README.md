@@ -2,6 +2,25 @@
 
 This GitHub Actions harness launches a separate NeoForge development client with the inspected gameplay jar. The only mod built from source by this Gradle project is the observer. It shares the time windows and session ledger from `main/src/soak/java` with the hosted Jupiter fixtures. It excludes all gameplay source sets and the development smoke driver. Results describe this hosted client only.
 
+## Observed combined run on 31 December 2026
+
+[Battle CI 52947320707, attempt 1](https://github.com/anjo7778/Broken-Accord/actions/runs/52947320707/job/163929670348) passed on [77c855f](https://github.com/anjo7778/Broken-Accord/commit/77c855fe58955215a410410ab692e47d3718181a). The hosted client loaded the inspected Main and Performance jars with TaCZ 1.2.0-hotfix2 and Gore Ragdoll 0.6.1. The four measured digests matched the suite records and dependency pins. The [sanitized trace and validation result](https://github.com/anjo7778/Broken-Accord/actions/runs/52947320707/artifacts/18324861258) are subject to GitHub artifact retention.
+
+| Observation | Combined 8v8 result |
+| --- | --- |
+| Measured battle time | 31 minutes 2.067 seconds across 375 windows |
+| Completed rounds | 17 natural results, 16 clean restarts |
+| Save identity | One clean reopen after round 3 |
+| Roles | NATO in round 1, EDC in round 2, spectator in rounds 3–17 |
+| Combat | 8 player deaths attributed to opposing soldiers in the EDC round |
+| Outcomes | NATO won 16 times. EDC won round 7. |
+| Exit and errors | Exit 0, no detected launcher errors, out-of-memory signals, unexpected soldier fallbacks or targeting failures |
+| Peak sampled JVM heap | 2,004,612,552 bytes |
+| Highest server tick p95 across windows | 76.4 ms |
+| Highest client frame interval p95 across windows | 572.9 ms |
+
+This establishes endurance for one revision and configuration. The highest window percentiles describe short periods within the run. They cannot establish the overall p95, a recommended army size or the effect of parallel targeting. The observer used six objectives and a stationary player on fixed terrain. Balance, active rifleman movement, quitting mid-battle, ragdoll physics and other packaged configurations need separate checks.
+
 ## Compile gate
 
 From the repository root, after the same job passes `python3 -B integration/verify.py main`, run the following step in that Main job.

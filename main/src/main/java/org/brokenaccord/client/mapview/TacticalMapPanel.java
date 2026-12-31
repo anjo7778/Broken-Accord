@@ -76,9 +76,17 @@ public final class TacticalMapPanel {
             for (int i = marks.size() - 1; i >= 0; i--)
                 if (marks.get(i).state() == State.UPCOMING) marker(g, font, marks.get(i));
             for (ObjectiveMark mark : marks) if (mark.state() == State.TAKEN) marker(g, font, mark);
+            // A heading dot can cross a digit even when the triangle itself is clear.
+            player.ifPresent(p -> dots(g, p.point(), p.heading(), PLAYER_ROOM, PLAYER_ROOM + 6, 3, 1, TEXT));
             if (current != null) {
-                marker(g, font, current);
+                MapArea tag = player.isEmpty() ? null : numberTag(font, current, player.get(), frame, marks);
+                marker(g, font, current, tag == null);
                 if (cue.isPresent()) cueRing(g, cue.get(), current, frame);
+                if (tag != null) {
+                    g.fill(tag.left(), tag.top(), tag.right(), tag.bottom(), DARK);
+                    g.fill(tag.left() + 1, tag.top() + 1, tag.right() - 1, tag.bottom() - 1, AMBER);
+                    g.drawString(font, Integer.toString(current.number()), tag.left() + 3, tag.top() + 3, DARK, false);
+                }
             }
             if (player.isPresent()) player(g, player.get());
         } finally {
@@ -90,9 +98,13 @@ public final class TacticalMapPanel {
     // ---- Text rows ----
 
     private void title(GuiGraphics g, Font font, ObjectiveMark current, int count, boolean cue) {
-        Component label = current == null ? text("route", "Route: %s sectors", count)
-                : cue ? text("next", "New: %s %s", current.number(), current.name())
-                : text("sector", "%s/%s %s", current.number(), count, current.name());
+        Component label;
+        if (current == null)
+            label = count == 1 ? text("route_one", "Route: %s sector", count)
+                    : text("route", "Route: %s sectors", count);
+        else
+            label = cue ? text("next", "New: %s %s", current.number(), current.name())
+                    : text("sector", "%s/%s %s", current.number(), count, current.name());
         g.drawString(font, shorten(font, label.getString(), layout.textWidth()),
                 layout.textLeft(), layout.titleY(), cue ? AMBER : TEXT, false);
     }
@@ -109,9 +121,13 @@ public final class TacticalMapPanel {
         } else {
             Regroup regroup = state.regroup().get();
             label = distance(regroup, state.regrouping()).getString();
-            // Direction and distance matter more than wording when a translation is too long.
-            if (regroup.distanceToZone() > 0 && font.width(label) > layout.textWidth())
-                label = regroup.compass() + " " + blocks(regroup.distanceToZone());
+            // Even a compact reading must be distinct from the server's 3D center distance.
+            if (regroup.distanceToZone() > 0 && font.width(label) > layout.textWidth()) {
+                int gap = blocks(regroup.distanceToZone());
+                label = text("edge_compact", "Edge %s %s", regroup.compass().name(), gap).getString();
+                if (font.width(label) > layout.textWidth())
+                    label = text("edge_short", "Edge %s", gap).getString();
+            }
             if (state.regrouping()) color = AMBER;
         }
         g.drawString(font, shorten(font, label, layout.textWidth()), layout.textLeft(), layout.statusY(), color, false);
@@ -122,8 +138,9 @@ public final class TacticalMapPanel {
         if (regroup.distanceToZone() > 0) {
             String direction = regroup.compass().name();
             int blocks = blocks(regroup.distanceToZone());
-            return regrouping ? text("regroup", "Regroup: %s, %s blocks", direction, blocks)
-                    : text("distance", "Zone: %s, %s blocks", direction, blocks);
+            if (regrouping) return text("regroup_edge", "Regroup: %s, %s to edge", direction, blocks);
+            return blocks == 1 ? text("edge_block", "Zone edge: %s, %s block", direction, blocks)
+                    : text("edge_blocks", "Zone edge: %s, %s blocks", direction, blocks);
         }
         int height = (int) Math.round(regroup.height());
         if (height > 0) return text("above", "Zone: %s blocks above", height);
@@ -198,6 +215,10 @@ public final class TacticalMapPanel {
     }
 
     private static void marker(GuiGraphics g, Font font, ObjectiveMark mark) {
+        marker(g, font, mark, true);
+    }
+
+    private static void marker(GuiGraphics g, Font font, ObjectiveMark mark, boolean showNumber) {
         int x = mark.center().column();
         int y = mark.center().row();
         int size = reach(mark);
@@ -208,9 +229,58 @@ public final class TacticalMapPanel {
             case CURRENT -> AMBER;
             case UPCOMING -> DARK;
         });
+        if (!showNumber) return;
         String number = Integer.toString(mark.number());
         // Digits are seven pixels high and end with one empty column.
         g.drawString(font, number, x - (font.width(number) - 1) / 2, y - 3, state == State.CURRENT ? DARK : TEXT, false);
+    }
+
+    /**
+     * Keep both positions exact. If the player's outlined triangle can touch the digit,
+     * move just the number to an amber tab. Prefer a side clear of other objectives.
+     */
+    private static MapArea numberTag(Font font, ObjectiveMark current, PlayerMark player,
+                                     MapArea frame, List<ObjectiveMark> marks) {
+        int x = current.center().column(), y = current.center().row();
+        int px = player.point().column(), py = player.point().row();
+        int digits = font.width(Integer.toString(current.number())) - 1;
+        // The nose extends 8 pixels, the rear corners just under 8 at any rotation.
+        if (Math.abs(px - x) > 8 + (digits + 1) / 2 || Math.abs(py - y) > 8 + 3) return null;
+        int width = digits + 6;
+        int gap = reach(current) + 1;
+        int right = Math.max(x + gap, px + 9), left = Math.min(x - gap, px - 9);
+        int below = Math.max(y + gap, py + 9), above = Math.min(y - gap, py - 9);
+        int start = x - width / 2;
+        MapPoint facing = along(player.point(), player.heading(), PLAYER_ROOM + 3);
+        MapArea best = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (MapArea box : List.of(
+                new MapArea(right, y - 6, right + width, y + 7),
+                new MapArea(left - width + 1, y - 6, left + 1, y + 7),
+                new MapArea(start, below, start + width, below + 13),
+                new MapArea(start, above - 12, start + width, above + 1))) {
+            if (box.left() <= frame.left() || box.right() >= frame.right()
+                    || box.top() <= frame.top() || box.bottom() >= frame.bottom()) continue;
+            // Favor an attached tab clear of the facing dots and north indicator.
+            int score = 0;
+            if (box.left() > x + gap || box.right() <= x - gap
+                    || box.top() > y + gap || box.bottom() <= y - gap) score++;
+            if (box.left() <= facing.column() && facing.column() < box.right()
+                    && box.top() <= facing.row() && facing.row() < box.bottom()) score += 2;
+            if (box.right() > frame.right() - 18 && box.top() < frame.top() + 11) score += 4;
+            for (ObjectiveMark other : marks) {
+                if (other == current) continue;
+                int ox = other.center().column(), oy = other.center().row(), radius = reach(other);
+                if (ox + radius >= box.left() && ox - radius < box.right()
+                        && oy + radius >= box.top() && oy - radius < box.bottom()) score += 8;
+            }
+            if (score == 0) return box;
+            if (score < bestScore) {
+                best = box;
+                bestScore = score;
+            }
+        }
+        return best;
     }
 
     /** Pixels from the marker's center to its edge. Two-digit numbers need more room. */
@@ -234,7 +304,6 @@ public final class TacticalMapPanel {
     private static void player(GuiGraphics g, PlayerMark mark) {
         MapPoint at = mark.point();
         double heading = mark.heading();
-        dots(g, at, heading, PLAYER_ROOM, PLAYER_ROOM + 6, 3, 1, TEXT);
         arrow(g, at.x(), at.y(), heading, 8, 5, 6, DARK);
         arrow(g, at.x(), at.y(), heading, 6, 4, 4, TEXT);
         // Hollow when the real position is beyond this edge.

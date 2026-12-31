@@ -115,6 +115,56 @@ public final class TargetingChecks {
         require(!engine.submit(key(0), 25, input, 200), "Closed admission");
     }
 
+    private static void deliveryBoundaries() {
+        var id = key(13);
+        var input = List.of(soldier(0, 0, 0, 0, 0), soldier(1, 1, 1, 0, 0));
+        var expected = search(input, 0, input.size(), 4);
+        try (var engine = new TargetingEngine(2)) {
+            int tick = Integer.MAX_VALUE - 2;
+            require(engine.submit(id, tick, input, 2), "Wraparound submit");
+            require(await(engine, id, tick + MAX_AGE).equals(expected), "Expired on inclusive deadline");
+            require(engine.submit(id, tick, input, 2), "Wraparound expiry submit");
+            engine.drain(id, tick + MAX_AGE + 1, d -> { throw new AssertionError("Late wraparound delivery"); });
+            require(engine.stats().expired() == 1 && engine.stats().pending() == 0, "Missed wraparound expiry");
+
+            var marker = new IllegalStateException("Callback sentinel");
+            require(engine.submit(id, 40, input, 2), "Callback submit");
+            int[] calls = {0};
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            try {
+                while (engine.stats().pending() != 0) {
+                    engine.drain(id, 41, d -> {
+                        calls[0]++;
+                        engine.drain(id, 41, nested -> { throw new AssertionError("Recursive delivery"); });
+                        throw marker;
+                    });
+                    require(System.nanoTime() < deadline, "Callback deadline");
+                    LockSupport.parkNanos(50_000);
+                }
+                throw new AssertionError("Callback failure swallowed");
+            } catch (IllegalStateException thrown) {
+                require(thrown == marker, "Lost callback exception");
+            }
+            require(calls[0] == 1 && engine.stats().pending() == 0 && engine.stats().completed() == 1,
+                    "Partial callback retained or marked complete");
+
+            require(engine.submit(id, 42, input, 2), "Reuse after exception");
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (calls[0] == 1) {
+                engine.drain(id, 43, d -> {
+                    require(++calls[0] == 2, "Old batch continued after replacement");
+                    engine.cancel(id);
+                    require(engine.submit(id, 43, input, 2), "Replacement was rejected");
+                });
+                require(System.nanoTime() < deadline, "Replacement deadline");
+                LockSupport.parkNanos(50_000);
+            }
+            require(await(engine, id, 44).equals(expected) && engine.stats().completed() == 2,
+                    "Old delivery cleared the replacement batch");
+        }
+        System.out.println("PASS targeting tick wrap, recursive drain, callback failure and batch replacement");
+    }
+
     private static void equivalence() {
         for (int workers : new int[] {1, 2, MAX_THREADS}) {
             try (var engine = new TargetingEngine(workers)) {
@@ -143,6 +193,7 @@ public final class TargetingChecks {
     public static void main(String[] args) throws Exception {
         geometry();
         lifecycle();
+        deliveryBoundaries();
         equivalence();
         ScaleChecks.run();
         dev.brokenaccord.profile.RedeploymentChecks.run();

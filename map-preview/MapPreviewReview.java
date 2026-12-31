@@ -25,6 +25,7 @@ public final class MapPreviewReview {
             require(files.filter(p -> p.toString().endsWith(".png")).count() == IDS.size(), "PNG count");
         }
         int[][] maps = new int[5][];
+        int overlaps = 0;
         for (int i = 0; i < IDS.size(); i++) {
             String id = IDS.get(i);
             int scale = i < 10 ? 4 : 2;
@@ -59,6 +60,23 @@ public final class MapPreviewReview {
                 require(near(gui, 298, 133, 0x0D0F10) && bright(gui, 295, 130)
                         && !bright(gui, 299, 147) && !bright(gui, 299, 150), id + " hollow marker or spill");
             }
+            if (id.equals("09-above") || id.equals("10-arrived") || id.equals("11-below")) {
+                // The village and west-facing player both project to (264,83) before resize.
+                int x = width - 56;
+                require(near(gui, x, 83, 0xE8EAEC) && near(gui, x - 3, 83, 0xE8EAEC)
+                        && near(gui, x + 3, 85, 0xE8EAEC) && !near(gui, x - 3, 85, 0xE8EAEC),
+                        id + " west arrow moved or obscured");
+                number(gui, id, x + 12, 80, 5);
+                overlaps++;
+            }
+            if (expanded) {
+                // In the extra narrow panel both lateral positions would cover a neighbor.
+                require(near(gui, 268, 103, 0xE8EAEC) && near(gui, 268, 100, 0xE8EAEC)
+                        && near(gui, 270, 106, 0xE8EAEC) && !near(gui, 270, 100, 0xE8EAEC),
+                        id + " north arrow moved or obscured");
+                number(gui, id, 263, 117, 11);
+                overlaps++;
+            }
         }
         // Compare only the map interior, never the changing case captions or title text.
         require(Arrays.equals(maps[1], maps[3]), "reduced motion changed");
@@ -75,8 +93,23 @@ public final class MapPreviewReview {
                 require(Math.abs(mid - (full + clear) / 2) <= 3, "ring fade");
             }
         }
-        System.out.println("BA_MAP_CHECK PASS synthetic=true frames=12 labels=24 scissors=12 corner=true"
+        require(overlaps == 4, "overlap coverage");
+        System.out.println("BA_MAP_CHECK PASS synthetic=true frames=12 labels=24 scissors=12 corner=true overlaps="
+                + overlaps
                 + " ringPixels=" + expanded + "/" + still + "/" + fading + " review=pending");
+    }
+
+    // Compare every digit pixel with the leading "2" or "11" in the independent title.
+    // Require a solid amber surround as well, so neither a missing tag nor a blank box passes.
+    private static void number(BufferedImage gui, String id, int x, int y, int width) {
+        int ink = 0;
+        for (int dy = -1; dy <= 7; dy++) for (int dx = -1; dx <= width; dx++) {
+            boolean digit = dx >= 0 && dx < width && dy >= 0 && dy < 7 && bright(gui, 16 + dx, 90 + dy);
+            if (digit) ink++;
+            require(near(gui, x + dx, y + dy, digit ? 0x0D0F10 : 0xF2B33D),
+                    id + " active number x=" + dx + " y=" + dy);
+        }
+        require(ink > 5, id + " empty reference number");
     }
 
     private static void label(BufferedImage gui, String id, int x, int y, int referenceY, boolean empty) {

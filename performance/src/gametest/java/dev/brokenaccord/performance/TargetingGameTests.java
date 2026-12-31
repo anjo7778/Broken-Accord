@@ -2,9 +2,11 @@ package dev.brokenaccord.performance;
 
 import java.util.*;
 import java.util.function.*;
+import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.*;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.*;
+import net.minecraft.world.level.block.Blocks;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -26,6 +28,53 @@ public class TargetingGameTests {
         helper.succeed();
     }
 
+    /** Exercise live ray tests outside both timed phases. The caller owns terrain invalidation. */
+    private static Runnable checkSight(GameTestHelper helper, LivingEntity source, LivingEntity target) {
+        var level = helper.getLevel();
+        var from = source.position();
+        var to = target.position();
+        int tick = level.getServer().getTickCount();
+        var memo = TargetingApi.visibilityForPass(level);
+        var reset = new VisibilityMemo(level);
+        var wall = BlockPos.containing(source.getEyePosition().lerp(target.getEyePosition(), 0.5));
+        var original = level.getBlockState(wall);
+        helper.assertTrue(original.isAir() && memo.test(source, target), "Expected a clear visibility lane");
+        try {
+            level.setBlockAndUpdate(wall, Blocks.STONE.defaultBlockState());
+            helper.assertTrue(!source.hasLineOfSight(target), "Visibility control wall did not block the ray");
+            helper.assertTrue(!memo.test(source, target) && !reset.test(source, target),
+                    "A positive visibility decision was cached");
+        } finally {
+            level.setBlockAndUpdate(wall, original);
+        }
+        // Deliberately keep one old memo across an edit to prove it cached a rejection.
+        helper.assertTrue(source.hasLineOfSight(target) && !memo.test(source, target),
+                "Missing negative visibility entry");
+        helper.assertTrue(memo.test(target, source), "Reverse direction shared a rejection");
+        helper.assertTrue(TargetingApi.visibilityForPass(level).test(source, target), "Fresh pass inherited a rejection");
+        reset.invalidate();
+        helper.assertTrue(reset.test(source, target), "Explicit terrain invalidation failed");
+        try {
+            target.setPos(to.x, to.y + 0.125, to.z);
+            helper.assertTrue(memo.test(source, target), "Moved target reused a rejection");
+            target.setPos(to.x, to.y, to.z);
+            source.setPos(from.x, from.y + 0.125, from.z);
+            helper.assertTrue(memo.test(source, target), "Moved seeker reused a rejection");
+        } finally {
+            target.setPos(to.x, to.y, to.z);
+            source.setPos(from.x, from.y, from.z);
+        }
+        helper.assertTrue(!memo.test(source, target), "Original pair lost its same-tick rejection");
+        return () -> {
+            helper.assertTrue(level.getServer().getTickCount() != tick
+                    && source.position().equals(from) && target.position().equals(to),
+                    "Expected the same stationary pair in a later tick");
+            helper.assertTrue(memo.test(source, target), "A negative visibility entry survived its tick");
+            System.out.println("BA_VISIBILITY PASS positiveLive=true negativeCached=true directed=true"
+                    + " moved=true invalidated=true expired=true");
+        };
+    }
+
     @GameTest(template = "bastion/mobs/empty", timeoutTicks = 400)
     public static void targetingApi(GameTestHelper helper) throws ReflectiveOperationException {
         var level = helper.getLevel();
@@ -33,6 +82,7 @@ public class TargetingGameTests {
         api.getMethod("submit", ServerLevel.class, UUID.class, List.class, int[].class, double.class);
         api.getMethod("drain", ServerLevel.class, UUID.class, BiPredicate.class, BiConsumer.class);
         api.getMethod("cancel", ServerLevel.class, UUID.class);
+        api.getMethod("visibilityForPass", ServerLevel.class);
         String scale = System.getenv().getOrDefault("BA_SCALE", "small");
         int size = switch (scale) {
             case "tiny" -> 8;
@@ -63,6 +113,7 @@ public class TargetingGameTests {
             return;
         }
         helper.assertTrue(accepted, "Pool not started");
+        Runnable checkLaterTick = checkSight(helper, a, b);
         helper.assertTrue(TargetingApi.submit(level, moved, List.of(b,c), teams, 3), "Moving pair");
         helper.assertTrue(TargetingApi.submit(level, gone, List.of(a,d), teams, 10), "Removed pair");
         helper.assertTrue(TargetingApi.submit(level, veto, List.of(a,b), teams, 3), "Veto pair");
@@ -102,6 +153,7 @@ public class TargetingGameTests {
                                 && stats.get("outsideRange") == 2 && stats.get("predicateVeto") == 2
                                 && stats.get("alternateApplied") == 0,
                         "Validation counts incorrect " + stats);
+                checkLaterTick.run();
                 for (var pig : List.of(a,b,c)) pig.discard();
                 System.out.println("BA_VALIDATION passed " + stats);
                 comparison = new Comparison(helper, size, rounds);
