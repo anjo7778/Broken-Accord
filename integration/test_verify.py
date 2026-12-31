@@ -1,4 +1,5 @@
 """Hosted-only fixtures for the proposed gate. No server, network, or build required."""
+import re
 import tempfile
 from pathlib import Path
 import unittest
@@ -225,10 +226,12 @@ class EvidenceTests(unittest.TestCase):
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene") else isolated
                 path = folder / f"{name}.class"
                 path.parent.mkdir(exist_ok=True)
-                with self.assertRaisesRegex(ValueError, name):
+                # Nested class names contain a literal dollar sign in the Java binary name.
+                missing = re.escape(f"Missing compileClientSmoke output for {name}")
+                with self.assertRaisesRegex(ValueError, missing):
                     verify.smoke_outputs(build)
                 path.touch()
-                with self.assertRaisesRegex(ValueError, name):
+                with self.assertRaisesRegex(ValueError, missing):
                     verify.smoke_outputs(build)
                 path.write_bytes(b"fixture")
             self.assertEqual(set(verify.smoke_outputs(build)), set(expected))
