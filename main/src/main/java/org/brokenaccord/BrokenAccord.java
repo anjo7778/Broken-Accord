@@ -244,6 +244,7 @@ public final class BrokenAccord {
                     return ok(c.getSource(), "Stopped. Sectors retained.");
                 }))
                 .then(literal("reset").executes(c -> {
+                    if (menu.quickPlay()) return fail(c.getSource(), "Leave Quick Play before editing a battlefield.");
                     reset();
                     result = "Reset.";
                     return ok(c.getSource(), "Battle and sector plan cleared.");
@@ -252,6 +253,7 @@ public final class BrokenAccord {
 
     List<Sector> preview(ServerPlayer p) {
         if (!plan.isEmpty()) return List.copyOf(plan);
+        if (menu.quickPlay()) return menu.quickRoute();
         return List.of(new Sector(p.blockPosition(), p.getDirection(), 6),
                 new Sector(p.blockPosition().relative(p.getDirection(), 32), p.getDirection(), 6));
     }
@@ -272,6 +274,7 @@ public final class BrokenAccord {
     }
 
     private int sector(CommandSourceStack source, ServerPlayer p, int radius) {
+        if (menu.quickPlay()) return fail(source, "Quick Play uses a fixed route.");
         if (battle != null || plan.size() >= 12 || (field != null && field != p.level()))
             return fail(source, "Stop the battle first. Use up to 12 sectors in one dimension.");
         field = p.serverLevel();
@@ -282,6 +285,7 @@ public final class BrokenAccord {
     }
 
     private int startCommand(CommandSourceStack source, ServerPlayer p, int bots, int tickets, int seconds) {
+        if (menu.quickPlay()) return fail(source, "Confirm the side and kit on the deployment screen.");
         String problem = start(p, bots, tickets, seconds);
         if (!problem.isEmpty()) return fail(source, problem);
         return ok(source, "NATO attacks. " + battle.round.status());
@@ -289,6 +293,8 @@ public final class BrokenAccord {
 
     // Only confirmed actions enter here. A failed check must not pin an automatic route or open a round.
     String start(ServerPlayer player, int bots, int tickets, int seconds) {
+        if (!menu.allowsStart(player, bots, tickets, seconds))
+            return "Quick Play requires the selected battlefield's preset in its private world.";
         // Commands allow a zero-bot practice round. The interactive setup requires at least one.
         if (bots < 0 || bots > BattleMenu.MAX_BOTS_PER_SIDE)
             return "Choose 0 to " + BattleMenu.MAX_BOTS_PER_SIDE + " bots per side.";

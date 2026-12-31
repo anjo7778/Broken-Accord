@@ -8,7 +8,7 @@ import org.brokenaccord.BattleMenu.Action;
 import org.brokenaccord.BattleMenu.Result;
 import org.brokenaccord.BattleMenu.Role;
 
-/** Only figures reported by the server. Replay still passes through deployment. */
+/** Only figures reported by the server. Replay and Next match both pass through deployment. */
 public final class BattleResultScreen extends BattleScreen {
     private final BattleDraft draft = new BattleDraft();
     private BattleTextBox details;
@@ -30,9 +30,13 @@ public final class BattleResultScreen extends BattleScreen {
     @Override protected void layout() {
         details = addRenderableWidget(new BattleTextBox(left + 8, contentTop + banner(), room(),
                 contentBottom - contentTop - banner()));
-        footer(0, 3, BattleTheme.text("result.replay", "Replay"), () -> go(new BattleDeployScreen(this, draft))).primary();
-        footer(1, 3, BattleTheme.text("result.setup", "Change setup"), () -> go(new BattleSetupScreen(this, draft)));
-        footer(2, 3, BattleTheme.text("result.world", "Return to world"), () -> go(null));
+        boolean quick = BattleUi.quickPlay();
+        if (quick) footer(0, 3, BattleTheme.text("result.next", "Next match"), () -> say(BattleUi.nextQuickMatch(this))).primary();
+        else {
+            footer(0, 3, BattleTheme.text("result.replay", "Replay"), () -> go(new BattleDeployScreen(this, draft))).primary();
+            footer(1, 3, BattleTheme.text("result.setup", "Change setup"), () -> go(new BattleSetupScreen(this, draft)));
+        }
+        footer(quick ? 1 : 2, 3, BattleTheme.text("result.world", "Return to world"), () -> go(null));
     }
 
     @Override protected void update() {

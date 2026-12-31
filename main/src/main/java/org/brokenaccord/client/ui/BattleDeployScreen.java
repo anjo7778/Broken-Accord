@@ -36,6 +36,18 @@ public final class BattleDeployScreen extends BattleScreen {
     @Override protected Backdrop backdrop() { return Backdrop.SCENE; }
     @Override protected int step() { return 1; }
 
+    /** Quick Play names its battlefield in the heading, which is also what the narrator reads first. */
+    @Override public Component getTitle() {
+        String map = BattleUi.quickPlay() ? BattleUi.quickMapName() : null;
+        return map == null || map.isBlank() ? super.getTitle() : BattleTheme.text("deploy.quick_title", "Deployment: %s", map);
+    }
+
+    /** Back and Escape leave a Quick Play match, unless the player came here from the battle menu. */
+    @Override public void onClose() {
+        if (BattleUi.quickPlay() && !(parent instanceof BattlePauseScreen)) BattleUi.leaveQuickPlay();
+        else super.onClose();
+    }
+
     @Override protected void layout() {
         int x = left + 8;
         boolean wide = right - left >= 400;
@@ -140,8 +152,10 @@ public final class BattleDeployScreen extends BattleScreen {
                     "You have %s free inventory slots. Your kit waits until two are free.", view.freeSlots())).append("\n\n");
         }
         // The lasting effects come first, so small windows show them without scrolling.
-        if (!watching) text.append(BattleTheme.text("deploy.risk",
-                "Deployment moves you. Damage, gear and drops affect this save.")).append("\n\n");
+        boolean quick = BattleUi.quickPlay();
+        if (!watching) text.append(quick
+                ? BattleTheme.text("deploy.quick_risk", "Deployment moves you. Damage, gear and drops stay in this match's own world.")
+                : BattleTheme.text("deploy.risk", "Deployment moves you. Damage, gear and drops affect this save.")).append("\n\n");
         if (!watching) text.append(draft.side == Action.NATO
                 ? BattleTheme.text("deploy.attack", "Attack: capture every sector before tickets or time run out.")
                 : BattleTheme.text("deploy.defend", "Defend: hold a sector until NATO runs out of tickets or time.")).append("\n");
@@ -151,7 +165,8 @@ public final class BattleDeployScreen extends BattleScreen {
                         settings.botsPerSide(), settings.tickets(), BattleTheme.clock(settings.secondsPerSector())));
         if (!active) text.append("\n").append(BattleTheme.text("deploy.spawn",
                 "Spawns near the first sector are checked when you confirm. If they are blocked, nothing starts."));
-        text.append("\n\n").append(BattleTheme.text("deploy.world",
+        // This warning is about the player's own world, which Quick Play never uses.
+        if (!quick) text.append("\n\n").append(BattleTheme.text("deploy.world",
                 "The battle uses the existing terrain in %s. No structures are built and the world is not restored afterwards.",
                 view.dimension()));
         if (!watching) {

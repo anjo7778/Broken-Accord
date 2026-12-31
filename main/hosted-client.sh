@@ -13,7 +13,7 @@ case "$variant" in
     ;;
   *) exit 2 ;;
 esac
-export BA_CLIENT_HOME BA_ISOLATED_SCENE=false
+export BA_CLIENT_HOME BA_ISOLATED_SCENE=false BA_QUICK_TRIAL=true
 BA_CLIENT_HOME=$(mktemp -d "$RUNNER_TEMP/ba-client-XXXXXXXX")
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 output="$PWD/evidence/client-$variant"
@@ -115,7 +115,7 @@ awk '
   /BA_CLIENT ACCESS / && !access {access=NR}
   END {exit !(passes==1 && pages==6 && editor>0 && editor<access)}
 ' "$output/steps.log" || { echo "::error::Expected all six editor pages before accessibility checks"; exit 1; }
-grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=165 cancellations=13 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
+grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=171 cancellations=13 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
 issued=minecraft:bow
 if [[ "$variant" == mods ]]; then issued=tacz:m4a1; fi
 [[ $(grep -Fc "BA_CLIENT ACCESS selected=NATO inspected=EDC submitted=NATO issued=$issued" "$output/steps.log") == 1 ]] ||
@@ -285,6 +285,25 @@ elif (( ${#casualty[@]} != 0 )) || grep -Fq 'BA_CLIENT RAGDOLL ' "$output/steps.
   echo "::error::Unexpected standalone ragdoll evidence"
   exit 1
 fi
-if [[ "$variant" == mods ]]; then expected_frames=220; else expected_frames=210; fi
+quick=()
+for size in 1280x720-g2 1280x720-g3 1920x1080-g4 1280x960-g2 1280x960-g3 1280x960-g4; do
+  quick+=("$output/access-$size-mode.png")
+done
+for page in play featured escapepreview backpreview watchpreview watchconfirm watchhud result natopreview natoconfirm natohud edcpreview edcconfirm edchud; do
+  quick+=("$output/access-1280x720-g2-quick$page.png")
+done
+for frame in "${quick[@]}"; do [[ -s "$frame" ]] || exit 1; done
+[[ $(grep -Fc 'BA_CLIENT QUICK PASS maps=1 worlds=5 cancel=2 writes=3 results=1 stops=2 frames=14 priorLevelData=unchanged' "$output/steps.log") == 1 ]]
+[[ $(grep -Fc 'BA_CLIENT QUICK empty=blocked ' "$output/steps.log") == 1 ]]
+[[ $(grep -Fc 'BA_CLIENT QUICK preview=' "$output/steps.log") == 5 ]]
+for role in SPECTATE NATO EDC; do
+  [[ $(grep -Fc "BA_CLIENT QUICK active=$role " "$output/steps.log") == 1 ]]
+  [[ $(grep -Fc "BA_CLIENT QUICK finished=$role " "$output/steps.log") == 1 ]]
+done
+[[ $(grep -Fc 'pendingEscape=blocked' "$output/steps.log") == 3 ]]
+echo "::group::Quick Play and Custom Game"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${quick[@]}"
+echo "::endgroup::"
+if [[ "$variant" == mods ]]; then expected_frames=240; else expected_frames=230; fi
 [[ ${#frames[@]} == "$expected_frames" ]] || { echo "::error::Unexpected frame count for $variant"; exit 1; }
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

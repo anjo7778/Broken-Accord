@@ -65,7 +65,7 @@ import org.slf4j.Logger;
 public final class HostedClientSmoke {
     private static final Logger LOG = LogUtils.getLogger();
     private enum Step {
-        TITLE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED,
+        TITLE, CUSTOM_MODE, PLAY, SETUP, SIDE, CONFIRM, ACTIVE, PLAYER_CHECK, REJOINED,
         SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT, DEADLINE,
@@ -74,10 +74,11 @@ public final class HostedClientSmoke {
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
         LOAD_AFTER_QUIT, CHECK_AFTER_QUIT, QUIT_CLEAN, FINAL_TITLE,
-        OPEN_WALK, START_WALK, WALKING, WALK_SUMMARY, WALK_RESULT, WALK_RETURN, WALK_QUIT, WALK_TITLE, DONE
+        OPEN_WALK, START_WALK, WALKING, WALK_SUMMARY, WALK_RESULT, WALK_RETURN, WALK_QUIT, WALK_TITLE, QUICK, DONE
     }
     private static final Role[] ROLES = { Role.NATO, Role.EDC, Role.SPECTATE };
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
+    private static final HostedQuickPlay QUICK = new HostedQuickPlay();
     private static final HostedMenuChecks ACCESS = new HostedMenuChecks();
     private static final HostedEditorChecks EDITOR = new HostedEditorChecks();
     private static final BattleMap MAP = new BattleMap();
@@ -170,7 +171,7 @@ public final class HostedClientSmoke {
                 || step == Step.DONE) return;
         Minecraft mc = Minecraft.getInstance();
         try {
-            if (Util.getMillis() - started > 180_000L) {
+            if (step != Step.QUICK && Util.getMillis() - started > 180_000L) {
                 throw new IllegalStateException("Timed out in " + step + " with screen " + mc.screen);
             }
             advance(mc, run < ROLES.length ? ROLES[run] : Role.SPECTATE);
@@ -297,7 +298,11 @@ public final class HostedClientSmoke {
                 var conflicts = Arrays.stream(mc.options.keyMappings).filter(k -> k != menu && k.same(menu))
                         .map(KeyMapping::getName).toList();
                 LOG.info("BA_CLIENT binding={} conflicts={}", menu.getDefaultKey().getName(), conflicts);
-                press(mc, "Play Broken Accord", Step.PLAY);
+                press(mc, "Play Broken Accord", Step.CUSTOM_MODE);
+            }
+            case CUSTOM_MODE -> {
+                if (!visible(mc, "BattleModeScreen", 200)) return;
+                press(mc, "Custom Game", Step.PLAY);
             }
             case PLAY -> {
                 if (visible(mc, "BattlePlayScreen")) press(mc, "Quick demo world", Step.SETUP);
@@ -988,8 +993,12 @@ public final class HostedClientSmoke {
                 if (!visible(mc, "BattleTitleScreen") || !exiting.isStopped()) return;
                 require(mc.level == null && mc.player == null && mc.getSingleplayerServer() == null,
                         "Walk demo still attached");
-                step = Step.DONE;
                 LOG.info("BA_CLIENT WALK PASS role=NATO botsPerSide=0 syntheticInput=true tickets=31,36 staleRedeploy=blocked regroup=cleared sectors=2 winner=NATO");
+                next(Step.QUICK);
+            }
+            case QUICK -> {
+                if (!QUICK.tick(mc, menu, MODS)) return;
+                step = Step.DONE;
                 LOG.info("BA_CLIENT PASS compat={} roles=NATO,EDC,HUD stops=3", MODS);
                 mc.stop();
             }
@@ -1317,7 +1326,7 @@ public final class HostedClientSmoke {
             if (child instanceof AbstractButton button && label.equals(button.getMessage().getString())) chosen = button;
         }
         if (chosen == null || chosen.getTooltip() != null || !chosen.active || !chosen.visible) return;
-        if (step != Step.QUIT_ACTIVE && step != Step.QUIT_CLEAN && step != Step.WALK_QUIT) capture(mc);
+        if (step != Step.CUSTOM_MODE && step != Step.QUIT_ACTIVE && step != Step.QUIT_CLEAN && step != Step.WALK_QUIT) capture(mc);
         if (!ISOLATED_MODE && run == 0 && (step == Step.TITLE || step == Step.PLAY || step == Step.SETUP || step == Step.CONFIRM)) {
             ACCESS.enter(mc, chosen);
         } else {

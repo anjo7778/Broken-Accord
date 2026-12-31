@@ -7,6 +7,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
@@ -18,6 +19,7 @@ import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import net.neoforged.neoforge.common.NeoForge;
 import org.brokenaccord.BattleMenu.Role;
 import org.brokenaccord.BattleMenu.Stage;
+import org.brokenaccord.client.QuickPlayClient;
 
 /**
  * Screen factory and the single connection point. Nothing here registers itself.
@@ -71,7 +73,23 @@ public final class BattleUi {
     }
 
     public static Screen title() { return new BattleTitleScreen(); }
-    public static Screen setup(Screen parent) { return new BattleSetupScreen(parent); }
+    public static Component startQuickPlay(Screen returnTo) {
+        cancelWaiting();
+        return QuickPlayClient.start(returnTo, false);
+    }
+    public static Component nextQuickMatch(Screen returnTo) { return QuickPlayClient.start(returnTo, true); }
+    public static boolean quickPlay() { return QuickPlayClient.active(); }
+    public static String quickMapName() { return QuickPlayClient.mapName(); }
+    public static void leaveQuickPlay() { QuickPlayClient.leave(); }
+
+    /** Set the notice after added(), which clears messages from a previous visit. */
+    public static void quickNotice(Screen page, Component reason) {
+        if (Minecraft.getInstance().screen == page && page instanceof BattleScreen battle) battle.say(reason);
+    }
+
+    public static Screen setup(Screen parent) {
+        return quickPlay() ? new BattleDeployScreen(parent) : new BattleSetupScreen(parent);
+    }
 
     /** The screen that matches the latest view. Opening it never submits anything. */
     public static Screen current(Screen parent) {
@@ -110,6 +128,7 @@ public final class BattleUi {
 
     private static void screenReady(ScreenEvent.Init.Post event) {
         Screen screen = event.getScreen();
+        QuickPlayClient.returned(screen, screen instanceof TitleScreen || screen instanceof BattleTitleScreen);
         if (screen instanceof TitleScreen) {
             // A failed world load can land here. Do not open setup in some later world.
             cancelWaiting();
@@ -126,6 +145,7 @@ public final class BattleUi {
     }
 
     private static void loggedIn(ClientPlayerNetworkEvent.LoggingIn event) {
+        QuickPlayClient.loggedIn(Minecraft.getInstance());
         openSetup = waitingForWorld && Minecraft.getInstance().hasSingleplayerServer();
         waitingForWorld = false;
     }
@@ -133,6 +153,7 @@ public final class BattleUi {
     private static void loggedOut(ClientPlayerNetworkEvent.LoggingOut event) {
         // Also fires while the next world loads, so the pending world choice is kept.
         openSetup = false;
+        QuickPlayClient.loggedOut();
         BattleHud.clear();
     }
 
@@ -141,6 +162,7 @@ public final class BattleUi {
         Minecraft mc = Minecraft.getInstance();
         boolean pressed = false;
         while (MENU_KEY.consumeClick()) pressed = true;
+        if (QuickPlayClient.tick(mc)) return;
         if (mc.player == null || mc.screen != null || !mc.hasSingleplayerServer()) return;
         if (openSetup) {
             openSetup = false;

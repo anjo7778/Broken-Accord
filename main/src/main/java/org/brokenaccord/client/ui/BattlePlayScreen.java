@@ -16,13 +16,13 @@ import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 
-/** World choice. Minecraft performs all world loading and creation. */
+/** World choice for a custom game. Minecraft performs all world loading and creation. Quick Play never opens this page. */
 public final class BattlePlayScreen extends BattleScreen {
     private static final String DEMO_NAME = "Broken Accord Demo";
     private BattleTextBox details;
 
     public BattlePlayScreen(Screen parent) {
-        super(BattleTheme.text("play.title", "Choose a battlefield"), parent);
+        super(BattleTheme.text("play.custom", "Custom Game"), parent);
     }
 
     @Override protected boolean readsBattle() { return false; }

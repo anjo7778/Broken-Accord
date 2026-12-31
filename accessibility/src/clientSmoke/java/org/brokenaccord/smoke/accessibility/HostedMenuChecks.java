@@ -44,7 +44,7 @@ public final class HostedMenuChecks {
             new Size(1280, 720, 2));
     private enum Phase {
         TERRAIN_LOAD, TERRAIN_SETUP, TERRAIN_DRAW, TERRAIN_DEPLOY, TERRAIN_EXIT, TERRAIN_RESTORE, TERRAIN_CLEAN, TERRAIN_DONE,
-        NEW, RESIZE, SCALE, LAYOUT, TITLE_FRAME, STILL, STILL_AGAIN, PLAY, PLAY_FRAME, PLAY_ESC,
+        NEW, RESIZE, SCALE, LAYOUT, TITLE_FRAME, STILL, STILL_AGAIN, PLAY, MODE_FRAME, CUSTOM, PLAY_FRAME, PLAY_ESC,
         DEMO, SETUP_FRAME, DEPLOY, SHOW_WATCH, INSPECT_EDC, INSPECT_OTHER, RETURN_EDC,
         REST, TURN, TILT, DRAG, RESET, EDC_READY, NATO_READY,
         INSPECT_NATO, RETURN_NATO, FINAL_OPEN, FINAL_INSPECT, FINAL_RETURN, SETUP_BACK, WORLD_BACK,
@@ -195,7 +195,7 @@ public final class HostedMenuChecks {
                                 "Standard title screen", "Quit");
                     } else {
                         checkLayout(mc, "Play Broken Accord", "Minecraft Worlds", "Settings", "Mods",
-                                "Standard title screen", "Quit", "Set up Breakthrough");
+                                "Standard title screen", "Quit", "Play Breakthrough");
                     }
                     escape(mc);
                     screen(mc, BattleTitleScreen.class);
@@ -233,6 +233,18 @@ public final class HostedMenuChecks {
                 next(Phase.PLAY);
             }
             case PLAY -> {
+                require(mc.screen != null && mc.screen.getClass().getSimpleName().equals("BattleModeScreen"),
+                        "expected Play before custom games");
+                checkLayout(mc, "Breakthrough", "Custom Game", null, "Back");
+                focus(mc, "Custom Game");
+                next(Phase.MODE_FRAME);
+            }
+            case MODE_FRAME -> {
+                frame(mc, "mode");
+                enterFocused(mc);
+                next(Phase.CUSTOM);
+            }
+            case CUSTOM -> {
                 screen(mc, BattlePlayScreen.class);
                 checkLayout(mc, "Choose a world", "Create a world", "Quick demo world", null, "Back");
                 focus(mc, "Back");
@@ -241,12 +253,17 @@ public final class HostedMenuChecks {
             case PLAY_FRAME -> {
                 frame(mc, "play");
                 enterFocused(mc);
+                require(mc.screen.getClass().getSimpleName().equals("BattleModeScreen"), "Back skipped Play");
+                press(mc, "Back");
                 screen(mc, BattleTitleScreen.class);
-                press(mc, mc.screen.width == 320 ? "Play Broken Accord" : "Set up Breakthrough");
+                press(mc, "Play Broken Accord");
+                press(mc, "Custom Game");
                 next(Phase.PLAY_ESC);
             }
             case PLAY_ESC -> {
                 screen(mc, BattlePlayScreen.class);
+                escape(mc);
+                require(mc.screen.getClass().getSimpleName().equals("BattleModeScreen"), "Escape skipped Play");
                 escape(mc);
                 screen(mc, BattleTitleScreen.class);
                 require(mc.level == null && mc.getSingleplayerServer() == null, "world opened before demo");
@@ -483,7 +500,7 @@ public final class HostedMenuChecks {
     public void accepted() {
         require(phase == Phase.READY && enters == 4 && submissions == 1 && unexpected == null
                 && inspectedBeforeSubmit && firstHome && !BattleUi.reducedMotion()
-                && rotations == 4 * SIZES.size() && frames == 3 + 27 * SIZES.size(), "missing evidence or confirmation");
+                && rotations == 4 * SIZES.size() && frames == 3 + 28 * SIZES.size(), "missing evidence or confirmation");
         var stack = Minecraft.getInstance().player.getMainHandItem();
         String issued;
         if (ModList.get().isLoaded("tacz")) {
@@ -505,7 +522,7 @@ public final class HostedMenuChecks {
         LOG.info("BA_CLIENT ACCESS selected=NATO inspected=EDC submitted=NATO issued={}", issued);
         BattleUi.connect(BattleGateway.LIVE);
         next(Phase.DONE);
-        LOG.info("BA_CLIENT ACCESS PASS cases=6 frames=165 cancellations=13 earlyWrites=0 natoEnter=1");
+        LOG.info("BA_CLIENT ACCESS PASS cases=6 frames=171 cancellations=13 earlyWrites=0 natoEnter=1");
     }
 
     private void unchangedInventory(Minecraft mc, ItemStack one, ItemStack two) {

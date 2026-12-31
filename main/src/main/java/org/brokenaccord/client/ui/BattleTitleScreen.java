@@ -18,7 +18,11 @@ public final class BattleTitleScreen extends BattleScreen {
     @Override protected boolean readsBattle() { return false; }
     @Override public boolean shouldCloseOnEsc() { return false; }
 
-    @Override public void added() { BattleUi.cancelWaiting(); }
+    /** Opening Home again drops an earlier error. A resize keeps it. */
+    @Override public void added() {
+        BattleUi.cancelWaiting();
+        say(Component.empty());
+    }
 
     @Override protected void layout() {
         int panel = Math.min(width, Math.max(176, Math.min(width * 2 / 5, 230)));
@@ -29,20 +33,17 @@ public final class BattleTitleScreen extends BattleScreen {
         int gap = height >= 300 ? 22 : 20;
         int room = (call ? callTop - 4 : height - 8) - 6 * gap;
         int y = Math.max(height >= 300 ? 84 : 56, Math.min(height / 3, room));
-        nav(y, BattleTheme.text("title.play", "Play Broken Accord"), this::play);
+        nav(y, BattleTheme.text("title.play", "Play Broken Accord"), () -> go(new BattleModeScreen(this)));
         nav(y + gap, BattleTheme.text("title.worlds", "Minecraft Worlds"), () -> go(new SelectWorldScreen(this)));
         nav(y + gap * 2, BattleTheme.text("title.settings", "Settings"), () -> go(new BattleOptionsScreen(this)));
         nav(y + gap * 3, BattleTheme.text("title.mods", "Mods"), () -> go(new ModListScreen(this)));
         nav(y + gap * 4, BattleTheme.text("title.standard", "Standard title screen"), BattleUi::showStandardTitle);
         nav(y + gap * 5, BattleTheme.text("title.quit", "Quit"), () -> Minecraft.getInstance().stop());
         if (call) button(MARGIN, height - MARGIN - 20, column,
-                BattleTheme.text("title.breakthrough", "Set up Breakthrough"), this::play).primary();
+                BattleTheme.text("title.quick", "Play Breakthrough"), () -> say(BattleUi.startQuickPlay(this))).primary();
     }
 
     private void nav(int y, Component label, Runnable action) { button(MARGIN, y, column, label, action).quiet(); }
-
-    /** A battle needs a world, so both routes start with choosing one. */
-    private void play() { go(new BattlePlayScreen(this)); }
 
     @Override protected void update() { }
 
@@ -69,6 +70,17 @@ public final class BattleTitleScreen extends BattleScreen {
         g.fill(MARGIN, under, MARGIN + (single ? half : half / 2 - 2), under + 2, BattleTheme.BLUE);
         g.fill(single ? accordLeft : MARGIN + half / 2 + 2, under + 2,
                 single ? accordLeft + font.width("ACCORD") * size : MARGIN + half, under + 4, BattleTheme.RED);
+
+        // Why a match could not start, beside the navigation so it covers no button.
+        if (!notice().getString().isEmpty()) {
+            int from = column + 3 * MARGIN;
+            var lines = font.split(notice(), Math.min(300, width - MARGIN - from) - 12);
+            int top = height - MARGIN - 9 - lines.size() * 10;
+            g.fill(from, top, Math.min(from + 300, width - MARGIN), height - MARGIN, BattleTheme.SOLID);
+            g.fill(from, top, from + 2, height - MARGIN, BattleTheme.AMBER);
+            for (int i = 0; i < lines.size(); i++)
+                g.drawString(font, lines.get(i), from + 7, top + 5 + i * 10, BattleTheme.AMBER, false);
+        }
 
         if (!call) return;
         BattleTheme.large(g, font, BattleTheme.mode(), MARGIN, callTop, 2, column, BattleTheme.TEXT);

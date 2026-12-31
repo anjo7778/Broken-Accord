@@ -1,0 +1,407 @@
+package org.brokenaccord.smoke;
+
+import com.mojang.logging.LogUtils;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.Util;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.storage.LevelResource;
+import org.brokenaccord.BattleMenu.*;
+import org.brokenaccord.BrokenAccord;
+import org.brokenaccord.client.BattleClient;
+import org.brokenaccord.client.QuickPlayClient;
+import org.brokenaccord.client.ui.BattleGateway;
+import org.brokenaccord.client.ui.BattleUi;
+import org.lwjgl.glfw.GLFW;
+import org.slf4j.Logger;
+
+/** Runs only at Home after the ordinary custom 0-bot, 31-ticket walk and server shutdown. */
+final class HostedQuickPlay {
+    private enum Phase {
+        BEGIN, HOME, MODE, PREVIEW, REJECTION, CANCEL, SELECT, CONFIRM, ACTIVE,
+        RESULT, NEXT, PAUSE, END, STOP, BACK, EXIT, DONE
+    }
+    private static final Logger LOG = LogUtils.getLogger();
+    private static final Settings PRESET = new Settings(8, 30, 120);
+    // Escape, featured Back, watcher to a natural result, Next match, fresh EDC.
+    private static final List<Role> ORDER = List.of(Role.NONE, Role.NONE, Role.SPECTATE, Role.NATO, Role.EDC);
+    private static final List<String> LABELS = List.of("escape", "back", "watch", "nato", "edc");
+    private final Map<Path, byte[]> frozen = new HashMap<>();
+    private final Set<Path> worlds = new HashSet<>();
+    private final Set<Long> matches = new HashSet<>();
+    private Phase phase = Phase.BEGIN;
+    private long entered, settled;
+    private int cycle, writes, frames;
+    private MinecraftServer server;
+    private Path saves, current;
+    private View preview;
+    private boolean confirming;
+    private CompletableFuture<Reply> action;
+    private CompletableFuture<BrokenAccord.RoundSummary> summary;
+
+    private final BattleGateway watch = new BattleGateway() {
+        @Override public boolean pending() { return LIVE.pending(); }
+        @Override public CompletableFuture<Reply> read() { return LIVE.read(); }
+        @Override public CompletableFuture<Reply> submit(View v, Action a, Settings settings) {
+            require(confirming && action == null && v.revision().equals(preview.revision())
+                    && a == Action.valueOf(ORDER.get(cycle).name()) && PRESET.equals(settings),
+                    "unexpected, repeated or modified deployment");
+            writes++;
+            return action = LIVE.submit(v, a, settings);
+        }
+    };
+
+    boolean tick(Minecraft mc, KeyMapping menu, boolean mods) throws IOException {
+        long elapsed = Util.getMillis() - entered;
+        if (phase != Phase.BEGIN)
+            require(elapsed < (phase == Phase.RESULT ? 360_000 : 90_000), "timeout at " + screen(mc));
+        if (phase != Phase.BEGIN && mc.getOverlay() != null) return false;
+        if (phase != Phase.BEGIN && elapsed < 350) return false;
+        String page = screen(mc);
+        require(!page.equals("BattleSetupScreen") && !page.equals("BattlePlayScreen")
+                && !page.equals("SelectWorldScreen") && !page.equals("CreateWorldScreen"),
+                "unexpected detour " + page);
+        switch (phase) {
+            case BEGIN -> {
+                Path home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
+                require(Boolean.getBoolean("brokenaccord.clientSmoke") && "true".equals(System.getenv("GITHUB_ACTIONS"))
+                        && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                        && "Linux".equals(System.getenv("RUNNER_OS")) && "true".equals(System.getenv("BA_QUICK_TRIAL"))
+                        && mc.gameDirectory.toPath().toRealPath().equals(home)
+                        && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
+                        && home.getFileName().toString().startsWith("ba-client-"), "wrong isolated home");
+                saves = mc.getLevelSource().getBaseDir().toRealPath();
+                require(saves.equals(home.resolve("saves")) && page.equals("BattleTitleScreen")
+                        && mc.level == null && mc.getSingleplayerServer() == null, "custom still attached");
+                try (var list = Files.list(saves)) {
+                    for (Path folder : list.toList()) if (Files.isDirectory(folder)) {
+                        require(folder.toRealPath().equals(folder), "unexpected save link");
+                        if (Files.isRegularFile(folder.resolve("level.dat"))) freeze(folder);
+                    }
+                }
+                require(!frozen.isEmpty(), "missing custom world");
+                emptyCatalogue(mc);
+                BattleUi.connect(watch);
+                next(Phase.HOME);
+            }
+            case HOME -> {
+                require(page.equals("BattleTitleScreen") && !BattleUi.quickPlay() && mc.level == null
+                        && mc.getSingleplayerServer() == null && !BattleClient.pending(), "home still bound");
+                unchanged();
+                if (cycle == 1) {
+                    capture(mc, "featured");
+                    click(mc, "Play Breakthrough");
+                    next(Phase.PREVIEW);
+                } else {
+                    click(mc, "Play Broken Accord");
+                    next(Phase.MODE);
+                }
+            }
+            case MODE -> {
+                require(page.equals("BattleModeScreen") && button(mc, "Custom Game") != null, "missing mode choice");
+                if (cycle == 0) capture(mc, "play");
+                click(mc, "Breakthrough");
+                next(Phase.PREVIEW);
+            }
+            case PREVIEW -> {
+                if (!page.equals("BattleDeployScreen") || !paused(mc) || !ready(mc, "Deploy")
+                        || !BattleUi.shownView().ready()) {
+                    settled = 0;
+                    return false;
+                }
+                if (settled == 0) settled = Util.getMillis();
+                if (Util.getMillis() - settled < 900) return false;
+                if (cycle == 3 && server != null) {
+                    require(server.isStopped(), "Next match overlapped servers");
+                    freeze(current);
+                }
+                server = mc.getSingleplayerServer();
+                require(server != null && !server.isPublished() && mc.player != null && mc.level != null
+                        && !mc.player.isCreative() && !mc.player.isSpectator(), "not private Survival");
+                current = server.getWorldPath(LevelResource.ROOT).toRealPath();
+                unchanged();
+                require(current.getParent().equals(saves) && !frozen.containsKey(current) && worlds.add(current)
+                        && current.getFileName().toString().startsWith("Broken Accord - Training Ground"),
+                        "ordinary or repeated world");
+                preview = BattleUi.shownView();
+                require(BattleUi.quickPlay() && "Training Ground".equals(BattleUi.quickMapName())
+                        && mc.screen.getTitle().getString().equals("Deployment: Training Ground")
+                        && preview.stage() == Stage.SETUP && preview.role() == Role.NONE
+                        && preview.objective() == null && preview.result() == null && preview.route().size() == 2
+                        && PRESET.equals(preview.settings()) && preview.freeSlots() == 36
+                        && mc.player.getInventory().isEmpty() && !BattleClient.pending()
+                        && preview.rifleKits() == mods && writes == Math.max(0, cycle - 2), "incorrect first view");
+                verifySlot(mc, preview.natoWeapon());
+                require(button(mc, "Choose side") == null && button(mc, "Change setup") == null, "editable setup");
+                capture(mc, LABELS.get(cycle) + "preview");
+                LOG.info("BA_CLIENT QUICK preview={} map={} folder={} route={} rules={} default=NATO",
+                        cycle, BattleUi.quickMapName(), current.getFileName(), preview.route(), preview.settings());
+                if (cycle == 0) {
+                    // Exercise the real server rejection separately from button submissions.
+                    action = BattleClient.submit(preview, Action.NATO, new Settings(7, 31, 90));
+                    next(Phase.REJECTION);
+                } else next(cycle == 1 ? Phase.CANCEL : Phase.SELECT);
+            }
+            case REJECTION -> {
+                if (!action.isDone()) return false;
+                var response = action.join();
+                require(!response.accepted() && response.message().contains("preset")
+                        && response.view().equals(preview) && writes == 0, "custom rules escaped validation");
+                action = null;
+                click(mc, "EDC rifleman");
+                next(Phase.CANCEL);
+            }
+            case CANCEL -> {
+                require(writes == 0 && mc.player.getInventory().isEmpty() && BattleUi.shownView().equals(preview),
+                        "unconfirmed change");
+                if (cycle == 0) {
+                    verifySlot(mc, preview.edcWeapon());
+                    escape(mc);
+                } else click(mc, "Back");
+                next(Phase.EXIT);
+            }
+            case SELECT -> {
+                if (cycle == 2) click(mc, "Watch with HUD");
+                if (cycle == 4) click(mc, "EDC rifleman");
+                next(Phase.CONFIRM);
+            }
+            case CONFIRM -> {
+                String label = cycle == 2 ? "Watch with HUD" : "Deploy";
+                if (!ready(mc, label)) return false;
+                require(BattleUi.shownView().equals(preview) && mc.player.getInventory().isEmpty(), "premature issue");
+                if (cycle != 2) verifySlot(mc, cycle == 3 ? preview.natoWeapon() : preview.edcWeapon());
+                capture(mc, LABELS.get(cycle) + "confirm");
+                Screen before = mc.screen;
+                confirming = true;
+                try { click(mc, label); } finally { confirming = false; }
+                require(action != null && BattleClient.pending(), "no pending server submission");
+                escape(mc);
+                require(mc.screen == before && BattleUi.quickPlay() && BattleClient.pending(),
+                        "Escape abandoned a pending deployment");
+                next(Phase.ACTIVE);
+            }
+            case ACTIVE -> {
+                if (!action.isDone() || mc.screen != null || mc.isPaused() || elapsed < 950) return false;
+                Reply reply = action.join();
+                View live = BattleUi.shownView();
+                Role role = ORDER.get(cycle);
+                require(reply.accepted() && reply.view().role() == role && reply.view().stage() == Stage.ACTIVE
+                        && PRESET.equals(reply.view().settings()) && reply.view().objective().tickets() == 30
+                        && reply.view().objective().seconds() == 120 && live.stage() == Stage.ACTIVE
+                        && live.role() == role && live.route().equals(preview.route()) && PRESET.equals(live.settings())
+                        && live.freeSlots() == (cycle == 2 ? 36 : 34) && !BattleClient.pending(),
+                        "wrong live deployment " + live);
+                String issued = kit(mc, mods, role);
+                capture(mc, LABELS.get(cycle) + "hud");
+                LOG.info("BA_CLIENT QUICK active={} kit={} pendingEscape=blocked slots={} tickets=30 seconds=120",
+                        role, issued, 36 - live.freeSlots());
+                action = null;
+                if (cycle == 2) next(Phase.RESULT);
+                else {
+                    KeyMapping.click(menu.getDefaultKey());
+                    next(Phase.PAUSE);
+                }
+            }
+            case RESULT -> {
+                if (!page.equals("BattleResultScreen") || !paused(mc) || !ready(mc, "Next match")) return false;
+                View view = BattleUi.shownView();
+                if (view.stage() != Stage.RESULT || view.result() == null) return false;
+                require(button(mc, "Replay") == null && button(mc, "Change setup") == null
+                        && view.result().winner() != Role.NONE && !view.allows(Action.NATO), "unsafe result actions");
+                if (!finished(view.result().winner())) return false;
+                next(Phase.NEXT);
+            }
+            case NEXT -> {
+                capture(mc, "result");
+                Screen result = mc.screen;
+                click(mc, "Next match");
+                require(!BattleUi.nextQuickMatch(result).getString().isEmpty(), "duplicate Next match accepted");
+                cycle++;
+                next(Phase.PREVIEW);
+            }
+            case PAUSE -> {
+                if (!page.equals("BattlePauseScreen") || !paused(mc) || !ready(mc, "End battle...")) return false;
+                click(mc, "End battle...");
+                next(Phase.END);
+            }
+            case END -> {
+                if (!page.equals("BattleEndScreen") || !paused(mc) || !ready(mc, "End battle")) return false;
+                click(mc, "End battle");
+                next(Phase.STOP);
+            }
+            case STOP -> {
+                if (mc.screen != null || mc.isPaused() || BattleClient.pending()
+                        || BattleUi.shownView().stage() != Stage.SETUP) return false;
+                if (!finished(Role.NONE)) return false;
+                KeyMapping.click(menu.getDefaultKey());
+                next(Phase.BACK);
+            }
+            case BACK -> {
+                if (!page.equals("BattleDeployScreen") || !paused(mc) || !ready(mc, "Deploy")) return false;
+                require(BattleUi.quickPlay() && PRESET.equals(BattleUi.shownView().settings()),
+                        "B after stop lost the quick preset");
+                click(mc, "Back");
+                next(Phase.EXIT);
+            }
+            case EXIT -> {
+                if (!page.equals("BattleTitleScreen") || !server.isStopped()) return false;
+                require(mc.level == null && mc.player == null && mc.getSingleplayerServer() == null
+                        && !BattleUi.quickPlay() && !BattleClient.pending(), "world leaked past exit");
+                freeze(current);
+                unchanged();
+                server = null;
+                if (++cycle < ORDER.size()) next(Phase.HOME);
+                else {
+                    require(writes == 3 && matches.size() == 3 && worlds.size() == 5 && frames == 14,
+                            "incomplete Quick Play sequence");
+                    BattleUi.connect(BattleGateway.LIVE);
+                    LOG.info("BA_CLIENT QUICK PASS maps=1 worlds=5 cancel=2 writes=3 results=1 stops=2 frames=14 priorLevelData=unchanged");
+                    next(Phase.DONE);
+                    return true;
+                }
+            }
+            case DONE -> throw new IllegalStateException("Quick Play ran twice");
+        }
+        return false;
+    }
+
+    private void emptyCatalogue(Minecraft mc) throws IOException {
+        // Exercise only the unavailable-map path through the production selector.
+        // All actual world starts go through the visible Home, Play and result buttons.
+        try {
+            var entry = QuickPlayClient.class.getDeclaredMethod("start", Screen.class, boolean.class, List.class);
+            require(entry.trySetAccessible(), "missing catalogue overload");
+            Screen before = mc.screen;
+            var notice = (net.minecraft.network.chat.Component) entry.invoke(null, before, false, List.of());
+            require(notice.getString().contains("No compatible battlefield") && before == mc.screen
+                    && mc.getSingleplayerServer() == null && !BattleUi.quickPlay(), "empty pool opened a world");
+            unchanged();
+            LOG.info("BA_CLIENT QUICK empty=blocked customSaves={}", frozen.size());
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Quick Play catalogue probe failed", failure);
+        }
+    }
+
+    private boolean finished(Role winner) {
+        if (summary == null) {
+            var owner = server;
+            summary = owner.submit(() -> BrokenAccord.lastRound(owner.overworld()).orElseThrow());
+        }
+        if (!summary.isDone()) return false;
+        var row = summary.join();
+        summary = null;
+        require(row.winner() == winner && row.matchId() > 0 && matches.add(row.matchId())
+                && row.natoDeployed() == 8 && row.edcDeployed() == 8 && row.remainingSoldiers() == 0
+                && row.remainingArrows() == 0 && row.targetingFailures() == 0 && row.soldierFallbacks() == 0
+                && row.playerDeaths() == 0, "bad final summary " + row);
+        if (cycle == 2) require(row.watcherSeconds() > 0 && row.natoPlayerSeconds() == 0
+                && row.edcPlayerSeconds() == 0 && row.rifleShots() + row.arrowsFired() > 0, "no AI combat");
+        LOG.info("BA_CLIENT QUICK finished={} row={}", ORDER.get(cycle), row);
+        return true;
+    }
+
+    private void freeze(Path folder) throws IOException {
+        require(folder.getParent().equals(saves) && !frozen.containsKey(folder), "duplicate save");
+        byte[] bytes = Files.readAllBytes(folder.resolve("level.dat"));
+        require(bytes.length != 0, "empty save");
+        frozen.put(folder, bytes);
+    }
+
+    private void unchanged() throws IOException {
+        for (var e : frozen.entrySet())
+            require(Arrays.equals(e.getValue(), Files.readAllBytes(e.getKey().resolve("level.dat"))),
+                    "prior level.dat changed");
+    }
+
+    private static void verifySlot(Minecraft mc, String name) {
+        var label = net.minecraft.network.chat.Component.translatable("brokenaccord.ui.slot.value",
+                net.minecraft.network.chat.Component.translatable("brokenaccord.ui.slot.primary"), name);
+        require(button(mc, label.getString()) != null, "wrong preview weapon " + name);
+    }
+
+    private String kit(Minecraft mc, boolean mods, Role role) {
+        ItemStack stack = mc.player.getMainHandItem();
+        if (role == Role.SPECTATE) {
+            require(mc.player.getInventory().isEmpty(), "watcher kit");
+            return "none";
+        }
+        if (!mods) {
+            require(stack.is(Items.BOW) && mc.player.getInventory().items.stream()
+                    .anyMatch(i -> i.is(Items.ARROW) && i.getCount() == 32), "missing bow or arrows");
+            return "bow";
+        }
+        try {
+            var api = Class.forName("com.tacz.guns.api.item.IGun");
+            var gun = api.getMethod("getIGunOrNull", ItemStack.class).invoke(null, stack);
+            require(gun != null, "missing rifle");
+            String id = api.getMethod("getGunId", ItemStack.class).invoke(gun, stack).toString();
+            require(id.equals(role == Role.NATO ? "tacz:m4a1" : "tacz:ak47")
+                    && mc.player.getInventory().items.stream().anyMatch(i -> i.getCount() == 30),
+                    "incorrect rifle or ammunition");
+            return id;
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot inspect Quick Play kit", error);
+        }
+    }
+
+    private static String screen(Minecraft mc) {
+        return mc.screen == null ? "" : mc.screen.getClass().getSimpleName();
+    }
+    private static boolean paused(Minecraft mc) {
+        return mc.isPaused() && mc.getSingleplayerServer() != null && mc.getSingleplayerServer().isPaused();
+    }
+    private static AbstractButton button(Minecraft mc, String label) {
+        AbstractButton found = null;
+        for (var child : mc.screen.children())
+            if (child instanceof AbstractButton b && b.visible && label.equals(b.getMessage().getString())) found = b;
+        return found; // The footer is last when Watch with HUD also labels the selected role.
+    }
+    private static boolean ready(Minecraft mc, String label) {
+        var b = button(mc, label);
+        return b != null && b.active && b.getTooltip() == null;
+    }
+    private static void click(Minecraft mc, String label) {
+        var b = button(mc, label);
+        require(ready(mc, label) && mc.screen.mouseClicked(b.getX() + b.getWidth() / 2.0,
+                b.getY() + b.getHeight() / 2.0, 0), "cannot press " + label);
+    }
+    private static void escape(Minecraft mc) {
+        mc.screen.keyPressed(GLFW.GLFW_KEY_ESCAPE, 0, 0);
+    }
+
+    private void capture(Minecraft mc, String name) throws IOException {
+        var w = mc.getWindow();
+        require(w.getWidth() == 1280 && w.getHeight() == 720 && w.getGuiScale() == 2, "wrong quick frame size");
+        var path = mc.gameDirectory.toPath().resolve("frames/access-1280x720-g2-quick" + name + ".png");
+        require(Files.notExists(path), "repeated quick frame " + name);
+        try (var image = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+            image.writeToFile(path);
+        }
+        frames++;
+    }
+
+    private void next(Phase value) {
+        entered = Util.getMillis();
+        settled = 0;
+        phase = value;
+        LOG.info("BA_CLIENT QUICK cycle={} phase={}", cycle, value);
+    }
+    private static void require(boolean valid, String message) {
+        if (!valid) throw new IllegalStateException("Quick Play " + message);
+    }
+}

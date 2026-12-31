@@ -13,10 +13,39 @@ final class MenuController {
     private UUID revision = UUID.randomUUID();
     private Settings settings = Settings.DEFAULT;
     private Result result;
+    private QuickPlayMaps quickMap;
+    private List<Sector> quickRoute = List.of();
+
+    boolean bindQuick(ServerPlayer player, QuickPlayMaps map) {
+        if (quickMap != null || BrokenAccord.battle != null || !game.plan.isEmpty() || game.field != null
+                || result != null || !map.rules().problem().isEmpty()) return false;
+        quickRoute = game.preview(player);
+        quickMap = map;
+        settings = map.rules();
+        invalidate();
+        BrokenAccord.LOG.info("BA_QUICK BOUND map={} sectors={} bots={} tickets={} seconds={}",
+                map.id(), quickRoute.size(), settings.botsPerSide(), settings.tickets(), settings.secondsPerSector());
+        return true;
+    }
+
+    boolean quickPlay() { return quickMap != null; }
+    List<Sector> quickRoute() { return quickRoute; }
+    boolean allowsStart(ServerPlayer player, int bots, int tickets, int seconds) {
+        if (quickMap == null) return true;
+        var server = player.serverLevel().getServer();
+        return server.isSingleplayer() && !server.isPublished() && server.isSingleplayerOwner(player.getGameProfile())
+                && player.level() == server.overworld() && quickMap.rules().equals(new Settings(bots, tickets, seconds));
+    }
 
     MenuController(BrokenAccord game) { this.game = game; }
     void invalidate() { revision = UUID.randomUUID(); }
-    void reset() { result = null; settings = Settings.DEFAULT; invalidate(); }
+    void reset() {
+        quickMap = null;
+        quickRoute = List.of();
+        result = null;
+        settings = Settings.DEFAULT;
+        invalidate();
+    }
     void started(int bots, int tickets, int seconds) {
         settings = new Settings(bots, tickets, seconds);
         result = null;
@@ -73,6 +102,10 @@ final class MenuController {
             disabled.put(Action.EDC, reason);
         }
         if (playing) disabled.put(Action.SPECTATE, "Leave your faction before watching.");
+        if (quickPlay() && result != null && !active) {
+            for (Action action : List.of(Action.NATO, Action.EDC, Action.SPECTATE))
+                disabled.put(action, "Choose Next Match to load a fresh battlefield.");
+        }
         String blocked = !sameLevel ? "Return to the dimension containing your sector plan."
                 : !alive ? "Respawn before deploying."
                 : active && match.rifleman.arriving(p.getUUID()) ? BattleMenu.RESPAWN_PENDING
@@ -143,6 +176,9 @@ final class MenuController {
             case END -> game.stop();
             default -> throw new IllegalStateException("Unhandled menu action");
         }
+        if (quickMap != null && accepted && start)
+            BrokenAccord.LOG.info("BA_QUICK DEPLOY map={} action={} bots={} tickets={} seconds={}",
+                    quickMap.id(), action, settings.botsPerSide(), settings.tickets(), settings.secondsPerSector());
         invalidate();
         return new Reply(accepted, snapshot(p), notice);
     }

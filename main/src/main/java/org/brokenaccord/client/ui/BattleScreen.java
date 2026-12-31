@@ -149,7 +149,7 @@ abstract class BattleScreen extends Screen {
         boolean tall = height >= 300;
         int x = left + 8;
         int trail = right - left >= 400 ? trail(g, bar) : 0;
-        BattleTheme.large(g, font, title, x, tall ? 12 : 8, tall ? 2 : 1, right - 8 - x - trail, BattleTheme.TEXT);
+        BattleTheme.large(g, font, getTitle(), x,tall ? 12 : 8, tall ? 2 : 1, right - 8 - x - trail, BattleTheme.TEXT);
         g.fill(x, bar - 2, x + 24, bar, BattleTheme.AMBER);
 
         var lines = font.split(notice, right - left - 16);
@@ -168,7 +168,8 @@ abstract class BattleScreen extends Screen {
         Component[] names = {BattleTheme.text("step.setup", "Setup"), BattleTheme.text("step.deploy", "Deploy"),
                 BattleTheme.text("step.weapon", "Weapon")};
         int end = right - 8;
-        for (int i = names.length - 1; i >= 0; i--) {
+        // Quick Play has no setup page.
+        for (int i = names.length - 1; i >= (BattleUi.quickPlay() ? 1 : 0); i--) {
             int wide = font.width(names[i]);
             boolean here = i == step();
             g.drawString(font, names[i], end - wide, y, here ? BattleTheme.TEXT : BattleTheme.MUTED, false);

@@ -45,7 +45,8 @@ public final class BattlePauseScreen extends BattleScreen {
     }
 
     private void redeploy() {
-        if (!fighting()) go(BattleUi.join(this));
+        // Quick Play has fixed rules, so it goes to deployment even when no battle is running.
+        if (!fighting()) go(BattleUi.quickPlay() ? new BattleDeployScreen(this) : BattleUi.join(this));
         else send(Action.REDEPLOY, view().settings(), () -> {
             BattleHud.notice(notice());
             go(null);
@@ -56,7 +57,7 @@ public final class BattlePauseScreen extends BattleScreen {
         View view = view();
         boolean fighting = fighting();
         redeploy.setMessage(fighting ? BattleTheme.text("pause.redeploy", "Redeploy")
-                : view.stage() == Stage.ACTIVE ? BattleTheme.text("pause.choose", "Choose side")
+                : view.stage() == Stage.ACTIVE || BattleUi.quickPlay() ? BattleTheme.text("pause.choose", "Choose side")
                 : BattleTheme.text("pause.setup", "Set up a battle"));
         redeploy.reason(fighting ? blocked(Action.REDEPLOY) : null);
         supply.reason(blocked(Action.SUPPLY));
