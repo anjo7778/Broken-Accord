@@ -8,6 +8,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +84,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
             close();
             return false;
         } catch (IOException | RuntimeException e) {
+            if (session != null) session.reportFailure();
             close();
             throw e;
         }
@@ -105,12 +107,18 @@ public final class HostedRagdollChecks implements AutoCloseable {
     private record Pending(Pillager bot, Death death) {}
     private record Pixel(int x, int y) {}
     private record Seen(Vec3 center, Pixel pixel, boolean hurt, boolean separated) {}
-    private record Frame(NativeImage image, long time, int tick, Map<Subject, Seen> visible,
+    private record Frame(NativeImage image, long time, int tick, Map<Subject, Seen> visible, Map<UUID, Rejection> excluded,
                          String state, int renders) {}
     private record Choice(Death death, Pixel anchor, Frame previous, Frame latest,
                           boolean separated, boolean hurt) {
         int rank() { return (separated ? 2 : 0) + (hurt ? 0 : 1); }
     }
+    private enum Rejection {
+        EVENT_AGE, OFF_SCREEN, BLOCKED, NO_PAIR, STALE_PAIR, POSITION, PROJECTION,
+        PRE_NOT_RENDERED, PRE_MARGIN, PRE_STATE, PRE_BLOCKED, PRE_OVERLAP, PRE_IDENTITY
+    }
+    private record Observation(int tick, long match, long sector, long battleTick, long lastRound,
+                               Role winner, boolean spectator, int confirmed, int expired, int pending) {}
 
     /** Registered only while armed. Server callbacks publish immutable facts, never entities. */
     public static final class Session {
@@ -122,6 +130,8 @@ public final class HostedRagdollChecks implements AutoCloseable {
         private final ArrayBlockingQueue<Death> confirmed = new ArrayBlockingQueue<>(32);
         private volatile RuntimeException failure;
         private volatile int verifiedTick = -1;
+        private volatile Observation observation;
+        private int confirmations, expired; // server thread
 
         // The render thread owns everything below.
         private final Path output;
@@ -135,6 +145,8 @@ public final class HostedRagdollChecks implements AutoCloseable {
         private Pixel anchor;
         private boolean separated, preHurt;
         private int reads, deaths, visibleFrames;
+        private int renderedSamples, projectedSamples, clearSamples, isolatedSamples, eligible;
+        private final Map<Rejection, Integer> rejected = new EnumMap<>(Rejection.class);
         private long lastRead;
 
         private Session(MinecraftServer server, long match, Path output, ClientLevel level, LocalPlayer camera) {
@@ -169,24 +181,49 @@ public final class HostedRagdollChecks implements AutoCloseable {
             try {
                 var viewer = server.getPlayerList().getPlayer(owner);
                 var counters = BrokenAccord.profileCounters(server.overworld());
+                long observed = counters.getOrDefault("matchId", -1L);
+                long sector = counters.getOrDefault("sector", -1L);
+                boolean spectator = viewer != null && viewer.isSpectator();
+                var last = BrokenAccord.lastRound(server.overworld()).orElse(null);
+                int tick = server.getTickCount();
+                observation = new Observation(tick, observed, sector, counters.getOrDefault("battleTick", -1L),
+                        last == null ? -1L : last.matchId(), last == null ? Role.NONE : last.winner(),
+                        spectator, confirmations, expired, pending.size());
                 require(server.isSingleplayer() && !server.isPublished() && server.getPlayerCount() == 1
-                        && "Broken Accord Demo".equals(server.getWorldData().getLevelName())
-                        && viewer != null && viewer.isSpectator() && server.isSingleplayerOwner(viewer.getGameProfile())
-                        && viewer.level() == server.overworld() && counters.getOrDefault("matchId", -1L) == match
-                        && counters.getOrDefault("sector", -1L) == 1L, "Lost private replay or first front");
-                verifiedTick = server.getTickCount();
+                        && "Broken Accord Demo".equals(server.getWorldData().getLevelName()), "Lost private demo");
+                require(viewer != null && server.isSingleplayerOwner(viewer.getGameProfile()), "Lost replay owner");
+                require(spectator && viewer.level() == server.overworld(), "Lost overworld spectator");
+                require(observed == match, last != null && last.matchId() == match
+                        ? "Replay ended before capture completed" : "Missing or changed match");
+                require(sector == 1L, "First front changed or unavailable");
+                verifiedTick = tick;
                 // A death callback alone can precede cancellation. Check the actual victim after simulation.
                 pending.removeIf(p -> {
                     if (p.bot.isDeadOrDying() && p.bot.getHealth() <= 0 && p.bot.deathTime > 0) {
                         require(confirmed.offer(p.death), "Death queue overflow");
+                        confirmations++;
                         return true;
                     }
                     // A lethal hit after the victim's tick will not advance deathTime until the next tick.
-                    return server.getTickCount() - p.death.tick >= 2;
+                    if (tick - p.death.tick < 2) return false;
+                    expired++;
+                    return true;
                 });
             } catch (RuntimeException e) {
                 failure = e;
             }
+        }
+
+        // Failure only. Keep render counters on the client and publish an immutable server
+        // snapshot from the start of Post, including deaths still awaiting confirmation.
+        private void reportFailure() {
+            LOG.warn("BA_CLIENT RAGDOLL failure expectedMatch={} expectedSector=1 lastVerifiedTick={} observed={} elapsedMs={}",
+                    match, verifiedTick, observation, (System.nanoTime() - start) / MS);
+            LOG.warn("BA_CLIENT RAGDOLL sampling reads={} visibleFrames={} rendered={} projected={} clear={} isolated={} "
+                            + "confirmedPolled={} eligible={} rejected={} selected={} deathTick={} postFrames={}",
+                    reads, visibleFrames, renderedSamples, projectedSamples, clearSamples, isolatedSamples,
+                    deaths, eligible, rejected, death == null ? "none" : death.subject.uuid,
+                    death == null ? -1 : death.tick, death == null ? 0 : frames.size() - 2);
         }
 
         private void checkClient(Minecraft mc) {
@@ -250,10 +287,11 @@ public final class HostedRagdollChecks implements AutoCloseable {
             }
             if (death == null) {
                 if (reads != 0 && now - lastRead < 50 * MS) return;
-                Map<Subject, Seen> visible = visibleSoldiers(partial);
+                Map<UUID, Rejection> excluded = new HashMap<>();
+                Map<Subject, Seen> visible = visibleSoldiers(partial, excluded);
                 if (!visible.isEmpty()) visibleFrames++;
                 if (frames.size() == 6) frames.removeFirst().image.close();
-                capture(mc, visible, "alive", 1);
+                capture(mc, visible, excluded, "alive", 1);
                 return;
             }
 
@@ -268,24 +306,31 @@ public final class HostedRagdollChecks implements AutoCloseable {
                 return;
             }
             require(index != 0 || elapsed < 350 * MS, "Missed death transition");
-            capture(mc, Map.of(), entity == null ? "absent" : "dead",
+            capture(mc, Map.of(), Map.of(), entity == null ? "absent" : "dead",
                     rendered.getOrDefault(death.subject.uuid, 0));
         }
 
-        private void capture(Minecraft mc, Map<Subject, Seen> visible, String state, int renders) {
+        private void capture(Minecraft mc, Map<Subject, Seen> visible, Map<UUID, Rejection> excluded,
+                             String state, int renders) {
             require(++reads <= 192, "Readback limit reached");
             int tick = verifiedTick;
             NativeImage image = Screenshot.takeScreenshot(mc.getMainRenderTarget());
             lastRead = System.nanoTime();
-            frames.addLast(new Frame(image, lastRead, tick, visible, state, renders));
+            frames.addLast(new Frame(image, lastRead, tick, visible, excluded, state, renders));
+        }
+
+        private Choice reject(Rejection reason) {
+            rejected.merge(reason, 1, Integer::sum);
+            return null;
         }
 
         // Keep only two adjacent pre-event frames. The client may learn about a kill one
         // frame later, so a still-live render after the server event is never a baseline.
         private Choice assess(Death candidate, long now, float partial) {
-            if (now < candidate.time || now - candidate.time >= 300 * MS) return null;
+            if (now < candidate.time || now - candidate.time >= 300 * MS) return reject(Rejection.EVENT_AGE);
             Pixel pixel = project(candidate.center);
-            if (pixel == null || !clear(candidate.center)) return null;
+            if (pixel == null) return reject(Rejection.OFF_SCREEN);
+            if (!clear(candidate.center)) return reject(Rejection.BLOCKED);
             Frame previous = null;
             Frame latest = null;
             for (Frame frame : frames) {
@@ -293,13 +338,18 @@ public final class HostedRagdollChecks implements AutoCloseable {
                 previous = latest;
                 latest = frame;
             }
-            if (previous == null || candidate.time - previous.time > 350 * MS
-                    || candidate.time - latest.time > 200 * MS) return null;
+            if (previous == null) return reject(Rejection.NO_PAIR);
+            if (candidate.time - previous.time > 350 * MS
+                    || candidate.time - latest.time > 200 * MS) return reject(Rejection.STALE_PAIR);
             boolean isolated = true, hurt = false;
             for (Frame frame : List.of(previous, latest)) {
                 Seen seen = frame.visible.get(candidate.subject);
-                if (seen == null || seen.center.distanceToSqr(candidate.center) > 2.5 * 2.5
-                        || Math.hypot(seen.pixel.x - pixel.x, seen.pixel.y - pixel.y) > 70) return null;
+                if (seen == null) return reject(frame.excluded.getOrDefault(candidate.subject.uuid,
+                        frame.visible.keySet().stream().anyMatch(key -> key.uuid.equals(candidate.subject.uuid))
+                                ? Rejection.PRE_IDENTITY : Rejection.PRE_NOT_RENDERED));
+                if (seen.center.distanceToSqr(candidate.center) > 2.5 * 2.5) return reject(Rejection.POSITION);
+                if (Math.hypot(seen.pixel.x - pixel.x, seen.pixel.y - pixel.y) > 70)
+                    return reject(Rejection.PROJECTION);
                 isolated &= seen.separated;
                 hurt |= seen.hurt;
             }
@@ -310,6 +360,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
                     if (other != null && nearby(pixel, other)) isolated = false;
                 }
             }
+            eligible++;
             return new Choice(candidate, pixel, previous, latest, isolated, hurt);
         }
 
@@ -317,24 +368,42 @@ public final class HostedRagdollChecks implements AutoCloseable {
             return Math.abs(b.x - a.x) < 48 && Math.abs(b.y - a.y) < 64;
         }
 
-        private Map<Subject, Seen> visibleSoldiers(float partial) {
+        private Map<Subject, Seen> visibleSoldiers(float partial, Map<UUID, Rejection> excluded) {
             Map<Subject, Seen> visible = new HashMap<>();
             List<Pixel> others = new ArrayList<>();
             for (var entity : level.entitiesForRendering()) {
                 if (!(entity instanceof Pillager bot) || !rendered.containsKey(bot.getUUID())) continue;
+                renderedSamples++;
                 Vec3 center = bot.getPosition(partial).add(0, bot.getBbHeight() * 0.5, 0);
                 Pixel pixel = project(center);
-                if (pixel == null) continue;
+                if (pixel == null) {
+                    excluded.put(bot.getUUID(), Rejection.PRE_MARGIN);
+                    continue;
+                }
+                projectedSamples++;
                 others.add(pixel);
                 if (!bot.isAlive() || bot.isInvisible() || bot.getCustomName() == null
-                        || rendered.get(bot.getUUID()) != 1 || !clear(center)
-                        || !clear(center.add(0, 0.6, 0)) || !clear(center.add(0, -0.6, 0))) continue;
+                        || rendered.get(bot.getUUID()) != 1) {
+                    excluded.put(bot.getUUID(), Rejection.PRE_STATE);
+                    continue;
+                }
+                if (!clear(center) || !clear(center.add(0, 0.6, 0)) || !clear(center.add(0, -0.6, 0))) {
+                    excluded.put(bot.getUUID(), Rejection.PRE_BLOCKED);
+                    continue;
+                }
                 String side = bot.getCustomName().getString();
                 visible.put(new Subject(bot.getUUID(), bot.getId(), side), new Seen(center, pixel, bot.hurtTime > 0, false));
             }
             // Ignore overlapping silhouettes even if both entities were submitted to the renderer.
-            visible.values().removeIf(a -> others.stream().anyMatch(b -> b != a.pixel
-                    && Math.abs(b.x - a.pixel.x) < 22 && Math.abs(b.y - a.pixel.y) < 38));
+            clearSamples += visible.size();
+            visible.entrySet().removeIf(entry -> {
+                Pixel a = entry.getValue().pixel;
+                boolean overlap = others.stream().anyMatch(b -> b != a
+                        && Math.abs(b.x - a.x) < 22 && Math.abs(b.y - a.y) < 38);
+                if (overlap) excluded.put(entry.getKey().uuid, Rejection.PRE_OVERLAP);
+                return overlap;
+            });
+            isolatedSamples += visible.size();
             visible.replaceAll((key, a) -> new Seen(a.center, a.pixel, a.hurt,
                     others.stream().noneMatch(b -> b != a.pixel && nearby(a.pixel, b))));
             return visible;

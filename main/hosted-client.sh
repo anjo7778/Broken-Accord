@@ -42,6 +42,14 @@ shopt -s nullglob
 frames=("$BA_CLIENT_HOME"/frames/*.png)
 if (( ${#frames[@]} )); then cp "${frames[@]}" "$output/"; fi
 if (( rc != 0 )) || ! grep -Fq "BA_CLIENT PASS compat=$compat roles=NATO,EDC,HUD stops=3" "$output/steps.log"; then
+  # A later failure must not hide earlier rendered weapon evidence. Only review
+  # the two known filenames, independently, and preserve the original job failure.
+  for shot in "$output/0-GUNPLAY.png" "$output/1-GUNPLAY.png"; do
+    if [[ -s "$shot" ]]; then
+      java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java \
+        --gunplay "$shot" || echo "::warning::Unable to preview an incomplete weapon frame"
+    fi
+  done
   # Keep useful failure categories without printing raw launcher commands or classpaths.
   awk '/OutOfMemoryError|GC overhead limit|Cannot allocate memory/ {oom=1}
        /xvfb-run: error/ {display=1}

@@ -138,6 +138,47 @@ class ProfileEvidence(unittest.TestCase):
         self.record(row | dict(sampleId="no-edge-poll", emptyPolls=0, emptyPollTicks=[],
                                redeploymentPolls=0, redeployments=[gap | dict(polls=0)]))
 
+    def test_casualty_evidence(self):
+        # Fictional recovery. An observed initial deadline alone cannot validate a window.
+        steps = [dict(tick=t, live=0, world=0, pending=14, unprocessed=2, deaths=38,
+                      next=400, last=520, retries=0) for t in range(396, 400)]
+        steps.append(dict(tick=400, live=2, world=2, pending=14, unprocessed=0, deaths=40,
+                          next=415, last=540, retries=0))
+        transfer = {"matchId": 1, "from": 1, "to": 2, "advance": 260, "due": 280,
+                    "restored": 280, "live": 16, "world": 16, "emptyTicks": 20, "polls": 1}
+        gap = dict(matchId=1, sector=2, start=396, due=400, emptyTicks=4, polls=1, steps=steps)
+        row = example("baseline", 1) | dict(
+            seed="21010074", dimension="minecraft:overworld", requestedSeconds=60, seconds=60.01,
+            ticks=1200, rosterTrace="verified", matchId=1, rosterMatchId=1, startBattleTick=200,
+            endBattleTick=1400, startSector=1, endSector=2, emptyPolls=2, emptyPollTicks=[262, 399],
+            redeployments=[transfer], redeploymentPolls=1, unexpectedEmptyPolls=0,
+            casualtyGaps=[gap], casualtyPolls=1)
+        row["battle"]["spectatorSeconds"] = 60
+        log = self.root / "casualty.log"
+
+        def check(changes, failure="active battle"):
+            log.write_text("BA_PROFILE_RESULT " + json.dumps(row | changes) + "\n", encoding="utf-8")
+            self.invoke("check-profile.py", "baseline", log, automatic=True, failure=failure)
+
+        check({}, None)
+        check(dict(emptyPolls=1, emptyPollTicks=[262], casualtyPolls=0,
+                   casualtyGaps=[gap | dict(polls=0)]), None)
+        for changes in (dict(steps=steps[:-1]), dict(due=401), dict(matchId=2), dict(sector=1),
+                        dict(emptyTicks=3), dict(polls=0)):
+            check(dict(casualtyGaps=[gap | changes]))
+        for i, change in ((1, dict(tick=396)), (1, dict(world=1)), (1, dict(retries=1)),
+                          (1, dict(pending=13)), (1, dict(next=405)), (1, dict(deaths=39)),
+                          (2, dict(live=1, world=1, pending=13)), (4, dict(world=1)),
+                          (4, dict(live=0, world=0, pending=16)), (4, dict(last=535))):
+            altered = steps.copy()
+            altered[i] = steps[i] | change
+            check(dict(casualtyGaps=[gap | dict(steps=altered)]))
+        check(dict(casualtyGaps=[gap, gap]))
+        check(dict(emptyPollTicks=[262, 400]))
+        check(dict(incompleteCasualtyGap=gap))
+        check(dict(casualtyPolls=0))
+        self.record(row | dict(requestedSeconds=300, seconds=300.01), failure="active battle")
+
     def test_automatic_spectator(self):
         log = self.root / "automatic.log"
         for variant in VARIANTS:
@@ -164,6 +205,7 @@ class ProfileEvidence(unittest.TestCase):
             row = example(variant, 1) | dict(
                 seed="21010074", dimension="minecraft:overworld", requestedSeconds=60, seconds=60.01,
                 width=1280, height=720, frameLimit=30, ticks=1200, frames=1697, rosterTrace="verified",
+                heapLimit=3840 * 1024 * 1024,
                 matchId=1, rosterMatchId=1, startBattleTick=200, endBattleTick=1400, startSector=1,
                 endSector=1, emptyPollTicks=[], redeployments=[], redeploymentPolls=0,
                 unexpectedEmptyPolls=0) | changes
@@ -197,6 +239,8 @@ class ProfileEvidence(unittest.TestCase):
         for key, value in (("workers", 3), ("frameLimit", 60), ("lithium", "changed")):
             write(folders[-1], **{key: value})
             self.invoke(script, *folders, failure="different " + key)
+        write(folders[-1], heapLimit=4116709376)
+        self.invoke(script, *folders, failure="3840 MiB")
         write(folders[-1], startBattleTick=201, endBattleTick=1401)
         self.invoke(script, *folders, failure="after warmup")
         write(folders[-1])

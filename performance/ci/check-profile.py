@@ -51,7 +51,8 @@ checks = {
     "game mode": data["gameMode"] == mode,
     "completed": (data["end"] == "elapsed" and data["requestedSeconds"] == seconds
                   and data["seconds"] >= seconds and not data["paused"]),
-    "active battle": valid_roster(data),
+    "active battle": valid_roster(data, allow_casualties=not output and
+                                  os.getenv("BA_PROFILE_DRIVE") == "spectator-8"),
     "timings": all(data[k] > 0 for k in ["ticks", "frames", "frameIntervalP95Ms", "tickP95Ms"]),
     "worker failures": data["failed"] == 0,
     "worker limits": (1 <= data["workers"] <= 4 if workers else data["workers"] == 0),

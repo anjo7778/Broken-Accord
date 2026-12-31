@@ -13,7 +13,7 @@ public final class RedeploymentChecks {
     public static void run() {
         for (String scenario : List.of("ok", "missing", "skip", "repeat", "late", "interrupted", "foreign",
                 "outside", "unfinished", "world_empty", "wrong_count")) {
-            var trace = new RedeploymentTrace();
+            var trace = new RedeploymentTrace(false);
             trace.begin(tick(98), () -> 16);
             int polls = 0;
             for (int t = 99; t <= 122; t++) {
@@ -52,12 +52,16 @@ public final class RedeploymentChecks {
             }
         }
         retainFault();
+        for (String scenario : List.of("ok", "full", "retry", "missing", "slot", "deadline",
+                "clock", "early", "late", "foreign", "advance", "incomplete", "world", "deaths"))
+            casualty(scenario);
+        System.out.println("PASS casualty-only slot and world recovery");
         System.out.println("PASS redeployment timing, identity, continuity and world recovery");
         System.out.println("PASS frozen timing boundary and first roster fault");
     }
 
     private static void boundary(int end, String scenario) {
-        var trace = new RedeploymentTrace();
+        var trace = new RedeploymentTrace(false);
         trace.begin(tick(98), () -> 16);
         for (int t = 99; t <= end; t++) {
             var step = tick(t);
@@ -88,8 +92,51 @@ public final class RedeploymentChecks {
             throw new AssertionError("Boundary " + scenario + " " + out);
     }
 
+    private static void casualty(String scenario) {
+        var trace = new RedeploymentTrace(!scenario.equals("full"));
+        trace.begin(tick(82), () -> 16);
+        // Two deaths await processing until 85. One previously pending bot returns at 90.
+        for (int t = 83; t <= 90; t++) {
+            if (t == 90 && scenario.equals("incomplete")) break;
+            var now = tick(t);
+            now.put("botsPerSide", 8L);
+            now.put("liveSoldiers", t < 90 ? 0L : 1L);
+            now.put("unprocessedDeaths", t < 85 ? 2L : 0L);
+            now.put("pendingReplacements", t < 85 ? 14L : t < 90 ? 16L : 15L);
+            now.put("soldierDeaths", t < 85 ? 38L : 40L);
+            now.put("spawnRetries", 0L);
+            now.put("nextReplacementTick", t < 90 ? 90L : 105L);
+            now.put("lastReplacementTick", t < 85 ? 200L : 225L);
+            if (t == 86) {
+                switch (scenario) {
+                    case "retry" -> now.put("spawnRetries", 1L);
+                    case "slot" -> now.put("pendingReplacements", 15L);
+                    case "missing" -> now.remove("lastReplacementTick");
+                    case "clock" -> now.put("battleTick", 87L);
+                    case "deadline" -> now.put("nextReplacementTick", 95L);
+                    case "foreign" -> now.put("matchId", 17L);
+                    case "deaths" -> now.put("soldierDeaths", 41L);
+                    case "advance" -> now.put("sector", 2L);
+                    case "early" -> now.put("liveSoldiers", 1L);
+                }
+            }
+            if (scenario.equals("late") && t == 90) now.put("liveSoldiers", 0L);
+            int world = scenario.equals("world") && t == 84 ? 2 : now.get("liveSoldiers").intValue();
+            trace.observe(now, t == 87 ? 0 : -1, () -> world);
+        }
+        trace.closeWindow();
+        var result = new HashMap<String, Object>();
+        trace.report(result, 1);
+        boolean ok = scenario.equals("ok");
+        if (ok != "verified".equals(result.get("rosterTrace"))
+                || !Integer.valueOf(ok ? 1 : 0).equals(result.get("casualtyPolls"))
+                || !Integer.valueOf(ok ? 0 : 1).equals(result.get("unexpectedEmptyPolls"))
+                || !List.of(87L).equals(result.get("emptyPollTicks")))
+            throw new AssertionError("Casualty " + scenario + " " + result);
+    }
+
     private static void retainFault() {
-        var trace = new RedeploymentTrace();
+        var trace = new RedeploymentTrace(false);
         trace.begin(tick(97), () -> 16);
         var loss = tick(98);
         loss.put("liveSoldiers", 0L);

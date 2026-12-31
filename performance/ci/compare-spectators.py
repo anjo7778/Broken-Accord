@@ -39,6 +39,8 @@ def read_sample(directory):
     if (row.get("rosterTrace") != "verified" or row["startBattleTick"] != 200
             or row["peakSoldiers"] > 16 or not row["sampleId"]):
         sys.exit(f"{variant} requires a verified 8v8 window after warmup")
+    if row["heapLimit"] != 3840 * 1024 * 1024:
+        sys.exit(f"{variant} did not use the 3840 MiB diagnostic heap limit")
     return row
 
 

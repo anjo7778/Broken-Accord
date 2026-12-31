@@ -127,7 +127,8 @@ there is no active battle in this level. Include the following keys as longs.
   It resets on every advance. Record the actual recovery tick even when it misses the deadline.
 - `liveSoldiers` counts living AI in the current match's slots. Players do not count.
 
-Main supplies six optional Long values for the first invalid roster observation.
+Main supplies six optional Long values for roster diagnostics. All six are required
+to establish a casualty-only gap in the short 8v8 spectator observation.
 
 - `unprocessedDeaths` counts dead bots still in their slots before the next five-tick roster update.
 - `pendingReplacements` counts processed soldier deaths awaiting the first spawn attempt.
@@ -137,7 +138,12 @@ Main supplies six optional Long values for the first invalid roster observation.
 - `spawnRetries` counts failed spawns awaiting another attempt.
 - `soldierDeaths` counts all bot deaths observed at roster updates, regardless of cause. It gives no kill attribution.
 
-These fields provide diagnostic context only. They cannot authorize an empty roster or a late recovery.
+For the automated 60-second spectator diagnostic, record all six fields and independent
+world counts every tick from the first empty roster to the existing earliest deadline.
+Each tick must account for 16 slots as living soldiers, unprocessed deaths and waiting
+casualties. Require zero retries and recovery in the same match and sector at that deadline.
+A deadline alone is insufficient. The five-minute M3 checks continue to reject casualty-only
+gaps. See [the short diagnostic protocol](INTEGRATED.md#casualty-only-gaps).
 
 The six redeployment fields are an additive observation contract with Main. The observer
 reads them at LOWEST priority on ServerTickEvent.Post after Main's update. It requires the

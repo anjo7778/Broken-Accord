@@ -263,6 +263,8 @@ public final class BattleGameTest {
         var match = new Battle(level, route(helper), 1, 10, 30);
         BrokenAccord.battle = match;
         long[] due = new long[2];
+        long id = BrokenAccord.profileCounters(level).get("matchId");
+        long[] observed = {-1, -1}; // tick of forced loss, last contiguous tick
         helper.runAfterDelay(9, () -> {
             var actors = level.getEntitiesOfClass(Soldier.class, new AABB(match.front().center()).inflate(28),
                     s -> s.battle == match && s.isAlive());
@@ -275,6 +277,32 @@ public final class BattleGameTest {
             long update = (before.get("battleTick") / Battle.STEP + 1) * Battle.STEP;
             due[0] = update + 80;
             due[1] = update + 140;
+            observed[0] = observed[1] = before.get("battleTick");
+        });
+        // The two later spot checks alone could miss an early or late wave. Observe
+        // the actual world and the independent slot counters on every battle tick.
+        helper.onEachTick(() -> {
+            if (observed[0] < 0 || observed[1] >= due[1]) return;
+            var row = BrokenAccord.profileCounters(level);
+            helper.assertTrue(row.getOrDefault("matchId", -1L) == id, "Changed match during replacement");
+            long tick = row.get("battleTick");
+            if (tick == observed[0]) return; // Same GameTest tick as the forced loss.
+            helper.assertTrue(tick == observed[1] + 1, "Missing replacement observation at " + (observed[1] + 1));
+            observed[1] = tick;
+            boolean processed = tick >= due[0] - 80;
+            int expected = tick < due[0] ? 0 : tick < due[1] ? 1 : 2;
+            var actors = level.getEntitiesOfClass(Soldier.class, new AABB(match.front().center()).inflate(28),
+                    s -> s.battle == match && s.isAlive());
+            helper.assertTrue(actors.size() == expected
+                    && actors.stream().filter(s -> s.side == Side.NATO).count() == Math.min(expected, 1)
+                    && row.get("liveSoldiers") == expected && match.replacements == expected
+                    && row.get("pendingReplacements") == (processed ? 2 - expected : 0)
+                    && row.get("unprocessedDeaths") == (processed ? 0 : 2)
+                    && row.get("soldierDeaths") == (processed ? 2 : 0)
+                    && row.get("nextReplacementTick") == (processed && expected < 2 ? due[expected] : 0)
+                    && row.get("lastReplacementTick") == (processed && expected < 2 ? due[1] : 0)
+                    && row.get("spawnRetries") == 0 && row.get("lastAdvanceTick") == 0
+                    && match.round.tickets() == (processed ? 9 : 10), "Replacement mismatch at " + tick + " " + row);
         });
         helper.runAfterDelay(19, () -> {
             var empty = BrokenAccord.profileCounters(level);
@@ -301,6 +329,9 @@ public final class BattleGameTest {
                     && both.get("nextReplacementTick") == 0 && both.get("lastReplacementTick") == 0
                     && both.get("spawnRetries") == 0 && both.get("soldierDeaths") == 2 && match.replacements == 2,
                     "EDC replacement or bookkeeping failed");
+            helper.assertTrue(observed[1] == due[1], "Missing final replacement observation");
+            BrokenAccord.LOG.info("BA_REPLACEMENT_WINDOW loss={} first={} second={} contiguous={} retries=0",
+                    observed[0], due[0], due[1], observed[1] - observed[0]);
             match.close("Controlled replacements");
         });
         helper.runAfterDelay(165, () -> {

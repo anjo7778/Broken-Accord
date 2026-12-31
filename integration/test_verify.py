@@ -21,6 +21,7 @@ LIVE = """PASS targeting geometry, lifecycle
 PASS indexed ranking, pressure
 PASS redeployment timing, identity, continuity and world recovery
 PASS frozen timing boundary and first roster fault
+PASS casualty-only slot and world recovery
 BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2
 BA_VALIDATION passed {}
 BA_SYNC rounds=20
@@ -83,7 +84,8 @@ class EvidenceTests(unittest.TestCase):
                 leaked.rmdir()
 
     def test_controlled_combat(self):
-        replacement = "[server] BA_REPLACEMENT PASS deaths=2 pending=2 natoDelay=80 edcDelay=140 cost=1\n"
+        window = "[server] BA_REPLACEMENT_WINDOW loss=9 first=90 second=150 contiguous=141 retries=0\n"
+        replacement = window + "[server] BA_REPLACEMENT PASS deaths=2 pending=2 natoDelay=80 edcDelay=140 cost=1\n"
         rifle = ("[server] BA_VOLLEY PASS compat=true blocked=true damage=163.25 shots=31 "
                  "arrows=0 ammo=30-29-0-30-29 resupplies=1 delay=50\n")
         bow = ("[server] BA_VOLLEY PASS compat=false blocked=true damage=3.0 shots=0 "
@@ -94,6 +96,9 @@ class EvidenceTests(unittest.TestCase):
         verify.controlled_combat(replacement + bow, "main")
         for old, new in (("delay=50", "delay=49"), ("blocked=true", "blocked=false"),
                          ("edcDelay=140", "edcDelay=80"), ("cost=1", "cost=0"),
+                         (window, ""), (window, window * 2), ("loss=9", "loss=10"),
+                         ("first=90", "first=89"), ("second=150", "second=151"),
+                         ("contiguous=141", "contiguous=140"), ("retries=0", "retries=1"),
                          ("30-29-0", "30-29-1"), ("163.25", "0"), ("arrows=0", "arrows=1"),
                          (rifle, bow), (rifle, ""), (replacement, ""), (rifle, rifle * 2)):
             with self.subTest(change=new), self.assertRaises(ValueError):
@@ -144,6 +149,7 @@ class EvidenceTests(unittest.TestCase):
                             (LIVE.replace("invalidated=6", "invalidated=0"), ACTIVE),
                             (LIVE.replace("PASS redeployment", "SKIP redeployment"), ACTIVE),
                             (LIVE.replace("PASS frozen", "SKIP frozen"), ACTIVE),
+                            (LIVE.replace("PASS casualty-only", "SKIP casualty-only"), ACTIVE),
                             (LIVE.replace("BA_SYNC", "SKIPPED"), ACTIVE)):
             with self.assertRaises(ValueError):
                 verify.targeting(log, marker)

@@ -8,6 +8,10 @@ final class RedeploymentTrace {
     private static final int DELAY = 20;
     private static final Set<String> KEYS = Set.of("matchId", "battleTick", "sector", "lastAdvanceTick",
             "redeployDueTick", "rosterRestoredTick", "liveSoldiers");
+    private final boolean shortSpectator;
+    private final List<Map<String, Object>> casualties = new ArrayList<>();
+    private CasualtyGap casualty;
+    private int casualtyPolls;
     private final List<Map<String, Long>> transfers = new ArrayList<>();
     private final List<Long> emptyPollTicks = new ArrayList<>();
     private final Map<String, Long> fault = new LinkedHashMap<>();
@@ -18,6 +22,8 @@ final class RedeploymentTrace {
     private long gapLive, gapRestored;
     private boolean waiting;
     private String problem;
+
+    RedeploymentTrace(boolean shortSpectator) { this.shortSpectator = shortSpectator; }
 
     void begin(Map<String, Long> initial, IntSupplier worldCount) {
         if (!initial.keySet().containsAll(KEYS)) {
@@ -63,7 +69,8 @@ final class RedeploymentTrace {
         if (worldPoll == 0) emptyPollTicks.add(now.getOrDefault("battleTick", tick));
         if (problem != null) return;
         int world = worldPoll;
-        if (world < 0 && (waiting || now.getOrDefault("sector", -1L) != sector))
+        if (world < 0 && (waiting || casualty != null || now.getOrDefault("liveSoldiers", -1L) <= 0
+                || now.getOrDefault("sector", -1L) != sector))
             world = worldCount.getAsInt();
         problem = check(now, worldPoll, world);
         if (problem != null) recordFault(now, worldPoll, world < 0 ? worldCount.getAsInt() : world);
@@ -85,7 +92,7 @@ final class RedeploymentTrace {
         long current = now.get("sector"), restored = now.get("rosterRestoredTick");
         long live = now.get("liveSoldiers");
         if (current != sector) {
-            if (waiting || current != sector + 1 || current > 12 || now.get("lastAdvanceTick") != tick
+            if (waiting || casualty != null || current != sector + 1 || current > 12 || now.get("lastAdvanceTick") != tick
                     || now.get("redeployDueTick") != tick + DELAY) return "invalid_advance";
             sector = current;
             advance = tick;
@@ -95,8 +102,20 @@ final class RedeploymentTrace {
         }
         if (advance != now.get("lastAdvanceTick") || due != now.get("redeployDueTick"))
             return "changed_deadline";
-        if (!waiting)
-            return live <= 0 || worldPoll == 0 || restored != due ? "unexpected_roster" : null;
+        if (!waiting) {
+            if (restored != due) return "unexpected_roster";
+            if (casualty == null && live > 0) return worldPoll == 0 ? "unexpected_roster" : null;
+            if (!shortSpectator || now.getOrDefault("botsPerSide", -1L) != 8L)
+                return "unexpected_roster";
+            if (casualty == null) casualty = new CasualtyGap(tick, now.getOrDefault("nextReplacementTick", 0L));
+            if (!casualty.observe(tick, live, world, worldPoll, now)) return "invalid_casualty_gap";
+            if (tick == casualty.deadline) {
+                casualties.add(casualty.evidence(match, sector));
+                casualtyPolls += casualty.polls;
+                casualty = null;
+            }
+            return null;
+        }
         if (tick < due) {
             if (restored != 0 || live != 0 || world != 0) return "interrupted_gap";
             gapWorld = world;
@@ -116,16 +135,79 @@ final class RedeploymentTrace {
         return null;
     }
 
+    // Only follow an existing casualty deadline. No estimated recovery, grace or retry.
+    private static final class CasualtyGap {
+        final long start, deadline;
+        final List<Map<String, Long>> steps = new ArrayList<>();
+        int polls;
+
+        CasualtyGap(long start, long deadline) {
+            this.start = start;
+            this.deadline = deadline;
+        }
+
+        boolean observe(long tick, long live, int world, int poll, Map<String, Long> now) {
+            long pending = now.getOrDefault("pendingReplacements", -1L);
+            long dead = now.getOrDefault("unprocessedDeaths", -1L);
+            long deaths = now.getOrDefault("soldierDeaths", -1L);
+            long next = now.getOrDefault("nextReplacementTick", -1L);
+            long last = now.getOrDefault("lastReplacementTick", -1L);
+            long retries = now.getOrDefault("spawnRetries", -1L);
+            if (poll == 0) polls++;
+            var step = Map.of("tick", tick, "world", (long)world, "live", live, "pending", pending,
+                    "unprocessed", dead, "deaths", deaths, "next", next, "last", last, "retries", retries);
+            var previous = steps.isEmpty() ? null : steps.getLast();
+            steps.add(step);
+            if (deadline <= start || deadline > start + 140 || tick > deadline || live != world
+                    || world < 0 || (live > 0) != (tick == deadline) || retries != 0
+                    || dead < 0 || pending < 0 || deaths < pending || pending + dead + live != 16
+                    || (tick % 5 == 0 && dead != 0)) return false;
+            if (pending == 0) {
+                if (next != 0 || last != 0) return false;
+            } else if (next <= tick || next > last || last > tick + 140 || next % 5 != 0 || last % 5 != 0
+                    || (pending == 1 && next != last))
+                return false;
+            if (tick < deadline && next != deadline) return false;
+            if (previous == null) return true;
+            long oldDead = previous.get("unprocessed"), oldLast = previous.get("last");
+            long processed = oldDead - dead;
+            if (processed < 0 || (tick % 5 != 0 && processed != 0)
+                    || deaths - previous.get("deaths") != processed) return false;
+            // Only the casualties already awaiting processing can add new deadlines.
+            long remainingLast = oldLast == tick ? 0 : oldLast;
+            if (processed == 0) {
+                if (last != remainingLast) return false;
+            } else if (last != Math.max(remainingLast, tick + 80)
+                    && last != Math.max(remainingLast, tick + 140)) return false;
+            if (tick == deadline) {
+                long eligible = previous.get("pending");
+                if (live > eligible || (live == eligible) != (oldLast == tick)) return false;
+                if (live == eligible && processed > 0 && next != tick + 80 && next != tick + 140)
+                    return false;
+            }
+            return true;
+        }
+
+        Map<String, Object> evidence(long match, long sector) {
+            return Map.of("matchId", match, "sector", sector, "start", start, "due", deadline,
+                    "emptyTicks", steps.stream().filter(s -> s.get("live") == 0).count(),
+                    "polls", polls, "steps", steps);
+        }
+    }
+
     void report(Map<String, Object> out, int rawEmptyPolls) {
         if (measuredEnd < 0) throw new IllegalStateException("Open measurement window");
-        String status = problem != null ? problem : waiting ? "unfinished_gap" : "verified";
+        String status = problem != null ? problem : waiting || casualty != null ? "unfinished_gap" : "verified";
+        if (casualty != null) out.put("incompleteCasualtyGap", casualty.evidence(match, sector));
+        out.put("casualtyGaps", casualties);
+        out.put("casualtyPolls", casualtyPolls);
         out.put("rosterTrace", status);
         if (!fault.isEmpty()) out.put("firstRosterFault", fault);
         if (boundary != null) out.put("rosterBoundary", boundary);
         out.put("rosterObservedThroughTick", tick);
         out.put("postWindowTicks", tick - measuredEnd);
         out.put("redeploymentPolls", confirmedPolls);
-        out.put("unexpectedEmptyPolls", rawEmptyPolls - confirmedPolls);
+        out.put("unexpectedEmptyPolls", rawEmptyPolls - confirmedPolls - casualtyPolls);
         out.put("emptyPollTicks", emptyPollTicks);
         out.put("redeployments", transfers);
         out.put("rosterMatchId", match);

@@ -188,6 +188,13 @@ def controlled_combat(log, suite):
     replacement = "BA_REPLACEMENT PASS deaths=2 pending=2 natoDelay=80 edcDelay=140 cost=1"
     require(re.findall(r"\bBA_REPLACEMENT PASS [^\r\n]*", log) == [replacement],
             "Expected one verified casualty replacement cycle")
+    windows = re.findall(r"\bBA_REPLACEMENT_WINDOW [^\r\n]*", log)
+    require(len(windows) == 1, "Expected one continuous replacement window")
+    window = fields(windows[0])
+    loss = number(window, "loss")
+    processed = (loss // 5 + 1) * 5
+    expect(window, first=processed + 80, second=processed + 140,
+           contiguous=processed + 140 - loss, retries=0)
     volleys = re.findall(r"\bBA_VOLLEY PASS [^\r\n]*", log)
     require(len(volleys) == 1, "Expected one controlled volley")
     v = fields(volleys[0])
@@ -200,13 +207,14 @@ def controlled_combat(log, suite):
         expect(v, compat="true", blocked="true", shots=31, ammo="30-29-0-30-29", arrows=0,
                resupplies=1)
         require(number(v, "delay") >= 50, "Rifle fired before the resupply delay")
-    return {"replacement": fields(replacement), "volley": v}
+    return {"replacement": fields(replacement), "window": window, "volley": v}
 
 
 def targeting(log, marker):
     require("PASS targeting geometry," in log and "PASS indexed ranking," in log
             and "PASS redeployment timing, identity, continuity and world recovery" in log
-            and "PASS frozen timing boundary and first roster fault" in log,
+            and "PASS frozen timing boundary and first roster fault" in log
+            and "PASS casualty-only slot and world recovery" in log,
             "Missing targetingCheck output")
     require("BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2" in log
             and "BA_VALIDATION passed " in log and re.search(r"\bBA_SYNC rounds=20\b", log),

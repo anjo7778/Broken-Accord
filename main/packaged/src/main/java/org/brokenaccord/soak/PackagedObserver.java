@@ -58,6 +58,14 @@ public final class PackagedObserver {
         if (failure.compareAndSet(null, reason)) {
             System.out.println("BA_SOAK_FAILED phase=" + phase + " type=" + reason.getClass().getSimpleName()
                     + " reason=" + (reason instanceof ObservationFailure ? reason.getMessage() : "observer"));
+            // Keep exceptions from libraries, save paths and player data out of public logs.
+            // The first observer frames distinguish identity, timing and round ledger failures.
+            int sites = 0;
+            for (var frame : reason.getStackTrace()) {
+                if (!frame.getClassName().startsWith("org.brokenaccord.soak.")) continue;
+                System.out.println("BA_SOAK_SITE class=" + frame.getClassName() + " line=" + frame.getLineNumber());
+                if (++sites == 3) break;
+            }
         }
     }
 

@@ -207,7 +207,7 @@ public final class IntegratedProfile {
         final ServerLevel level;
         Optional<java.time.Duration> initialCpu = Optional.empty();
         final Times ticks = new Times(), frames = new Times();
-        final RedeploymentTrace roster = new RedeploymentTrace();
+        final RedeploymentTrace roster = new RedeploymentTrace(SECONDS == 60 && SpectatorDiagnostic.enabled());
         final Method query;
         final String variant, mode;
         private static final List<String> ORDER_KEYS = List.of("orders", "fallbackScans", "providerTargets",

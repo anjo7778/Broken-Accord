@@ -28,6 +28,8 @@ log="$BA_PROFILE_HOME/profile.log"
 rc=0
 (
     cd main
+    # Runner-dependent ergonomic heap sizes can otherwise invalidate a matched group.
+    export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Xmx3840m"
     timeout -k 30s 16m xvfb-run -a -s '-screen 0 1280x720x24' bash gradlew --no-daemon \
         --max-workers=2 -PbaProfile -PcompatDir="$mods" runClient
 ) 2>&1 | tee "$log" | awk '

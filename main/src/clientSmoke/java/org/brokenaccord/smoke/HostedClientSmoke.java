@@ -239,7 +239,10 @@ public final class HostedClientSmoke {
                 press(mc, "Spectate", replay ? Step.REPLAY_ACTIVE : Step.CAMERA);
             }
             case CAMERA, REPLAY_ACTIVE -> {
-                if (!visible(mc, "") || mc.isPaused() || mc.player == null) return;
+                // Arm during the soldiers' initial 20-tick cooldown. A full second of UI
+                // dwell plus PNG encoding can otherwise hide the opening exchange.
+                boolean observing = MODS && step == Step.REPLAY_ACTIVE;
+                if (!visible(mc, "", observing ? 400 : 1000) || mc.isPaused() || mc.player == null) return;
                 View view = read();
                 if (view == null) return;
                 require(view.stage() == Stage.ACTIVE && view.role() == Role.SPECTATE && view.spectatorCamera()
@@ -253,12 +256,16 @@ public final class HostedClientSmoke {
                 double distance = Math.hypot(mc.player.getX() - anchor.x() - 0.5, mc.player.getZ() - anchor.z() - 0.5);
                 require(Math.abs(cameraY - anchor.y() - 11.0) < 0.25 && Math.abs(distance - 15.0) < 0.25,
                         "Camera did not center above the first objective");
+                if (observing) {
+                    LOG.info("BA_CLIENT REPLAY ready match={} menuToCameraMs={} unobstructedMs={}",
+                            previousMatch + 1, Util.getMillis() - started, Util.getMillis() - visibleSince);
+                    RAGDOLL.begin(mc, view, previousMatch + 1);
+                }
                 capture(mc);
                 if (step == Step.CAMERA) {
                     mc.options.keyJump.setDown(true);
                     next(Step.ASCEND);
                 } else {
-                    if (MODS) RAGDOLL.begin(mc, view, previousMatch + 1);
                     next(Step.REPLAY_RESULT);
                 }
             }
@@ -366,13 +373,17 @@ public final class HostedClientSmoke {
     }
 
     private static boolean visible(Minecraft mc, String screen) {
+        return visible(mc, screen, 1000);
+    }
+
+    private static boolean visible(Minecraft mc, String screen, int dwellMillis) {
         String current = mc.screen == null ? "" : mc.screen.getClass().getSimpleName();
         if (mc.getOverlay() != null || !screen.equals(current)) {
             visibleSince = 0;
             return false;
         }
         if (visibleSince == 0) visibleSince = Util.getMillis();
-        return Util.getMillis() - visibleSince >= 1000;
+        return Util.getMillis() - visibleSince >= dwellMillis;
     }
 
     private static void press(Minecraft mc, String label, Step following) throws IOException {
