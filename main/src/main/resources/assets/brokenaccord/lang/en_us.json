@@ -46,6 +46,7 @@
   "brokenaccord.ui.setup.bots": "Bots per side",
   "brokenaccord.ui.setup.tickets": "NATO tickets",
   "brokenaccord.ui.setup.seconds": "Seconds per sector",
+  "brokenaccord.ui.setup.seconds_short": "Sector seconds",
   "brokenaccord.ui.setup.next": "Choose side",
   "brokenaccord.ui.setup.unavailable": "Back keeps your world as it is.",
   "brokenaccord.ui.setup.active": "A battle is already running. Its settings are fixed.",

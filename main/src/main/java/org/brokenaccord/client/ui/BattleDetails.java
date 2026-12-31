@@ -94,8 +94,14 @@ final class BattleDetails {
         }
     }
 
-    /** The player and the way they face. Beside names the marker they are at when their own spot is under it, or is -1. */
-    private record Pointer(float x, float y, float dx, float dy, int beside) {}
+    /**
+     * The player's symbol and the way they face. Beside is the marker whose area they are in when that marker covers
+     * them, or -1. The spot is their true place, which differs from the symbol's when a marker is in the way.
+     */
+    private record Pointer(float x, float y, float dx, float dy, int beside, float spotX, float spotY) {
+        /** Outside every area, but too close to a marker for the symbol to stand on the true place. */
+        boolean pinned() { return beside < 0 && (x != spotX || y != spotY); }
+    }
 
     /** Every item's place on the map, settled before drawing. A null name had no free room. */
     private record Plan(double worldLeft, double worldTop, double scale, boolean compact, int[] x, int[] y,
@@ -134,6 +140,8 @@ final class BattleDetails {
 
         int count = route.size();
         for (int i = 0; i < count; i++) zone(g, plan.x[i], plan.y[i], Math.max(4, route.get(i).radius() * scale));
+        // Below the arrows and plates, so it never hides either.
+        if (plan.player != null && plan.player.pinned()) pin(g, plan.player);
         for (Arrow arrow : plan.arrows) draw(g, arrow);
         for (int i = count - 1; i >= 0; i--)
             marker(g, font, i + 1, plan.x[i], plan.y[i], plan.player != null && plan.player.beside == i, plan.compact);
@@ -240,19 +248,21 @@ final class BattleDetails {
         for (int i = 0; i < count; i++) {
             x[i] = map.left + (int) Math.round((route.get(i).x() + 0.5 - worldLeft) * scale);
             y[i] = map.top + (int) Math.round((route.get(i).z() + 0.5 - worldTop) * scale);
-            taken.add(plate(x[i], y[i]));
+            taken.add(plate(x[i], y[i], PLATE));
         }
 
         float[] spot = spot(view, map, worldLeft, worldTop, scale);
-        int near = spot == null ? -1 : near(spot, x, y);
+        int near = spot == null ? -1 : near(spot, route, x, y, compact ? COMPACT_PLATE : PLATE);
+        // Covering the symbol is about screen room. Only the distance in blocks says whether the player is there.
+        int here = near >= 0 && inside(route.get(near)) ? near : -1;
         List<Arrow> arrows = new ArrayList<>();
         if (compact) {
-            for (int i = 1; i < count; i++) compactAdvance(arrows, x[i - 1], y[i - 1], x[i], y[i], near == i - 1, near == i);
-            compactApproach(arrows, route.getFirst(), x[0], y[0], near == 0);
+            for (int i = 1; i < count; i++) compactAdvance(arrows, x[i - 1], y[i - 1], x[i], y[i], here == i - 1, here == i);
+            compactApproach(arrows, route.getFirst(), x[0], y[0], here == 0);
         } else {
             for (int i = 1; i < count; i++) advance(arrows, x[i - 1], y[i - 1], x[i], y[i],
                     (float) (route.get(i - 1).radius() * scale), (float) (route.get(i).radius() * scale));
-            approach(arrows, route.getFirst(), x[0], y[0], scale);
+            approach(arrows, route.getFirst(), x[0], y[0], scale, map);
         }
         List<Box> lanes = new ArrayList<>();
         if (avoidArrows) for (Arrow arrow : arrows) {
@@ -263,8 +273,9 @@ final class BattleDetails {
             }
         }
 
-        Pointer player = spot == null ? null : player(map, spot, near, x, y, arrows);
+        Pointer player = spot == null ? null : player(map, spot, near, here >= 0, route, x, y, arrows);
         if (player != null) taken.add(Box.around(player.x, player.y, 6));
+        if (player != null && player.pinned()) taken.add(Box.around(player.spotX, player.spotY, 2));
         Box[] names = new Box[count];
         for (int i = 0; i < count; i++) {
             int wide = Mth.ceil(font.width(BattleTheme.sector(i + 1, count)) * size) + 3;
@@ -274,8 +285,12 @@ final class BattleDetails {
         return new Plan(worldLeft, worldTop, scale, compact, x, y, arrows, player, size, names, taken);
     }
 
-    /** Space kept free for a numbered marker, including the frame it gets when the player is there. */
-    private static Box plate(int x, int y) { return new Box(x - 8, y - 8, x + 9, y + 9); }
+    /** Reach of a numbered marker, including the frame it gets when the player is there. */
+    private static final int PLATE = 8;
+    /** Reach of a small marker without a frame, plus one clear unit. */
+    private static final int COMPACT_PLATE = 6;
+
+    private static Box plate(int x, int y, int reach) { return new Box(x - reach, y - reach, x + reach + 1, y + reach + 1); }
 
     /** Free place for a name: right, left, below or above its marker. Null when every one is taken. */
     private static Box beside(Box map, int x, int y, int wide, int tall, List<Box> taken, List<Box> lanes) {
@@ -297,46 +312,82 @@ final class BattleDetails {
         return map.holds(Box.around(atX, atY, 6)) ? new float[] {atX, atY} : null;
     }
 
-    /** The first marker that would cover the player's symbol, or -1. */
-    private static int near(float[] spot, int[] x, int[] y) {
+    /** The marker that would cover the player's symbol, or -1. One whose area holds the player goes first, then the nearest. */
+    private static int near(float[] spot, List<Point> route, int[] x, int[] y, int reach) {
         Box symbol = Box.around(spot[0], spot[1], 6);
-        for (int i = 0; i < x.length; i++) if (symbol.touches(plate(x[i], y[i]))) return i;
-        return -1;
+        int best = -1;
+        for (int i = 0; i < x.length; i++) {
+            if (!symbol.touches(plate(x[i], y[i], reach))) continue;
+            if (best < 0) {
+                best = i;
+                continue;
+            }
+            boolean holds = inside(route.get(i)), held = inside(route.get(best));
+            if (holds != held ? holds : away(route.get(i)) < away(route.get(best))) best = i;
+        }
+        return best;
     }
+
+    /** Blocks east and south from the middle of an objective to the player. */
+    private static double[] offset(Point point) {
+        var player = Minecraft.getInstance().player;
+        return new double[] {player.getX() - middle(point, 0), player.getZ() - middle(point, 1)};
+    }
+
+    private static double away(Point point) {
+        double[] offset = offset(point);
+        return Math.sqrt(offset[0] * offset[0] + offset[1] * offset[1]);
+    }
+
+    /** True when the player stands within the circle the map draws, whatever the map's scale. */
+    private static boolean inside(Point point) { return away(point) <= point.radius(); }
 
     /**
      * The player's true position when it is clear of every marker. Otherwise the symbol stands next to that marker,
-     * as near to the player's own side of it as the direction arrows allow, and is drawn hollow.
+     * as near to the player's own side of it as the direction arrows allow. It is hollow for a player in that area.
+     * For a player outside it stays solid, and a pin shows the true position.
      */
-    private static Pointer player(Box map, float[] spot, int near, int[] x, int[] y, List<Arrow> arrows) {
-        float atX = spot[0];
-        float atY = spot[1];
+    private static Pointer player(Box map, float[] spot, int near, boolean inside, List<Point> route,
+                                  int[] x, int[] y, List<Arrow> arrows) {
         float angle = Minecraft.getInstance().player.getYRot() * Mth.DEG_TO_RAD;
         float dx = -Mth.sin(angle);
         float dy = Mth.cos(angle);
-        if (near < 0) return new Pointer(atX, atY, dx, dy, -1);
+        Pointer exact = new Pointer(spot[0], spot[1], dx, dy, -1, spot[0], spot[1]);
+        if (near < 0) return exact;
         List<Box> plates = new ArrayList<>();
-        for (int i = 0; i < x.length; i++) plates.add(plate(x[i], y[i]));
+        for (int i = 0; i < x.length; i++) plates.add(plate(x[i], y[i], PLATE));
 
-        float sideX = atX - x[near];
-        float sideY = atY - y[near];
-        // On the exact middle there is no side, so stand behind the way the player faces.
-        double bearing = Math.abs(sideX) + Math.abs(sideY) < 0.5F ? Math.atan2(-dy, -dx) : Math.atan2(sideY, sideX);
+        // Measured in blocks, because marker positions are rounded to whole units.
+        double[] side = offset(route.get(near));
+        // Around the middle there is no side, so stand behind the way the player faces.
+        double bearing = away(route.get(near)) < 1 ? Math.atan2(-dy, -dx) : Math.atan2(side[1], side[0]);
         List<Box> painted = new ArrayList<>();
         for (Arrow arrow : arrows) arrow.cover(painted);
-        Pointer crowded = null;
+        Pointer best = null;
+        int lowest = Integer.MAX_VALUE;
         for (int turn : new int[] {0, 1, -1, 2, -2, 3, -3, 4}) {
             float outX = (float) Math.cos(bearing + turn * Math.PI / 4);
             float outY = (float) Math.sin(bearing + turn * Math.PI / 4);
             float reach = 15 / Math.max(Math.abs(outX), Math.abs(outY));
-            Box place = Box.around(x[near] + outX * reach, y[near] + outY * reach, 6);
+            float atX = x[near] + outX * reach;
+            float atY = y[near] + outY * reach;
+            Box place = Box.around(atX, atY, 6);
             if (!map.holds(place) || !place.clear(plates)) continue;
-            Pointer pointer = new Pointer(x[near] + outX * reach, y[near] + outY * reach, dx, dy, near);
-            if (place.clear(painted)) return pointer;
-            if (crowded == null) crowded = pointer;
+            // Clear arrows matter most, then a place that cannot be read as belonging to another marker.
+            int cost = (place.clear(painted) ? 0 : 2) + (inside && between(atX, atY, near, x, y) ? 1 : 0);
+            if (cost >= lowest) continue;
+            lowest = cost;
+            best = new Pointer(atX, atY, dx, dy, inside ? near : -1, spot[0], spot[1]);
         }
-        // Every side meets an arrow, so showing the player at all comes first.
-        return crowded;
+        return best == null && !inside ? exact : best;
+    }
+
+    /** True when another marker is less than one and a half times as far from this place as the player's own. */
+    private static boolean between(float atX, float atY, int own, int[] x, int[] y) {
+        float limit = (Mth.square(atX - x[own]) + Mth.square(atY - y[own])) * 2.25F;
+        for (int i = 0; i < x.length; i++)
+            if (i != own && Mth.square(atX - x[i]) + Mth.square(atY - y[i]) < limit) return true;
+        return false;
     }
 
     // ---- Drawing ----
@@ -452,13 +503,19 @@ final class BattleDetails {
     }
 
     /** Which way NATO faces when it attacks the first area. It is a direction, not a spawn position. */
-    private static void approach(List<Arrow> arrows, Point first, int x, int y, double scale) {
+    private static void approach(List<Arrow> arrows, Point first, int x, int y, double scale, Box map) {
         int[] facing = facing(first);
         int dx = facing[0], dy = facing[1];
         if (dx == 0 && dy == 0) return;
         float edge = (float) Math.max(first.radius() * scale + 3, 9);
         float endX = x - dx * edge, endY = y - dy * edge;
-        arrows.add(new Arrow(endX - dx * 9, endY - dy * 9, endX, endY, dx, dy, scale < 1 ? 4 : 6, false));
+        float length = 9;
+        // The head hides most of a 9 unit line, so small windows show more of it wherever the ground behind has room.
+        if (Minecraft.getInstance().getWindow().getGuiScaledWidth() < 400) {
+            float room = dx > 0 ? endX - map.left : dx < 0 ? map.right - endX : dy > 0 ? endY - map.top : map.bottom - endY;
+            length = Mth.clamp(room - 2, 9, 14);
+        }
+        arrows.add(new Arrow(endX - dx * length, endY - dy * length, endX, endY, dx, dy, scale < 1 ? 4 : 6, false));
     }
 
     /** Facing as a step east and a step south. Both are zero when the server gave no direction. */
@@ -487,7 +544,7 @@ final class BattleDetails {
         }
     }
 
-    /** Numbered plate on the objective's exact position. A light frame means the player is at this marker. */
+    /** Numbered plate on the objective's exact position. A light frame means the player is in this area, under the plate. */
     private static void marker(GuiGraphics g, Font font, int number, int x, int y, boolean here, boolean compact) {
         // The number keeps its size. Only the amber around it gets narrower.
         int half = compact ? 4 : 6;
@@ -507,7 +564,17 @@ final class BattleDetails {
         g.pose().popPose();
     }
 
-    /** Solid at the player's true position. Hollow when it stands beside the marker that covers that position. */
+    /** Dot on the player's true position with a thin line to the symbol that had to move aside. */
+    private static void pin(GuiGraphics g, Pointer player) {
+        BattleTheme.bar(g, player.spotX, player.spotY, player.x, player.y, 3, DARK);
+        BattleTheme.bar(g, player.spotX, player.spotY, player.x, player.y, 1, BattleTheme.TEXT);
+        int x = Math.round(player.spotX);
+        int y = Math.round(player.spotY);
+        g.fill(x - 2, y - 2, x + 2, y + 2, DARK);
+        g.fill(x - 1, y - 1, x + 1, y + 1, BattleTheme.TEXT);
+    }
+
+    /** Solid for a player outside the areas, or inside one with room to show it. Hollow beside the framed marker that covers them. */
     private static void draw(GuiGraphics g, Pointer player) {
         float tipX = player.x + player.dx * 3.5F;
         float tipY = player.y + player.dy * 3.5F;

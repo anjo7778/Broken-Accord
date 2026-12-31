@@ -38,8 +38,10 @@ public final class BattleSetupScreen extends BattleScreen {
         tickets = addRenderableWidget(new BattleStepper(x, contentTop + 23, column,
                 BattleTheme.text("setup.tickets", "NATO tickets"), 1, 1000, 1, 10,
                 value -> edit(new Settings(draft.settings.botsPerSide(), value, draft.settings.secondsPerSector()))));
-        seconds = addRenderableWidget(new BattleStepper(x, contentTop + 46, column,
-                BattleTheme.text("setup.seconds", "Seconds per sector"), 10, 3600, 10, 60,
+        Component perSector = BattleTheme.text("setup.seconds", "Seconds per sector");
+        // The row's own limit for a label that stands still. The short form keeps the unit.
+        if (font.width(perSector) > column - 66) perSector = BattleTheme.text("setup.seconds_short", "Sector seconds");
+        seconds = addRenderableWidget(new BattleStepper(x, contentTop + 46, column, perSector, 10, 3600, 10, 60,
                 value -> edit(new Settings(draft.settings.botsPerSide(), draft.settings.tickets(), value))));
         details = addRenderableWidget(new BattleTextBox(x, contentTop + 72, column, contentBottom - contentTop - 72));
         footer(0, 3, BattleTheme.text("back", "Back"), this::onClose);

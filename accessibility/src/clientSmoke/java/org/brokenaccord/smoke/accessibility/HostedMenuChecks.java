@@ -207,7 +207,7 @@ public final class HostedMenuChecks {
                 } else {
                     screen(mc, BattleSetupScreen.class);
                     if (!ready(mc, "Choose side")) return true;
-                    checkLayout(mc, "Bots per side: 8", "NATO tickets: 30", "Seconds per sector: 120",
+                    checkLayout(mc, "Bots per side: 8", "NATO tickets: 30", mc.screen.width == 320 ? "Sector seconds: 120" : "Seconds per sector: 120",
                             null, "Back", "Refresh", "Choose side");
                     focus(mc, "Choose side");
                     next(Phase.SETUP_FRAME);
