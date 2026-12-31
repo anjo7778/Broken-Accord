@@ -794,6 +794,7 @@ public final class HostedClientSmoke {
                 }
                 require(centered, "Camera did not center above the first objective");
                 if (observing) {
+                    if (!obliqueReplay(mc, anchor)) return;
                     // Seconds round up. Allow for the partial second and a queued view reply.
                     // A capture interrupted by another outcome or a transfer must still fail.
                     require(view.objective().seconds() >= 14 && Util.getMillis() - started < 2000,
@@ -1334,6 +1335,68 @@ public final class HostedClientSmoke {
                     chosen.getY() + chosen.getHeight() / 2.0, 0), "Click not handled for " + label);
         }
         next(following);
+    }
+
+    // Disposable comparison only. Reposition the same spectator once, before the existing first-front sampler.
+    private static CompletableFuture<Void> obliqueMove;
+    private static long obliqueSince;
+
+    private static boolean obliqueReplay(Minecraft mc, Point anchor) throws IOException {
+        var server = mc.getSingleplayerServer();
+        require(step == Step.REPLAY_ACTIVE && MODS && !ISOLATED_MODE && "true".equals(System.getenv("BA_QUICK_TRIAL"))
+                && "true".equals(System.getenv("GITHUB_ACTIONS")) && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                && "Linux".equals(System.getenv("RUNNER_OS")) && Boolean.getBoolean("brokenaccord.clientSmoke")
+                && server != null && mc.player != null && mc.player.isSpectator()
+                && mc.getCameraEntity() == mc.player && mc.options.getCameraType().isFirstPerson()
+                && Util.getMillis() - started < 2000, "Unexpected replay camera profile or delay");
+        var forward = net.minecraft.core.Direction.byName(anchor.facing());
+        require(forward != null && forward.getAxis().isHorizontal(), "Replay facing");
+        var across = forward.getClockWise();
+        int dx = 12 * across.getStepX() - 9 * forward.getStepX();
+        int dz = 12 * across.getStepZ() - 9 * forward.getStepZ();
+        double x = anchor.x() + 0.5 + dx, y = anchor.y() + 11.0, z = anchor.z() + 0.5 + dz;
+        float yaw = (float) Math.toDegrees(Math.atan2((double) dx, (double) -dz));
+        if (obliqueMove == null) {
+            var home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
+            require(home.equals(mc.gameDirectory.toPath().toRealPath())
+                    && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
+                    && home.getFileName().toString().startsWith("ba-client-")
+                    && server.getWorldPath(LevelResource.ROOT).toRealPath().getParent().equals(home.resolve("saves")),
+                    "Expected the disposable demo");
+            var id = mc.player.getUUID();
+            long match = previousMatch + 1;
+            obliqueMove = CompletableFuture.runAsync(() -> {
+                var player = server.getPlayerList().getPlayer(id);
+                var counts = BrokenAccord.profileCounters(server.overworld());
+                require(server.isSingleplayer() && !server.isPublished() && server.getPlayerCount() == 1
+                        && player != null && player.isSpectator() && player.isAlive() && player.getCamera() == player
+                        && server.isSingleplayerOwner(player.getGameProfile()) && player.level() == server.overworld()
+                        && counts.getOrDefault("matchId", -1L) == match && counts.getOrDefault("sector", -1L) == 1L
+                        && counts.getOrDefault("botsPerSide", -1L) == 8L
+                        && Math.abs(player.getX() - anchor.x() - 0.5 - 15 * across.getStepX()) < 0.25
+                        && Math.abs(player.getZ() - anchor.z() - 0.5 - 15 * across.getStepZ()) < 0.25
+                        && Math.abs(player.getY() - y) < 0.25, "Unverified first-front overview");
+                player.teleportTo(server.overworld(), x, y, z, yaw, 38f);
+                LOG.info("BA_CLIENT OBLIQUE moved=true match={} tick={} along=-9 across=12 radius=15 height=11 pitch=38",
+                        match, counts.get("battleTick"));
+            }, server);
+            return false;
+        }
+        if (!obliqueMove.isDone()) return false;
+        obliqueMove.join();
+        var camera = mc.gameRenderer.getMainCamera();
+        if (mc.player.distanceToSqr(x, y, z) > 0.0001
+                || camera.getPosition().distanceToSqr(mc.player.getEyePosition()) > 0.0001
+                || Math.abs(net.minecraft.util.Mth.wrapDegrees(camera.getYRot() - yaw)) > 0.1
+                || Math.abs(camera.getXRot() - 38f) > 0.1) {
+            obliqueSince = 0;
+            return false;
+        }
+        if (obliqueSince == 0) obliqueSince = Util.getMillis();
+        if (Util.getMillis() - obliqueSince < 150) return false;
+        LOG.info("BA_CLIENT OBLIQUE settled=true match={} yaw={} fov={} stableMs={}",
+                previousMatch + 1, camera.getYRot(), mc.options.fov().get(), Util.getMillis() - obliqueSince);
+        return true;
     }
 
     private static void saveReplayOpening() throws IOException {
