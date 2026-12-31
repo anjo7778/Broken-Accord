@@ -14,4 +14,18 @@ Use major versions for modes and M numbers for work packages. V1 is Breakthrough
 2. Performance worker owns performance/. Publish an API contract for main. Submit immutable snapshots only. Bound queues and worker count, discard stale decisions, and apply results on the server thread. Compare equal scenarios with workers off and on, measuring tick times, backlog and correctness.
 3. Reporting worker owns reports/. Record verified results, changes, open risks, decisions and next milestones for both projects. Distinguish unit tests, packaged jars, dedicated server startup and observed gameplay.
 
-HQ handles publishing. Keep worlds, build caches, credentials, local configuration and raw logs out of Git. Review licenses before importing any code or assets. No public releases without approval.
+Integration automatically publishes reviewed source candidates to integration/next and GitHub Actions advances main after full verification. [Integration policy](INTEGRATION.md) supersedes old HQ-only testing and candidate publishing instructions. Keep worlds, build caches, credentials, local configuration and raw logs out of Git. Review licenses before importing any code or assets. No public releases without approval.
+
+## Parallel V1 assignments
+
+Read the relevant handoff before changing an interface. Main owns gameplay wiring and the client bridge. Each specialist owns its own package and tests. Keep V0.1 independent of unfinished previews.
+
+| Worker | Exclusive area under the project | Handoff |
+|---|---|---|
+| Codex infantry AI | org.brokenaccord.infantry | infantry-notes/HANDOFF.md |
+| Codex battlefield editor | org.brokenaccord.battlefield | battlefield-notes/HANDOFF.md |
+| Codex integration | integration/, ci/, Battle CI and candidate pushes | integration/HANDOFF.md |
+| Claude equipment | org.brokenaccord.equipment and assets/brokenaccord/equipment | equipment-notes/HANDOFF.md |
+| Claude UI | org.brokenaccord.client.ui and assets/brokenaccord/textures/gui | ui-notes/HANDOFF.md |
+
+Integration is a standing role. Workers read integration/HANDOFF.md each cycle, prioritize their failures and identify ready source paths and test expectations in their own handoff. Reporting checks these handoffs at its normal cadence.
