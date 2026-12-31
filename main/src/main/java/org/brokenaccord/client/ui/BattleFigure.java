@@ -56,6 +56,7 @@ final class BattleFigure {
             // Real weapons are scaled to the figure by their measured length.
             float length = bow ? BattleArt.BOW_LENGTH / (2 * Mth.SQRT_OF_TWO * fit.half().x)
                     : BattleArt.RIFLE_LENGTH / (2 * fit.half().x);
+            if (fit.grip() != null) length = Math.min(length, BattleArt.RIFLE_FRONT / (fit.half().x - fit.grip().x));
             Matrix4f mount = bow ? BattleArt.bowMount()
                     : BattleArt.rifleMount(fit.grip() == null ? null : new Vector2f(fit.grip()).mul(length));
             BattleWeaponModel.draw(weapon, fit, new Matrix4f(place).mul(mount).scale(length));

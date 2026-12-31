@@ -44,6 +44,7 @@ public final class HostedMenuChecks {
             new Size(1280, 720, 2));
     private enum Phase {
         TERRAIN_LOAD, TERRAIN_SETUP, TERRAIN_DRAW, TERRAIN_DEPLOY, TERRAIN_EXIT, TERRAIN_RESTORE, TERRAIN_CLEAN, TERRAIN_DONE,
+        POINTER_MOVE, POINTER_WAIT, POINTER_SETUP, POINTER_DEPLOY,
         NEW, RESIZE, SCALE, LAYOUT, TITLE_FRAME, STILL, STILL_AGAIN, PLAY, MODE_FRAME, CUSTOM, PLAY_FRAME, PLAY_ESC,
         DEMO, SETUP_FRAME, DEPLOY, SHOW_WATCH, INSPECT_EDC, INSPECT_OTHER, RETURN_EDC,
         REST, TURN, TILT, DRAG, RESET, EDC_READY, NATO_READY,
@@ -167,7 +168,8 @@ public final class HostedMenuChecks {
         if (phase == Phase.NEW || phase == Phase.DEMO || phase == Phase.READY || phase == Phase.DONE) return false;
         Size s = SIZES.get(index);
         var w = mc.getWindow();
-        if (Util.getMillis() - since > (phase == Phase.TERRAIN_SETUP || phase == Phase.TERRAIN_CLEAN ? 45_000 : 20_000)) throw failure("timeout screen=" + mc.screen
+        if (Util.getMillis() - since > (phase == Phase.TERRAIN_SETUP || phase == Phase.TERRAIN_CLEAN
+                || phase == Phase.POINTER_WAIT || phase == Phase.POINTER_SETUP ? 45_000 : 20_000)) throw failure("timeout screen=" + mc.screen
                 + " actual=" + w.getWidth() + "x" + w.getHeight() + " scale=" + w.getGuiScale());
         if (mc.getOverlay() != null || rendered == 0) return true;
         ticks++;
@@ -401,7 +403,49 @@ public final class HostedMenuChecks {
                         "terrain restoration or distance mismatch");
                 LOG.info("BA_CLIENT TERRAIN PASS frames=2 restored=true distance={} earlyWrites={} extraCancel=1",
                         oldDistance, submissions);
-                next(Phase.IDLE_READ);
+                escape(mc);
+                next(Phase.POINTER_MOVE);
+            }
+            case POINTER_MOVE -> {
+                if (mc.isPaused() || mc.screen != null) return true;
+                mc.options.renderDistance().set(pointerStep < POSES ? 8 : oldDistance);
+                mc.options.broadcastOptions();
+                positionPointer(mc);
+                next(Phase.POINTER_WAIT);
+            }
+            case POINTER_WAIT -> {
+                if (mc.isPaused() || mc.screen != null || !terrainTask.isDone()) return true;
+                terrainTask.join();
+                if (ticks < (pointerStep % 12 == 0 ? 30 : 6) || !pointerReady(mc)) return true;
+                KeyMapping.click(menu.getDefaultKey());
+                next(Phase.POINTER_SETUP);
+            }
+            case POINTER_SETUP -> {
+                if (mc.screen == null) return true;
+                screen(mc, BattleSetupScreen.class);
+                if (!ready(mc, "Choose side")) return true;
+                if (pointerStep == POSES) {
+                    if (!south.route().equals(BattleUi.shownView().route())
+                            || !baseline.revision().equals(BattleUi.shownView().revision())) return true;
+                    require(mc.options.renderDistance().get() == oldDistance, "pointer distance not restored");
+                    require(centered == 3 * SIZES.size() && submissions == 0, "missing centered or early submission");
+                    LOG.info("BA_CLIENT POINTER PASS frames=48 restored=true distance={} earlyWrites={} extraCancel=24",
+                            oldDistance, submissions);
+                    next(Phase.IDLE_READ);
+                } else if (pointerSample(mc, false)) {
+                    press(mc, "Choose side");
+                    next(Phase.POINTER_DEPLOY);
+                }
+            }
+            case POINTER_DEPLOY -> {
+                screen(mc, BattleDeployScreen.class);
+                if (!ready(mc, "Deploy") || !pointerSample(mc, true)) return true;
+                selected(mc, Role.NATO, false);
+                escape(mc);
+                screen(mc, BattleSetupScreen.class);
+                escape(mc);
+                pointerStep++;
+                next(Phase.POINTER_MOVE);
             }
             case REOPEN -> {
                 if (mc.screen == null) return true;
@@ -500,7 +544,7 @@ public final class HostedMenuChecks {
     public void accepted() {
         require(phase == Phase.READY && enters == 4 && submissions == 1 && unexpected == null
                 && inspectedBeforeSubmit && firstHome && !BattleUi.reducedMotion()
-                && rotations == 4 * SIZES.size() && frames == 3 + 28 * SIZES.size(), "missing evidence or confirmation");
+                && rotations == 4 * SIZES.size() && frames == 3 + 28 * SIZES.size() + 2 * POSES, "missing evidence or confirmation");
         var stack = Minecraft.getInstance().player.getMainHandItem();
         String issued;
         if (ModList.get().isLoaded("tacz")) {
@@ -522,7 +566,7 @@ public final class HostedMenuChecks {
         LOG.info("BA_CLIENT ACCESS selected=NATO inspected=EDC submitted=NATO issued={}", issued);
         BattleUi.connect(BattleGateway.LIVE);
         next(Phase.DONE);
-        LOG.info("BA_CLIENT ACCESS PASS cases=6 frames=171 cancellations=13 earlyWrites=0 natoEnter=1");
+        LOG.info("BA_CLIENT ACCESS PASS cases=6 frames=219 cancellations=37 earlyWrites=0 natoEnter=1");
     }
 
     private void unchangedInventory(Minecraft mc, ItemStack one, ItemStack two) {
@@ -643,6 +687,136 @@ public final class HostedMenuChecks {
     private java.util.BitSet absent;
     private int[] setupHeights, setupColors;
 
+    // Six-size matrix uses the untouched demo. Then pin each route with real commands so
+    // the preview does not rotate or translate with the owner during the 24 paired captures.
+    private static final int POSES = 24;
+    private static final List<String> FACINGS = List.of("south", "east", "north", "west");
+    private static final List<String> RANGES = List.of("on", "near", "clear");
+    private int centered;
+
+    private static net.minecraft.world.phys.Vec3 pose(Point a, int step) {
+        int offset = switch (step / 4 % 3) { case 0 -> 0; case 1 -> 2; default -> 12; };
+        return new net.minecraft.world.phys.Vec3(a.x() + 0.5 + (step < 12 ? offset : 0), a.y(),
+                a.z() + 0.5 + (step >= 12 ? offset : 0));
+    }
+
+    private int pointerStep;
+    private View south;
+    private net.minecraft.world.phys.Vec3 southPosition;
+    private float southYaw, southPitch;
+    private int[] pointerHeights, pointerColors;
+
+    // Restricted to the disposable, cheat-enabled custom demo after the restored south trial.
+    private void positionPointer(Minecraft mc) throws IOException {
+        var server = mc.getSingleplayerServer();
+        var home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
+        require(firstHome && enters == 2 && submissions == 0 && server != null && !server.isPublished()
+                && server.isSingleplayer() && mc.player != null && mc.level != null
+                && server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT).toRealPath()
+                        .startsWith(home.resolve("saves")), "wrong pointer demo");
+        if (pointerStep == 0) {
+            south = baseline;
+            southPosition = mc.player.position();
+            southYaw = mc.player.getYRot();
+            southPitch = mc.player.getXRot();
+        }
+        var owner = mc.player.getUUID();
+        Point a = south.route().getFirst();
+        int step = pointerStep;
+        boolean east = step >= 12;
+        var target = step == POSES ? southPosition : pose(a, step);
+        float yaw = step == POSES ? southYaw : -90 * (step % 4);
+        terrainTask = CompletableFuture.runAsync(() -> {
+            var player = server.getPlayerList().getPlayer(owner);
+            var level = server.overworld();
+            require(player != null && player.level() == level && server.getPlayerCount() == 1
+                    && server.isSingleplayerOwner(player.getGameProfile()) && player.isAlive()
+                    && player.createCommandSourceStack().hasPermission(2), "east demo owner required");
+            var commands = server.getCommands();
+            if (step == 12 || step == POSES)
+                commands.performPrefixedCommand(player.createCommandSourceStack(), "ba reset");
+            if (step == 0 || step == 12) {
+                for (int offset : new int[] {0, 32}) {
+                    player.teleportTo(level, a.x() + 0.5 + (east ? offset : 0), a.y(),
+                            a.z() + 0.5 + (east ? 0 : offset), east ? -90 : 0, 0);
+                    commands.performPrefixedCommand(player.createCommandSourceStack(), "ba sector 6");
+                }
+            }
+            player.teleportTo(level, target.x, target.y, target.z, yaw, step == POSES ? southPitch : 0);
+            require(player.position().distanceToSqr(target) < 0.0001 && player.getDirection().getName()
+                    .equals(step == POSES ? a.facing() : FACINGS.get(step % 4)), "server pointer pose");
+        }, server);
+    }
+
+    private boolean atPose(Minecraft mc) {
+        var destination = pointerStep == POSES ? southPosition : pose(south.route().getFirst(), pointerStep);
+        float yaw = pointerStep == POSES ? southYaw : -90 * (pointerStep % 4);
+        return mc.player != null && mc.player.position().distanceToSqr(destination) < 0.0001
+                && Math.abs(net.minecraft.util.Mth.wrapDegrees(mc.player.getYRot() - yaw)) < 0.1
+                && Math.abs(mc.player.getXRot() - (pointerStep == POSES ? southPitch : 0)) < 0.1;
+    }
+
+    private boolean pointerReady(Minecraft mc) {
+        Point a = south.route().getFirst();
+        boolean east = pointerStep >= 12 && pointerStep < POSES;
+        if (mc.level == null || !atPose(mc)) return false;
+        if (pointerStep < POSES) {
+            int missing = missingCells(mc, a.x() - (east ? 48 : 64), a.z() - (east ? 64 : 48)).cardinality();
+            if (ticks % 80 == 0) LOG.info("BA_CLIENT POINTER wait={} missing={} distance={} owner={} yaw={}",
+                    pointerStep, missing, mc.options.renderDistance().get(), mc.player.position(), mc.player.getYRot());
+            if (missing != 0) return false;
+        }
+        if (reading == null) reading = BattleGateway.LIVE.read();
+        Reply reply = reading.getNow(null);
+        if (reply == null) return false;
+        reading = null;
+        var expected = east ? List.of(new Point(a.x(), a.y(), a.z(), "east", 6),
+                new Point(a.x() + 32, a.y(), a.z(), "east", 6)) : south.route();
+        View actual = reply.view();
+        require(reply.accepted() && actual.route().equals(expected)
+                && actual.dimension().equals(south.dimension()) && actual.freeSlots() == south.freeSlots()
+                && actual.settings().equals(south.settings()), "pointer geometry or setup changed");
+        require(actual.revision().equals(baseline.revision()) == (pointerStep % 12 != 0),
+                "only route edits may change the demo revision");
+        baseline = actual;
+        idle(actual);
+        unchangedInventory(mc, ItemStack.EMPTY, ItemStack.EMPTY);
+        return true;
+    }
+
+    private boolean pointerSample(Minecraft mc, boolean deploy) throws IOException {
+        Point first = baseline.route().getFirst();
+        boolean east = pointerStep >= 12;
+        if (ticks < 12 || !baseline.revision().equals(BattleUi.shownView().revision())
+                || !baseline.route().equals(BattleUi.shownView().route())
+                || !baseline.route().equals(observe("BattleTerrain", null, "route"))
+                || (int) observe("BattleTerrain", null, "cursor") != 0
+                || (int) observe("BattleTerrain", null, "unknown") != 0) return false;
+        require((int) observe("BattleTerrain", null, "west") == first.x() - (east ? 48 : 64)
+                && (int) observe("BattleTerrain", null, "north") == first.z() - (east ? 64 : 48)
+                && (int) observe("BattleTerrain", null, "step") == 1, "pointer bounds");
+        int[] heights = (int[]) observe("BattleTerrain", null, "HEIGHTS");
+        int[] colors = (int[]) observe("BattleTerrain", null, "COLORS");
+        require(heights.length == 16384 && java.util.Arrays.stream(heights).noneMatch(h -> h == Integer.MIN_VALUE),
+                "incomplete pointer terrain");
+        if (!deploy) {
+            pointerHeights = heights.clone();
+            pointerColors = colors.clone();
+        } else {
+            require(java.util.Arrays.equals(pointerHeights, heights) && java.util.Arrays.equals(pointerColors, colors),
+                    "pointer deployment terrain differs");
+        }
+        require(atPose(mc), "owner moved before pointer capture");
+        idle(BattleUi.shownView());
+        unchangedInventory(mc, ItemStack.EMPTY, ItemStack.EMPTY);
+        String page = "pointer" + first.facing() + RANGES.get(pointerStep / 4 % 3)
+                + FACINGS.get(pointerStep % 4) + (deploy ? "deploy" : "setup");
+        save(mc, SIZES.get(index), page);
+        LOG.info("BA_CLIENT POINTER page={} owner={} yaw={} route={} earlyWrites={}", page,
+                mc.player.position(), mc.player.getYRot(), baseline.route(), submissions);
+        return true;
+    }
+
     private void changeTerrain(Minecraft mc, boolean restore) throws IOException {
         var server = mc.getSingleplayerServer();
         var home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
@@ -701,7 +875,10 @@ public final class HostedMenuChecks {
 
     private java.util.BitSet missingCells(Minecraft mc) {
         Point first = baseline.route().getFirst();
-        int west = first.x() - 64, north = first.z() - 48;
+        return missingCells(mc, first.x() - 64, first.z() - 48);
+    }
+
+    private java.util.BitSet missingCells(Minecraft mc, int west, int north) {
         var missing = new java.util.BitSet(16384);
         for (int z = 0; z < 128;) {
             int endZ = Math.min(128, z + 16 - ((north + z) & 15));
@@ -768,6 +945,13 @@ public final class HostedMenuChecks {
     }
 
     private void terrain(String page) {
+        var player = Minecraft.getInstance().player;
+        var first = baseline.route().getFirst();
+        require(player != null && first.facing().equals("south")
+                && player.position().distanceToSqr(pose(first, 0)) < 0.0001, "owner not centered at point 1");
+        LOG.info("BA_CLIENT POINTER centered={} page={} owner={} yaw={}", SIZES.get(index).id(), page,
+                player.position(), player.getYRot());
+        centered++;
         int[] heights = (int[]) observe("BattleTerrain", null, "HEIGHTS");
         int known = 0;
         for (int height : heights) if (height != Integer.MIN_VALUE) known++;

@@ -115,7 +115,7 @@ awk '
   /BA_CLIENT ACCESS / && !access {access=NR}
   END {exit !(passes==1 && pages==6 && editor>0 && editor<access)}
 ' "$output/steps.log" || { echo "::error::Expected all six editor pages before accessibility checks"; exit 1; }
-grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=171 cancellations=13 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
+grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=219 cancellations=37 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
 issued=minecraft:bow
 if [[ "$variant" == mods ]]; then issued=tacz:m4a1; fi
 [[ $(grep -Fc "BA_CLIENT ACCESS selected=NATO inspected=EDC submitted=NATO issued=$issued" "$output/steps.log") == 1 ]] ||
@@ -304,6 +304,24 @@ done
 echo "::group::Quick Play and Custom Game"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${quick[@]}"
 echo "::endgroup::"
-if [[ "$variant" == mods ]]; then expected_frames=240; else expected_frames=230; fi
+[[ $(grep -Fc 'BA_CLIENT POINTER PASS frames=48 restored=true distance=5 earlyWrites=0 extraCancel=24' "$output/steps.log") == 1 ]]
+[[ $(grep -Fc 'BA_CLIENT POINTER centered=' "$output/steps.log") == 18 ]]
+pointer=()
+for route in south east; do
+  for range in on near clear; do
+    for facing in south east north west; do
+      for page in setup deploy; do
+        name="pointer${route}${range}${facing}${page}"
+        [[ -s "$output/access-1280x720-g2-$name.png" ]]
+        [[ $(grep -Fc "BA_CLIENT POINTER page=$name " "$output/steps.log") == 1 ]]
+        pointer+=("$output/access-1280x720-g2-$name.png")
+      done
+    done
+  done
+done
+echo "::group::Route arrows and player positions"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${pointer[@]}"
+echo "::endgroup::"
+if [[ "$variant" == mods ]]; then expected_frames=288; else expected_frames=278; fi
 [[ ${#frames[@]} == "$expected_frames" ]] || { echo "::error::Unexpected frame count for $variant"; exit 1; }
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

@@ -155,24 +155,55 @@ final class BattleWeaponModel {
     /** Filled area of one straight view, in blocks. The heights describe each end, the floor each column's underside. */
     private record Outline(float left, float right, float low, float high, float startHeight, float endHeight, float[] floor) {}
 
+    /** Distance of a measured column from the weapon's middle, positive toward the muzzle. */
+    private static float along(int column, Vector3f middle, boolean flipped) {
+        return ((column + 0.5F) * UNIT - REACH - middle.x) * (flipped ? -1 : 1);
+    }
+
     /**
-     * Foot of the pistol grip: the lowest part of the stretch between the stock and the magazine.
-     * Those two hang lower on some rifles, so the search leaves out both.
+     * Foot of the pistol grip: the first part that hangs down behind the magazine. A fixed stretch cannot find it,
+     * because a rifle without a stock has its grip near the rear end and its magazine where other grips are.
+     * The search starts at the magazine's foot, passes the trigger guard and ends before any stock.
      */
     private static Vector2f grip(Outline side, Vector3f middle, Vector3f half, boolean flipped) {
-        float lowest = Float.MAX_VALUE;
-        float along = 0;
+        float[] floor = side.floor;
+        int magazine = -1;
+        for (int x = 0; x < PIXELS; x++) {
+            float at = along(x, middle, flipped);
+            if (Float.isNaN(floor[x]) || at < -0.4F * half.x || at > 0.15F * half.x) continue;
+            if (magazine < 0 || floor[x] < floor[magazine]) magazine = x;
+        }
+        if (magazine < 0) return null;
+
+        int rearward = flipped ? 1 : -1;
+        float guard = floor[magazine];
+        int first = -1, last = -1, foot = -1;
+        for (int x = magazine; x >= 0 && x < PIXELS; x += rearward) {
+            float level = floor[x];
+            if (Float.isNaN(level)) continue;
+            if (foot < 0) {
+                guard = Math.max(guard, level);
+                // The underside must drop again, and well below the middle. A trigger guard alone does not.
+                if (level > guard - 0.15F * half.y || level > middle.y - 0.4F * half.y) continue;
+                first = x;
+                foot = x;
+            } else if (level > floor[foot] + 0.3F * half.y) {
+                break;
+            } else if (level < floor[foot]) {
+                foot = x;
+            }
+            last = x;
+        }
+        if (foot < 0) return null;
+
+        float total = 0;
         int columns = 0;
-        for (int pass = 0; pass < 2; pass++) for (int x = 0; x < PIXELS; x++) {
-            float at = ((x + 0.5F) * UNIT - REACH - middle.x) * (flipped ? -1 : 1);
-            if (Float.isNaN(side.floor[x]) || at < -0.56F * half.x || at > -0.22F * half.x) continue;
-            if (pass == 0) lowest = Math.min(lowest, side.floor[x]);
-            else if (side.floor[x] <= lowest + 0.12F * half.y) {
-                along += at;
+        for (int x = Math.min(first, last); x <= Math.max(first, last); x++)
+            if (floor[x] <= floor[foot] + 0.12F * half.y) {
+                total += along(x, middle, flipped);
                 columns++;
             }
-        }
-        return columns == 0 ? null : new Vector2f(along / columns, lowest - middle.y);
+        return new Vector2f(total / columns, floor[foot] - middle.y);
     }
 
     private static Fit measure(ItemStack stack) {

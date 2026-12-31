@@ -23,6 +23,11 @@ final class BattleArt {
     static final float HEIGHT = 39.6F;
     /** Length a rifle is scaled to, stock to muzzle, against this figure. */
     static final float RIFLE_LENGTH = 18;
+    /**
+     * Most a rifle may extend from the foot of its grip to the muzzle. A rifle without a stock has nearly all of its
+     * length in front of the grip, so at full length it would be oversized and its muzzle would leave the view.
+     */
+    static final float RIFLE_FRONT = 14.2F;
     static final float BOW_LENGTH = 21;
 
     private static final Vector3f RIFLE_MIDDLE = new Vector3f(1.3F, 20.4F, 6.6F);
@@ -48,13 +53,14 @@ final class BattleArt {
      * The same mount moved so a measured rifle's pistol grip sits in the right glove. A deep magazine raises the grip
      * above the middle of the outline, which would leave the glove hanging below it. The foot of the grip is given in
      * figure units from the rifle's middle. The move is limited, so an odd shape can never leave the hands entirely.
+     * The forward limit is larger because a grip at the very rear needs about 3.2.
      */
     static Matrix4f rifleMount(Vector2f foot) {
         Matrix4f mount = rifleMount();
         if (foot == null) return mount;
         Vector3f hand = rifleMount().invert().transformPosition(new Vector3f(GRIP_HAND));
         // The palm closes a little above the foot and, because grips lean back, slightly ahead of it.
-        float along = Math.clamp(hand.x - foot.x - 0.35F, -2.5F, 2.5F);
+        float along = Math.clamp(hand.x - foot.x - 0.35F, -2.5F, 4);
         float up = Math.clamp(hand.y - foot.y - 1, -2.5F, 2.5F);
         return mount.translate(along, up, 0);
     }

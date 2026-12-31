@@ -54,7 +54,32 @@ final class BattleDetails {
     }
 
     /** Attack direction line that ends in an arrowhead. */
-    private record Arrow(float x1, float y1, float x2, float y2, float dx, float dy, int size) {}
+    private record Arrow(float x1, float y1, float x2, float y2, float dx, float dy, int size) {
+        private static final int MIDDLE_SIZE = 5;
+
+        /** A long line carries a second head halfway. */
+        boolean repeats() { return Math.abs(x2 - x1) + Math.abs(y2 - y1) > 36; }
+
+        /** Adds the ground this arrow paints: its line and each head with the dark rim. */
+        void cover(List<Box> boxes) {
+            float length = Mth.sqrt(Mth.square(x2 - x1) + Mth.square(y2 - y1));
+            for (float at = 0; at < length + 3; at += 3) {
+                float reach = Math.min(at, length);
+                boxes.add(Box.around(x1 + dx * reach, y1 + dy * reach, 3));
+            }
+            boxes.add(head(x2, y2, size));
+            if (repeats()) boxes.add(head((x1 + x2) / 2, (y1 + y2) / 2, MIDDLE_SIZE));
+        }
+
+        private Box head(float x, float y, int size) {
+            float frontX = x + dx * 2, frontY = y + dy * 2;
+            float backX = x - dx * (size + 1), backY = y - dy * (size + 1);
+            float half = (size + 2) * 0.62F + 1;
+            float wide = Math.abs(dy) * half, tall = Math.abs(dx) * half;
+            return new Box(Mth.floor(Math.min(frontX, backX - wide)), Mth.floor(Math.min(frontY, backY - tall)),
+                    Mth.ceil(Math.max(frontX, backX + wide)), Mth.ceil(Math.max(frontY, backY + tall)));
+        }
+    }
 
     /** The player and the way they face. Beside names the marker they are at when their own spot is under it, or is -1. */
     private record Pointer(float x, float y, float dx, float dy, int beside) {}
@@ -156,7 +181,7 @@ final class BattleDetails {
             }
         }
 
-        Pointer player = player(view, map, worldLeft, worldTop, scale, x, y);
+        Pointer player = player(view, map, worldLeft, worldTop, scale, x, y, arrows);
         if (player != null) taken.add(Box.around(player.x, player.y, 6));
         Box[] names = new Box[count];
         for (int i = 0; i < count; i++) {
@@ -183,9 +208,11 @@ final class BattleDetails {
 
     /**
      * The player's true position when it is clear of every marker. Otherwise the symbol stands next to that marker,
-     * on the player's own side of it, and is drawn hollow. Null when the player is outside the map.
+     * as near to the player's own side of it as the direction arrows allow, and is drawn hollow.
+     * Null when the player is outside the map.
      */
-    private static Pointer player(View view, Box map, double worldLeft, double worldTop, double scale, int[] x, int[] y) {
+    private static Pointer player(View view, Box map, double worldLeft, double worldTop, double scale, int[] x, int[] y,
+                                  List<Arrow> arrows) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || !mc.level.dimension().location().toString().equals(view.dimension())) return null;
         float atX = map.left + (float) ((mc.player.getX() - worldLeft) * scale);
@@ -207,15 +234,21 @@ final class BattleDetails {
         float sideY = atY - y[near];
         // On the exact middle there is no side, so stand behind the way the player faces.
         double bearing = Math.abs(sideX) + Math.abs(sideY) < 0.5F ? Math.atan2(-dy, -dx) : Math.atan2(sideY, sideX);
+        List<Box> painted = new ArrayList<>();
+        for (Arrow arrow : arrows) arrow.cover(painted);
+        Pointer crowded = null;
         for (int turn : new int[] {0, 1, -1, 2, -2, 3, -3, 4}) {
             float outX = (float) Math.cos(bearing + turn * Math.PI / 4);
             float outY = (float) Math.sin(bearing + turn * Math.PI / 4);
             float reach = 15 / Math.max(Math.abs(outX), Math.abs(outY));
             Box place = Box.around(x[near] + outX * reach, y[near] + outY * reach, 6);
-            if (map.holds(place) && place.clear(plates))
-                return new Pointer(x[near] + outX * reach, y[near] + outY * reach, dx, dy, near);
+            if (!map.holds(place) || !place.clear(plates)) continue;
+            Pointer pointer = new Pointer(x[near] + outX * reach, y[near] + outY * reach, dx, dy, near);
+            if (place.clear(painted)) return pointer;
+            if (crowded == null) crowded = pointer;
         }
-        return null;
+        // Every side meets an arrow, so showing the player at all comes first.
+        return crowded;
     }
 
     // ---- Drawing ----
@@ -275,8 +308,8 @@ final class BattleDetails {
         BattleTheme.bar(g, line.x1, line.y1, line.x2, line.y2, 4, 0xC0101315);
         BattleTheme.bar(g, line.x1, line.y1, line.x2, line.y2, 2, BattleTheme.BLUE);
         arrow(g, line.x2, line.y2, line.dx, line.dy, line.size, BattleTheme.BLUE);
-        if (Math.abs(line.x2 - line.x1) + Math.abs(line.y2 - line.y1) > 36)
-            arrow(g, (line.x1 + line.x2) / 2, (line.y1 + line.y2) / 2, line.dx, line.dy, 5, BattleTheme.BLUE);
+        if (line.repeats())
+            arrow(g, (line.x1 + line.x2) / 2, (line.y1 + line.y2) / 2, line.dx, line.dy, Arrow.MIDDLE_SIZE, BattleTheme.BLUE);
     }
 
     /** Which way NATO faces when it attacks the first area. It is a direction, not a spawn position. */
