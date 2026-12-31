@@ -1,12 +1,11 @@
 """Recheck hosted spectator diagnostics. Never produce M3 records."""
 import json
-from math import isfinite
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
-from profile_evidence import extras
+from profile_evidence import check_resources, extras
 
 if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("Hosted Actions only")
@@ -59,6 +58,7 @@ def read_sample(directory, candidates=None, *, trial="none"):
         sys.exit(f"{variant} requires a verified 8v8 window after warmup")
     if row["heapLimit"] != 3840 * 1024 * 1024:
         sys.exit(f"{variant} did not use the 3840 MiB diagnostic heap limit")
+    check_resources(row)
     return row
 
 
@@ -90,12 +90,6 @@ def pacing_delta(left, right):
 
 def compare_optimizer(baseline, trial, name):
     settings = pair_conditions(baseline, trial, "optimizer")
-    for row in (baseline, trial):
-        if type(row.get("sampledHeapBytes")) is not int or not 0 < row["sampledHeapBytes"] <= row["heapLimit"]:
-            sys.exit("Missing or inconsistent sampled heap")
-        duration = row.get("processCpuSeconds")
-        if duration is not None and (type(duration) not in (int, float) or not isfinite(duration) or duration < 0):
-            sys.exit("Invalid process CPU duration")
     differences = pacing_delta(baseline, trial)
     differences["sampledHeapBytes"] = trial["sampledHeapBytes"] - baseline["sampledHeapBytes"]
     # CPU duration is optional on this JVM. Missing measurements are never zero.

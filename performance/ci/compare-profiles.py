@@ -52,7 +52,7 @@ for filename in sys.argv[1:]:
     samples[key] = data
 
 metrics = ("tickP95Ms", "frameIntervalP95Ms")
-summary = {"conditions": conditions, "variants": {}, "pairedDeltaMs": {}}
+summary = {"conditions": conditions, "variants": {}, "pairedDeltaMs": {}, "pairedTrials": {}}
 for variant in variants:
     rows = [samples[variant, r] for r in repeats]
     summary["variants"][variant] = {
@@ -75,10 +75,38 @@ for variant in variants:
                  "expired", "rejected", "battle")} for row in rows],
     }
 
+
+def paired_trial(left, right, repeat):
+    # Compare the actual work alongside each timing pair. An order that requires
+    # a local scan counts even if that scan finds no valid target.
+    a, b = left["battle"], right["battle"]
+    cpu_a, cpu_b = left.get("processCpuSeconds"), right.get("processCpuSeconds")
+    return {
+        "repeat": repeat,
+        "leftSample": left["sampleId"],
+        "rightSample": right["sampleId"],
+        "delta": {
+            "onePercentLowFps": round(left["onePercentLowFps"] - right["onePercentLowFps"], 3),
+            "processCpuSeconds": None if None in (cpu_a, cpu_b) else round(cpu_a - cpu_b, 3),
+            "sampledHeapBytes": left["sampledHeapBytes"] - right["sampledHeapBytes"],
+            "startBattleTick": left["startBattleTick"] - right["startBattleTick"],
+            "ticks": left["ticks"] - right["ticks"],
+            "endSector": left["endSector"] - right["endSector"],
+            "orders": a["orders"] - b["orders"],
+            "fallbackPercentagePoints": round(100 * (a["fallbackScans"] / a["orders"]
+                                                       - b["fallbackScans"] / b["orders"]), 3),
+        },
+    }
+
+
 for left, right in (("lithium", "baseline"), ("targeting", "baseline"),
                     ("both", "lithium"), ("both", "targeting")):
-    summary["pairedDeltaMs"][left + "_minus_" + right] = {
+    name = left + "_minus_" + right
+    summary["pairedDeltaMs"][name] = {
         k: [round(samples[left, i][k] - samples[right, i][k], 3) for i in repeats]
-        for k in metrics
+        for k in (*metrics, "tickP99Ms", "frameIntervalP99Ms")
     }
+    summary["pairedTrials"][name] = [
+        paired_trial(samples[left, i], samples[right, i], i) for i in repeats
+    ]
 print(json.dumps(summary, indent=2, allow_nan=False))

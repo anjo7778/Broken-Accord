@@ -86,7 +86,17 @@ def check_sample(data, variant, seconds, mode, trial="none", *, allow_casualties
         sys.exit("Unusable sample: " + ", ".join(failures))
 
 
+def check_resources(data):
+    heap, limit = data.get("sampledHeapBytes"), data.get("heapLimit")
+    if type(heap) is not int or type(limit) is not int or not 0 < heap <= limit:
+        sys.exit("Missing or inconsistent sampled heap")
+    cpu = data.get("processCpuSeconds")
+    if cpu is not None and (type(cpu) not in (float, int) or not isfinite(cpu) or cpu < 0):
+        sys.exit("Invalid process CPU duration")
+
+
 def check_fixture(data, labels):
+    check_resources(data)
     mode = data["gameMode"]
     if mode not in ("spectator", "survival"):
         sys.exit("Invalid profile game mode")

@@ -19,7 +19,7 @@ PINS = {
 }
 PROVIDER = "brokenaccord-performance-1.0.0.jar"
 BLOCKOUT = "assets/brokenaccord/equipment/blockout.properties"
-# Minimum distinct methods from the full candidate, independent of Gradle discovery.
+# Minimum distinct test cases, including individual parameterized invocations.
 JUNIT_MINIMUMS = {
     "ShotPolicyTest": 3, "BattleMenuTest": 4, "RiflemanTest": 4,
     "battlefield.BattlefieldPlanTest": 7, "battlefield.PresetTest": 4,
@@ -32,6 +32,7 @@ JUNIT_MINIMUMS = {
     "placement.VillagePlacementTest": 15, "presetcatalog.PresetCatalogTest": 8,
     "botreload.BotReloadControllerTest": 27,
     "pathrecovery.PathRecoveryTest": 21,
+    "cover.CoverSelectorTest": 27, "spawnreview.SpawnReviewTest": 24,
     "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
     "tacmap.TacticalMapTest": 14, "tacmap.SectorCuesTest": 10, "tacmap.RegroupTest": 7,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
@@ -106,6 +107,7 @@ def inspect_jar(project):
                 "presetcatalog/PresetCatalog$Listing", "presetcatalog/PresetCatalog$Summary",
                 "botreload/BotReloadController", "botreload/ReloadAdapter", "botreload/ReloadAdapter$Observation",
                 "pathrecovery/PathRecovery", "pathrecovery/PathRecovery$Memory", "pathrecovery/PathRecovery$Terrain",
+                "cover/CoverSelector", "cover/CoverSelector$Memory",
                 "tacmap/TacticalMap", "tacmap/SectorCues", "tacmap/Regroup",
                 "client/mapview/MapLayout", "client/mapview/MapState", "client/mapview/TacticalMapPanel",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
@@ -129,6 +131,7 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedIsolatedScene",
                                          "org/brokenaccord/HostedBotReload",
                                          "org/brokenaccord/smoke/",
+                                         "org/brokenaccord/spawnreview/",
                                          "org/brokenaccord/soak/",
                                          "org/brokenaccord/integration/",
                                          "dev/brokenaccord/performance/TargetingGameTests",
@@ -161,6 +164,21 @@ def junit(directory):
         found = len(counts.get("org.brokenaccord." + cls, ()))
         require(found >= minimum, f"Expected at least {minimum} cases in {cls}, found {found}")
     return {name: len(cases) for name, cases in counts.items()}
+
+
+def spawn_review_methods(log):
+    # JUnit XML counts invocations. Independently require both parameterized
+    # methods in Gradle's event stream, even if unrelated new tests appear.
+    passed = {}
+    for line in log.splitlines():
+        event = re.match(r"^SpawnReviewTest > (\w+)\(.* PASSED$", line.strip())
+        if event:
+            passed.setdefault(event[1], set()).add(line.strip())
+    for method in ("villageStaggerLeavesAGroundLevelGapFromTheObjective",
+                   "openGroundExposesEverySlotAndLeavesEveryExitOpen"):
+        require(len(passed.get(method, ())) >= 4, f"Missing SpawnReviewTest invocations for {method}")
+    require(len(passed) >= 18, "Expected 18 distinct SpawnReviewTest methods")
+    return len(passed)
 
 
 def fields(line):
@@ -348,7 +366,7 @@ def smoke_outputs(build):
                                                   for path in ordinary.parent.glob(f"{scene}*.class")),
                 f"Smoke code leaked into ordinary {source_set} classes")
     outputs = {}
-    for name in ("HostedClientSmoke", "HostedMidRoundQuit", "HostedBootTrace", "FrameReview",
+    for name in ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedBootTrace", "FrameReview",
                  "accessibility/HostedMenuChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
@@ -437,6 +455,7 @@ def review(suite, compat, record):
     if suite == "main":
         require("Broken Accord rules passed 13 checks." in log, "Missing rules pass")
         record["junit"] = junit(Path("main/build/test-results/test"))
+        record["spawn_review_methods"] = spawn_review_methods(log)
         record["client_smoke_classes"] = smoke_outputs(Path("main/build"))
         require(log.count("BA_VILLAGE_REGISTRY PASS materials=12") == 1,
                 "Expected one live registry check for the 12 village block IDs")

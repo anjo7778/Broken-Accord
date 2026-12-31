@@ -209,7 +209,7 @@ class EvidenceTests(unittest.TestCase):
             package = Path("org/brokenaccord/smoke")
             isolated = build / "clientSmoke/classes" / package
             isolated.mkdir(parents=True)
-            expected = ("HostedClientSmoke", "HostedMidRoundQuit", "HostedBootTrace", "FrameReview",
+            expected = ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedBootTrace", "FrameReview",
                         "accessibility/HostedMenuChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
@@ -365,6 +365,18 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "map label"):
                 verify.map_labels({**labels, "brokenaccord.mapview." + key: value})
 
+    def test_spawn_review_methods(self):
+        rows = [f"SpawnReviewTest > case{i}() PASSED" for i in range(16)]
+        for method in ("villageStaggerLeavesAGroundLevelGapFromTheObjective",
+                       "openGroundExposesEverySlotAndLeavesEveryExitOpen"):
+            rows.extend(f"SpawnReviewTest > {method}(Facing) > [{i}] sample PASSED" for i in range(1, 5))
+        self.assertEqual(verify.spawn_review_methods("\n".join(rows)), 18)
+        for index in (1, 17, 21):
+            changed = rows.copy()
+            changed[index] = changed[index - 1]
+            with self.assertRaisesRegex(ValueError, "SpawnReviewTest"):
+                verify.spawn_review_methods("\n".join(changed))
+
     def test_junit_classes(self):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
@@ -373,8 +385,9 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 252)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 303)
             for cls in ("pathrecovery.PathRecoveryTest", "editorpreview.EditorPreviewServiceTest",
+                        "cover.CoverSelectorTest", "spawnreview.SpawnReviewTest",
                         "client.BattleMapTest", "terrainsampling.SamplingPolicyTest", "villageadapter.VillageAdapterTest"):
                 suite = directory / f"TEST-{cls}.xml"
                 complete = suite.read_text()

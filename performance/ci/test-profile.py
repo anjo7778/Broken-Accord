@@ -428,6 +428,8 @@ class ProfileEvidence(unittest.TestCase):
                 (dict(rosterTrace="missing_counters"), "verified roster"),
                 (dict(peakSoldiers=17), "verified roster"),
                 (dict(battle=row["battle"] | dict(spectatorSeconds=299)), "battle clock"),
+                (dict(processCpuSeconds=-1), "process CPU duration"),
+                (dict(sampledHeapBytes=0), "sampled heap"),
                 (dict(tickP99Ms=11), "timings"),
                 (dict(tickP99Ms=22.05), "timings"),
                 (dict(longestTickMs=21.9), "timings"),
@@ -460,8 +462,28 @@ class ProfileEvidence(unittest.TestCase):
             self.record(soldier | dict(battle=battle | {field: 295}), role=role)
 
     def test_paired_evidence(self):
-        files = [self.record(example(v, r), r) for v in VARIANTS for r in range(1, 4)]
-        report = json.loads(self.invoke("compare-profiles.py", *files))
+        def paired_row(variant, repeat):
+            row = example(variant, repeat)
+            if variant == "baseline":
+                row.update(processCpuSeconds=102.75)
+            if variant == "targeting" and repeat == 1:
+                row.update(tickP99Ms=17, frameIntervalP99Ms=35, onePercentLowFps=25,
+                           sampledHeapBytes=380000, processCpuSeconds=105)
+                row["battle"].update(orders=1600, fallbackScans=700)
+            return self.record(row, repeat)
+
+        files = [paired_row(v, r) for v in VARIANTS for r in range(1, 4)]
+        report = json.loads(self.invoke("compare-profiles.py", *reversed(files)))
+        comparison = "targeting_minus_baseline"
+        self.assertEqual(report["pairedDeltaMs"][comparison]["tickP99Ms"], [-5, 0, 0])
+        self.assertEqual(report["pairedDeltaMs"][comparison]["frameIntervalP99Ms"], [-1, 0, 0])
+        pairs = report["pairedTrials"][comparison]
+        self.assertEqual(pairs[0]["leftSample"], "fixture-targeting-1")
+        self.assertEqual(pairs[0]["rightSample"], "fixture-baseline-1")
+        self.assertEqual(pairs[0]["delta"], dict(onePercentLowFps=-1, processCpuSeconds=2.25,
+                         sampledHeapBytes=-20000, startBattleTick=0, ticks=0, endSector=0, orders=100,
+                         fallbackPercentagePoints=-56.25))
+        self.assertIsNone(pairs[1]["delta"]["processCpuSeconds"])
         self.assertEqual(report["variants"]["both"]["runs"][0]["longestQueuedTicks"], 2)
         self.assertEqual(report["variants"]["both"]["runs"][0]["predicateVeto"], 1)
         self.invoke("compare-profiles.py", *files[:-1], files[0], failure="sample was reused")
@@ -484,6 +506,8 @@ class ProfileEvidence(unittest.TestCase):
                 (dict(startSector=2, endSector=2), "different startSector"),
                 (dict(approachMinutes=[]), "Ineligible sample"),
                 (dict(peakSoldiers=17), "verified roster"),
+                (dict(sampledHeapBytes=1000001), "sampled heap"),
+                (dict(processCpuSeconds=float("inf")), "process CPU duration"),
                 (dict(tickP95Ms=float("nan")), "timings"),
                 (dict(ticksOver50Ms=301, longestTickMs=90), "timings"),
                 (dict(onePercentLowFps=100), "timings"),

@@ -233,4 +233,6 @@ tasks.named('jar') {
     exclude 'org/brokenaccord/smoke/**', 'org/brokenaccord/HostedShotScene*.class', 'org/brokenaccord/HostedIsolatedScene*.class'
     exclude 'org/brokenaccord/BattleGameTest*.class', 'data/brokenaccord/structure/arena.nbt'
     exclude 'org/brokenaccord/HostedBotReload*.class'
+    // Authoring diagnostics can inspect both deployment grids. Never distribute them with gameplay.
+    exclude 'org/brokenaccord/spawnreview/**'
 }

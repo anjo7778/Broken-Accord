@@ -116,13 +116,8 @@ final class HostedMidRoundQuit {
         if (!deployed) {
             idle(p);
             check(p.isSpectator(), "prior_camera");
-            // The previous spectator was above the field. Restore the first known demo anchor.
-            p.teleportTo(level, start.x() + 0.5, start.y(), start.z() + 0.5, 0, 0);
             p.setGameMode(GameType.SURVIVAL);
-            var preview = view();
-            var joined = BattleMenu.handle(server, owner, preview, Action.NATO, WORKLOAD);
-            check(joined.accepted() && joined.view().role() == Role.NATO
-                    && joined.view().freeSlots() == preview.freeSlots() - 2, "deployment");
+            new HostedDeployment(server, p, WORKLOAD).enter(start, mods);
             p.getPersistentData().putString(KEY, marker);
             deployed = true;
             LogUtils.getLogger().info("BA_CLIENT MIDROUND begin match={} role=NATO botsPerSide=4 tickets=31", expectedMatch);
