@@ -3,18 +3,25 @@ package org.brokenaccord;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.projectile.Arrow;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.ProjectileImpactEvent;
 import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.neoforged.neoforge.gametest.GameTestHolder;
@@ -154,10 +161,40 @@ public final class HostedLaneTrialBow {
             arrow = battle.arrows.iterator().next();
             launch = battle.level.getServer().getTickCount();
             if (arrow.getOwner() != shooter || arrow.isRemoved() || arrow.tickCount != 0) failures++;
+            // Independent block-only clip. Do not substitute it for the engine's chosen impact.
+            Vec3 from = arrow.position();
+            Vec3 to = from.add(arrow.getDeltaMovement());
+            var clip = battle.level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER,
+                    ClipContext.Fluid.NONE, arrow));
+            var body = target.getBoundingBox();
+            BrokenAccord.LOG.info("BA_BOW RAY seq={} id={} end={} shooterBox={} overlap={} inside={} expanded300={} {}",
+                    sequence, arrow.getId(), point(to), box(shooter), body.intersects(shooter.getBoundingBox()),
+                    body.contains(from), body.inflate(0.3).contains(from), describe(clip));
             frame(0);
         }
 
         private int age() { return battle.level.getServer().getTickCount() - launch; }
+
+        private String describe(HitResult result) {
+            String details = "type=" + result.getType() + " at=" + point(result.getLocation());
+            if (result instanceof EntityHitResult entity) return details + " entity=" + entity.getEntity().getId();
+            if (result instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
+                BlockPos pos = hit.getBlockPos();
+                BlockPos delta = pos.subtract(BlockPos.containing(origin));
+                var state = battle.level.getBlockState(pos);
+                return details + " block=" + delta.getX() + "," + delta.getY() + "," + delta.getZ()
+                        + " material=" + BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath()
+                        + " face=" + hit.getDirection().name() + " insideBlock=" + hit.isInside();
+            }
+            return details;
+        }
+
+        @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+        public void impact(ProjectileImpactEvent event) {
+            if (event.getProjectile() != arrow) return;
+            BrokenAccord.LOG.info("BA_BOW IMPACT seq={} id={} age={} canceled={} {}",
+                    sequence, arrow.getId(), age(), event.isCanceled(), describe(event.getRayTraceResult()));
+        }
 
         @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
         public void contact(LivingIncomingDamageEvent event) {
@@ -179,9 +216,12 @@ public final class HostedLaneTrialBow {
         private void frame(int age) {
             frames++;
             // A removed arrow retains its last known values. Never interpret those as a live trajectory.
-            BrokenAccord.LOG.info("BA_BOW FRAME seq={} id={} age={} ticks={} removed={} pos={} velocity={} targetBox={} allyBox={}",
+            // inGround is protected in 1.21.1. Observe the save tag without loading it back.
+            CompoundTag state = arrow.saveWithoutId(new CompoundTag());
+            if (!state.contains("inGround", 1)) failures++;
+            BrokenAccord.LOG.info("BA_BOW FRAME seq={} id={} age={} ticks={} removed={} pos={} velocity={} targetBox={} allyBox={} inGround={}",
                     sequence, arrow.getId(), age, arrow.tickCount, arrow.isRemoved(), point(arrow.position()),
-                    xyz(arrow.getDeltaMovement()), box(target), box(ally));
+                    xyz(arrow.getDeltaMovement()), box(target), box(ally), state.getBoolean("inGround"));
         }
 
         // Soldier.order fires in the normal-priority server Post listener. Read the next five

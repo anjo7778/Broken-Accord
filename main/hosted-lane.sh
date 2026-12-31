@@ -28,7 +28,7 @@ rc=0
 ) 2>&1 | tee "$BA_LANE_HOME/launch.log" | awk '
   match($0, /BA_LANE (START|HOLD|PASS|INCOMPLETE) [A-Za-z0-9_=. ]+$/) {print substr($0,RSTART); fflush()}
   match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|CONTACT|UNKNOWN|AUDIT) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
-  match($0, /BA_BOW (START|DECISION|FRAME|CONTACT|SHOT|PASS) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
+  match($0, /BA_BOW (START|DECISION|RAY|IMPACT|FRAME|CONTACT|SHOT|PASS) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   /All 6 required tests passed/ {print "BA_LANE TESTS count=6"}
   /All 7 required tests passed/ {print "BA_LANE TESTS count=7"}
   /^BA_GAME_TEST PASS / {print "BA_LANE BASELINE bots"}
@@ -91,6 +91,16 @@ if bow:
             raise SystemExit("Incorrect bow sequence")
         return fields
 
+    def check_hit(row, allowed):
+        if row["type"] not in allowed or len(list(map(int, row["at"].split(",")))) != 3:
+            raise SystemExit("Incomplete bow collision")
+        if row["type"] == "BLOCK":
+            if (len(list(map(int, row["block"].split(",")))) != 3 or not row["material"]
+                    or not row["face"] or row["insideBlock"] not in ("true", "false")):
+                raise SystemExit("Incomplete bow block")
+        if row["type"] == "ENTITY" and int(row["entity"]) < 1:
+            raise SystemExit("Incomplete bow entity")
+
     opening = take("START")
     if (opening["match"] in matches or int(opening["match"]) < 1 or opening["attempts"] != "16"
             or opening["window"] != "5" or len({opening[k] for k in ("shooter", "ally", "target", "spare")}) != 4):
@@ -103,10 +113,24 @@ if bow:
         if not (d["action"] == "CLEAR" and d["reason"] == "LANE_CLEAR" and d["shooter"] == "0,0,0"
                 and d["ally"] == "77,0,-1819" and d["target"] == ("93,0,-535", "171,0,-985")[arm]):
             raise SystemExit("Missing exact bow geometry")
+        ray = take("RAY", seq)
+        check_hit(ray, ("BLOCK", "MISS"))
+        if (ray["overlap"] != ("true", "false")[arm] or ray["inside"] != "false"
+                or ray["expanded300"] != ("true", "false")[arm]
+                or len(list(map(int, ray["shooterBox"].split(",")))) != 6
+                or len(list(map(int, ray["end"].split(",")))) != 3):
+            raise SystemExit("Changed bow starting geometry")
         contacts = enemy = 0
         removed = False
         for age in range(6):
-            while data and data[0][0] == "CONTACT":
+            while data and data[0][0] in ("IMPACT", "CONTACT"):
+                if data[0][0] == "IMPACT":
+                    hit = take("IMPACT", seq)
+                    if (not age or removed or int(hit["age"]) != age or hit["id"] != arrow
+                            or hit["canceled"] not in ("true", "false")):
+                        raise SystemExit("Impact outside bow flight")
+                    check_hit(hit, ("BLOCK", "ENTITY"))
+                    continue
                 c = take("CONTACT", seq)
                 if not age or removed or int(c["age"]) != age or c["id"] != arrow:
                     raise SystemExit("Contact outside bow flight")
@@ -119,10 +143,13 @@ if bow:
             f = take("FRAME", seq)
             if age == 0:
                 arrow = f["id"]
+                if ray["id"] != arrow or f["inGround"] != "false":
+                    raise SystemExit("Incorrect bow launch ray")
                 if arrow in arrows or f["velocity"] == "0,0,0" or f["removed"] != "false":
                     raise SystemExit("Missing independent live arrow")
                 arrows.add(arrow)
             if not (arrow == f["id"] and int(f["age"]) == age and f["removed"] in ("true", "false")
+                    and f["inGround"] in ("true", "false")
                     and (f["removed"] == "true" or not removed and int(f["ticks"]) == age)):
                 raise SystemExit("Incomplete bow flight")
             removed = f["removed"] == "true"
