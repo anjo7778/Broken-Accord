@@ -27,7 +27,9 @@ Broken Accord already has a round timer, tickets, sector checks, bot slots, repl
 4. Die, respawn and verify faction recognition. Stop mid-wave, restart three times and reopen the save. Reject leftover bots, late spawns, duplicate scoring or changes to the unrelated NPC. Repeat with EDC and spectator. If any ownership or cleanup requirement fails, keep the built-in provider.
 5. Only after the small trial passes, increase to 8v8 and compare with the built-in soldiers. Use GitHub-hosted runs only. Retain separate visual evidence for player equipment and NPC deaths.
 
-## First gear trial
+## Reference gear only
+
+The [current roadmap](ROADMAP.md) prioritizes original models and interchangeable parts. Neither pack below is the proposed art direction or a required install. The older trial notes describe optional comparisons.
 
 Start with [Modern Warfare Cubed Equipment 1.2.0](https://www.curseforge.com/minecraft/mc-mods/modern-warfare-cubed-equipment) and Curios 9.0.0+ alongside official TaCZ. Disable unrelated natural patrols and bandits. Model names in the inspected archive include marine_helmet, marine_chest, usmc_vest, ceramic_plate, spetznaz_helmet and spetznaz_chest. Verify registration and slots before creating kits. Use a US Marine-inspired NATO kit and a visually distinct Eastern-inspired EDC kit. These are fictional loadout choices.
 
