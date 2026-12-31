@@ -491,7 +491,8 @@ jobs:
   player-pacing:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
-      contains(github.event.head_commit.message, '[player-pacing]') &&
+      (contains(github.event.head_commit.message, '[player-pacing]') ||
+       contains(github.event.head_commit.message, '[player-placement]')) &&
       !contains(github.event.head_commit.message, '[packaged-soak]') &&
       !contains(github.event.head_commit.message, '[packaged-preflight]') &&
       !contains(github.event.head_commit.message, '[capacity]') &&
@@ -502,6 +503,7 @@ jobs:
       fail-fast: false
       matrix:
         role: [NATO, EDC]
+        scenario: ${{ fromJSON(contains(github.event.head_commit.message, '[player-placement]') && '["OPEN","COVER"]' || '["BASELINE"]') }}
     env:
       BA_PLAYER_PACING: ${{ matrix.role }}
     steps:
@@ -528,17 +530,26 @@ jobs:
         run: bash ci/mods.sh
       - name: Measure initial contact and return to play
         id: exercise
-        run: bash main/hosted-player-pacing.sh
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          if [[ "$SCENARIO" == BASELINE ]]; then
+            unset BA_PACING_CASE
+          else
+            [[ "$SCENARIO" == OPEN || "$SCENARIO" == COVER ]]
+            export BA_PACING_CASE="$SCENARIO"
+          fi
+          bash main/hosted-player-pacing.sh
       - name: Report bounded startup diagnostics on client failure
         if: failure() && steps.exercise.outcome == 'failure'
         run: python3 -B integration/client_failure.py
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: player-pacing-${{ matrix.role }}-${{ github.run_attempt }}
+          name: player-pacing-${{ matrix.role }}${{ matrix.scenario != 'BASELINE' && format('-{0}', matrix.scenario) || '' }}-${{ github.run_attempt }}
           path: |
-            evidence/player-pacing-${{ matrix.role }}/steps.log
-            evidence/player-pacing-${{ matrix.role }}/frames/*.png
+            evidence/player-pacing-${{ matrix.role }}${{ matrix.scenario != 'BASELINE' && format('-{0}', matrix.scenario) || '' }}/steps.log
+            evidence/player-pacing-${{ matrix.role }}${{ matrix.scenario != 'BASELINE' && format('-{0}', matrix.scenario) || '' }}/frames/*.png
           retention-days: 14
           if-no-files-found: error
   match-pause:

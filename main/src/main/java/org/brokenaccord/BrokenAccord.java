@@ -142,7 +142,7 @@ public final class BrokenAccord {
     }
 
     private void redeployAfterDeath(Battle match, ServerPlayer player) {
-        boolean deployed = match.deploy(player);
+        boolean deployed = match.deployReplacement(player);
         match.traceRespawn("deferred", player, Boolean.toString(deployed));
         if (!deployed) {
             player.sendSystemMessage(Component.literal("Check your dimension and spawn space. Use /ba deploy, then /ba supply if needed."));

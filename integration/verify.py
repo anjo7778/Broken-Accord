@@ -284,6 +284,18 @@ LANE_SAMPLING_SERIES = {
 }
 
 
+REPLACEMENT_RANKING = dict.fromkeys((
+    "blockedCampHasNoChoice",
+    "firstClearPositionStopsImmediately",
+    "clearAlternativeBeatsAnExposedCamp",
+    "fallbackMinimizesThreatsBeforeMaximizingNearestDistanceAndKeepsFirstTie",
+    "unknownRayNeverProvesCover",
+    "entireNineByNineFootprintCanBeExhaustedAtTheLimit",
+    "fullCapacityScoresCompleteRostersWithinRayBudget",
+    "rejectPartialMeasurements",
+), 1)
+
+
 BOW_FIRST_STEP_SERIES = {
     "allyBehindCloseTargetHoldsOnlyTheExtendedLane": 2,
     "recordedOvershootHoldsButAllyBesideItDoesNot": 1,
@@ -520,7 +532,7 @@ def smoke_outputs(build):
                  "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
-                 "gunplay/MovementRifle",
+                 "gunplay/MovementRifle", "gunplay/PacingTrigger", "HostedPacingCamp",
                  "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
                  "reload/ReloadReader", "isolated/IsolatedReview",
                  "late/HostedLateObservation", "late/LateReview",
@@ -614,6 +626,7 @@ def review(suite, compat, record):
         record["fire_lane_methods"] = distinct_methods(log, "FireLaneGuardTest", 25, FIRE_LANE_SERIES)
         record["lane_sampling_methods"] = distinct_methods(log, "FriendlyLaneSamplerTest", 32, LANE_SAMPLING_SERIES)
         record["bow_first_step_methods"] = distinct_methods(log, "BowFirstStepTest", 15, BOW_FIRST_STEP_SERIES)
+        record["replacement_ranking_methods"] = distinct_methods(log, "ReplacementRankingTest", 8, REPLACEMENT_RANKING)
         record["client_smoke_classes"] = smoke_outputs(Path("main/build"))
         require(log.count("BA_VILLAGE_REGISTRY PASS materials=12") == 1,
                 "Expected one live registry check for the 12 village block IDs")

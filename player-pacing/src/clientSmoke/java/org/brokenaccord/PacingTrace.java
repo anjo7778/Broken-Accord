@@ -8,7 +8,7 @@ final class PacingTrace {
     enum Mark {
         DEPLOY, INITIAL_INPUT, INITIAL_CONTROL, THREAT, DAMAGE, DEATH,
         SCREEN, CLICK, RESPAWN, PLACEMENT, INPUT, CONTROL, RETURN_FIRE, RETURN_DAMAGE, REENGAGED,
-        SECOND_DEATH, FRESH_VIEW, GUIDANCE
+        SECOND_DEATH, FRESH_VIEW, GUIDANCE, STRAFE, EXIT_COVER, TRIGGER, PLAYER_SHOT, ROUND_SPENT
     }
 
     private final EnumMap<Mark, Long> times = new EnumMap<>(Mark.class);
@@ -40,6 +40,27 @@ final class PacingTrace {
     private String fireBeforeGuidance() {
         if (!guidanceReady()) return "NA";
         return Boolean.toString(ordered(Mark.RETURN_FIRE, Mark.GUIDANCE));
+    }
+
+    // Preserve the historic incoming-fire clock even if a later player reply fails.
+    synchronized boolean replyReady(boolean covered) {
+        return guidanceReady() && status().equals("OBSERVED")
+                && ordered(Mark.GUIDANCE, Mark.TRIGGER, Mark.PLAYER_SHOT, Mark.ROUND_SPENT)
+                && ordered(Mark.REENGAGED, Mark.TRIGGER)
+                && !ordered(Mark.SECOND_DEATH, Mark.ROUND_SPENT)
+                && (covered ? ordered(Mark.GUIDANCE, Mark.STRAFE, Mark.EXIT_COVER, Mark.TRIGGER)
+                        && !ordered(Mark.RETURN_FIRE, Mark.STRAFE) && !ordered(Mark.RETURN_DAMAGE, Mark.STRAFE)
+                        : !seen(Mark.STRAFE) && !seen(Mark.EXIT_COVER));
+    }
+
+    synchronized String replyIntervals() {
+        return "guidanceStrafeMs=" + millis(Mark.GUIDANCE, Mark.STRAFE)
+                + " strafeExitMs=" + millis(Mark.STRAFE, Mark.EXIT_COVER)
+                + " exitFireMs=" + millis(Mark.EXIT_COVER, Mark.RETURN_FIRE)
+                + " fireTriggerMs=" + millis(Mark.RETURN_FIRE, Mark.TRIGGER)
+                + " triggerShotMs=" + millis(Mark.TRIGGER, Mark.PLAYER_SHOT)
+                + " fireReplyMs=" + millis(Mark.RETURN_FIRE, Mark.PLAYER_SHOT)
+                + " deathReplyMs=" + millis(Mark.DEATH, Mark.PLAYER_SHOT);
     }
 
     private boolean ordered(Mark... sequence) {

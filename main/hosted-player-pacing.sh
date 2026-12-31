@@ -4,6 +4,13 @@ set -euo pipefail
 [[ $# == 0 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
 role=${BA_PLAYER_PACING:?expected NATO or EDC}
 [[ "$role" == NATO || "$role" == EDC ]]
+caseName=""
+if [[ -v BA_PACING_CASE ]]; then
+  caseName=$BA_PACING_CASE
+  [[ "$caseName" == OPEN || "$caseName" == COVER ]]
+  export BA_PACING_CASE
+fi
+export BA_PLAYER_PACING
 compat="${RUNNER_TEMP:?}/compat"
 [[ -d "$compat" && ! -L "$compat" ]]
 expected=(tacz.jar gore.jar)
@@ -19,7 +26,7 @@ export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 unset BA_RAGDOLL_COMBAT BA_CROSSING BA_CROSSING_RESPAWN BA_GAIT BA_GAIT_LOADOUT BA_CAPACITY \
   BA_CAPACITY_SEARCH BA_SQUAD_DEPLOY BA_DEADLINE_MODE BA_PLAYER_MOVEMENT
 BA_CLIENT_HOME=$(mktemp -d "$RUNNER_TEMP/ba-client-isolated-XXXXXXXX")
-out="$PWD/evidence/player-pacing-$role"
+out="$PWD/evidence/player-pacing-$role${caseName:+-$caseName}"
 mkdir -p "$PWD/evidence"
 mkdir "$out" "$out/frames" "$BA_CLIENT_HOME/frames"
 cat > "$BA_CLIENT_HOME/options.txt" <<'OPTIONS'
@@ -67,6 +74,33 @@ grep -Fxq 'BA_PACING_LAUNCH oom=0' "$out/steps.log"
 all=("$out"/frames/*.png)
 [[ ${#all[@]} == 4 && -s "$guidance" ]]
 for frame in "${frames[@]}"; do [[ -s "$frame" ]]; done
+
+if [[ -n "$caseName" ]]; then
+  depth=6
+  if [[ "$role" == NATO ]]; then depth=-6; fi
+  blocks=0
+  if [[ "$caseName" == COVER ]]; then blocks=35; fi
+  awk -v role="$role" -v mode="$caseName" -v depth="$depth" -v blocks="$blocks" '
+    BEGIN {pair="role=" role " case=" mode; trial="role=" role " scenario=" mode " "}
+    /^BA_CLIENT PACING_FIXTURE READY / {
+      if ($0!="BA_CLIENT PACING_FIXTURE READY " pair " blocks=" blocks " depth=" depth " lateral=1,7 height=0,4 centralOpen=true") bad=1
+      a=NR; starts++
+    }
+    /^BA_CLIENT PACING CHOICE / {
+      if (index($0,"BA_CLIENT PACING CHOICE " trial)!=1 || !/ rankAndPosition=true /) bad=1
+      b=NR; choices++
+    }
+    /^BA_CLIENT PACING REPLY / {
+      if (index($0,"BA_CLIENT PACING REPLY " trial "ready=true ")!=1) bad=1
+      c=NR; replies++
+    }
+    /^BA_CLIENT PACING_FIXTURE CLOSED / {
+      if ($0!="BA_CLIENT PACING_FIXTURE CLOSED " pair " restored=" blocks " clear=true") bad=1
+      d=NR; ends++
+    }
+    END {exit !(!bad && starts==1 && choices==1 && replies==1 && ends==1 && a<b && b<c && c<d)}
+  ' "$out/steps.log"
+fi
 
 # Leave timing, life identity and safety checks in the connected scenario.
 # Require one observed match, the real death, complete evidence and an orderly shutdown.

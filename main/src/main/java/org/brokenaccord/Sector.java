@@ -31,7 +31,17 @@ record Sector(BlockPos center, Direction forward, int radius) {
         return find(level, side, DeploymentLayout.cell(slot, columns), columns, activity);
     }
 
+    Vec3 replacement(ServerLevel level, Side side, int bots, Battle.Activity activity, ReplacementSearch search) {
+        int columns = DeploymentLayout.columns(bots);
+        return find(level, side, columns / 2, columns, activity, search);
+    }
+
     private Vec3 find(ServerLevel level, Side side, int cell, int columns, Battle.Activity activity) {
+        return find(level, side, cell, columns, activity, null);
+    }
+
+    private Vec3 find(ServerLevel level, Side side, int cell, int columns, Battle.Activity activity,
+                      ReplacementSearch search) {
         BlockPos start = center.relative(forward, (side == Side.NATO ? -1 : 1) * (radius + 7 + (cell / columns) * 2))
                 .relative(forward.getClockWise(), (cell % columns - columns / 2) * 2);
         // Large camps span many columns. Stay on our side of the objective, check loaded
@@ -42,14 +52,14 @@ record Sector(BlockPos center, Direction forward, int radius) {
         for (BlockPos pos : BlockPos.withinManhattan(start, horizontal, vertical, horizontal)) {
             if (level.isOutsideBuildHeight(pos.above()) || level.isOutsideBuildHeight(pos.below())
                     || !level.getWorldBorder().isWithinBounds(pos)) continue;
-            if (large) {
+            if (large || search != null) {
                 int projection = (pos.getX() - center.getX()) * forward.getStepX()
                         + (pos.getZ() - center.getZ()) * forward.getStepZ();
                 if ((side == Side.NATO ? -projection : projection) < radius + 3
                         || !level.hasChunkAt(pos)) continue;
             }
             var floor = level.getBlockState(pos.below());
-            if (large && (!floor.getFluidState().isEmpty()
+            if ((large || search != null) && (!floor.getFluidState().isEmpty()
                     || floor.is(net.minecraft.world.level.block.Blocks.MAGMA_BLOCK)
                     || floor.is(net.minecraft.world.level.block.Blocks.CAMPFIRE)
                     || floor.is(net.minecraft.world.level.block.Blocks.SOUL_CAMPFIRE))) continue;
@@ -60,9 +70,12 @@ record Sector(BlockPos center, Direction forward, int radius) {
             if (!level.noCollision(space)) continue;
             if (activity != null) activity.spawnEntityQueries++;
             if (level.getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class,
-                    space, Entity::isAlive).isEmpty())
-                return Vec3.atBottomCenterOf(pos);
+                    space, Entity::isAlive).isEmpty()) {
+                Vec3 feet = Vec3.atBottomCenterOf(pos);
+                if (search == null) return feet;
+                if (search.consider(feet)) return search.position();
+            }
         }
-        return null;
+        return search == null ? null : search.position();
     }
 }

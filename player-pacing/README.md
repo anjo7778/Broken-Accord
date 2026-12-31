@@ -49,6 +49,21 @@ javac -d "$classes" player-pacing/src/clientSmoke/java/org/brokenaccord/PacingTr
 java -cp "$classes" org.brokenaccord.PacingTraceChecks
 ```
 
+## Automatic replacement placement
+
+Leave `BA_PACING_CASE` unset for the original input and timing checks. To check a changed replacement search, Integration runs **four fresh hosted clients on one revision**. Pair each `BA_PLAYER_PACING` role with each of `OPEN` and `COVER` in `BA_PACING_CASE`. Use the same settings above and Main's matched search, deployment stamp and isolated fixture. Keep distinct artifacts per role and case, including failed traces and partial images. Preserve prior results. The added checks apply only to the first automatic replacement after the vanilla Respawn click.
+
+| Case | Required evidence |
+|---|---|
+| OPEN | Unmodified flat camp. Every valid choice examined, no cap truncation, no unknown ray, every choice visible to at least one enemy within 30 blocks. Require EXPOSED_FALLBACK at the best actual score. Report exposure even when control preceded incoming fire. |
+| COVER | Stone wall on one flank at signed sector radius, lateral +1 through +7, height 0 through 4, central route open. An exposed first valid position must give way to CLEAR_ALTERNATIVE with zero risk and a blocked in-range ray. Independently verify placement behind that wall, a ray striking its stone and zero visible enemies at the next sample. A choice beyond all enemy ranges cannot show cover. |
+
+Compare CHOICE to PLACEMENT. The first uses Main's recorded search-time choices in camp order. The observer verifies the score by minimum visible plus unknown, then fewest unknown, then greatest nearest threat distance, retaining the first tie. Check selected position against the actual deployment stamp. The sampleTick count comes from the later server observation. Keep both times and both counts. A blocked placement, missed case, new exposure under cover or early rejection leaves the corresponding case open.
+
+OPEN continues forward. In COVER the player takes a short forward step, releases Forward and confirms movement and objective guidance while sheltered. Compare WALL, SHELTER, CONTROL and GUIDANCE with both original first-person images. STRAFE starts after those captures. Check the lateral impulse and server EXIT_COVER as the player reaches the open center lane. Resume forward movement if needed. The strafe limit is 60 client ticks. Incoming fire during the exit retains its own timestamp. Directed fire or damage before the strafe fails the cover observation.
+
+RETURN_FIRE still means the enemy's first directed discharge at the replacement. REENGAGED retains the original post-control incoming clock. For both new cases, after that incoming shot and the guidance image, aim at a live visible opponent with a clear lane and press the issued TaCZ trigger once through the existing hosted input path. Allow 60 client ticks for a clear target and 40 after pressing for evidence. TRIGGER records the input attempt. PLAYER_SHOT requires a new server kinetic bullet owned by this replacement. ROUND_SPENT confirms a single lost round including the chamber. Read REPLY for incoming-to-player-shot and death-to-player-shot times. Never infer a hit or human reaction speed. No reply, incomplete input release, unexpected projectile, additional death before confirmation or missing ammunition evidence leaves the exchange unverified. Preserve the earlier timings independently.
+
 ## Review controls
 
 - Match the trace to the hosted role, actual config, owner, deployment generations and summary. Reject spectator play, missing bots, fallback arrows, wrong profile, failed targeting, stale probe, dirty cleanup or an incomplete client shutdown.

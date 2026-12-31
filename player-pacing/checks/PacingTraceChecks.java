@@ -88,6 +88,44 @@ public final class PacingTraceChecks {
         check(!lost.guidanceReady());
     }
 
+    private static PacingTrace reply(boolean covered) {
+        var trace = returned();
+        trace.mark(FRESH_VIEW, OFFSET + 2350 * MS);
+        trace.mark(GUIDANCE, OFFSET + 2400 * MS);
+        if (covered) {
+            trace.mark(STRAFE, OFFSET + 2420 * MS);
+            trace.mark(EXIT_COVER, OFFSET + 2490 * MS);
+        }
+        contact(trace);
+        trace.mark(TRIGGER, OFFSET + 2520 * MS);
+        return trace;
+    }
+
+    private static void replyChecks() {
+        for (boolean cover : new boolean[]{false, true}) {
+            var t = reply(cover);
+            check(!t.replyReady(cover) && t.replyIntervals().contains("deathReplyMs=NA"));
+            t.mark(PLAYER_SHOT, OFFSET + 2560 * MS);
+            check(!t.replyReady(cover));
+            t.mark(ROUND_SPENT, OFFSET + 2580 * MS);
+            check(t.replyReady(cover) && !t.replyReady(!cover));
+            check(t.replyIntervals().contains("fireReplyMs=60.000")
+                    && t.replyIntervals().contains("deathReplyMs=1460.000")
+                    && t.intervals().contains("deathCombatMs=1400.000"));
+            t.mark(SECOND_DEATH, OFFSET + 2550 * MS);
+            check(!t.replyReady(cover));
+        }
+        var early = reply(true);
+        early.mark(RETURN_DAMAGE, OFFSET + 2410 * MS);
+        early.mark(PLAYER_SHOT, OFFSET + 2560 * MS);
+        early.mark(ROUND_SPENT, OFFSET + 2580 * MS);
+        check(!early.replyReady(true) && early.status().equals("OBSERVED"));
+        var reversed = reply(false);
+        reversed.mark(PLAYER_SHOT, OFFSET + 2510 * MS);
+        reversed.mark(ROUND_SPENT, OFFSET + 2580 * MS);
+        check(!reversed.replyReady(false));
+    }
+
     public static void main(String[] args) {
         check("true".equals(System.getenv("GITHUB_ACTIONS"))
                 && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT")));
@@ -131,6 +169,7 @@ public final class PacingTraceChecks {
         incomplete(wrong, "INCOMPLETE_RESPAWN");
         check(wrong.intervals().contains("clickRespawnMs=NA"));
         guidanceChecks();
+        replyChecks();
         System.out.println("BA_PACING_TRACE_CHECKS PASS");
     }
 }

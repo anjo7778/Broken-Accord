@@ -396,6 +396,7 @@ public final class HostedClientSmoke {
                                 && server.getWorldPath(LevelResource.ROOT).toRealPath().equals(
                                         mc.gameDirectory.toPath().toRealPath().resolve("saves/Broken Accord Demo")),
                                 "Expected private pacing demo");
+                        if (!HostedPacingCamp.ready(mc, role, view)) return;
                         if (pacing == null) pacing = new org.brokenaccord.HostedPlayerPacing(mc, role);
                         press(mc, "Choose side", Step.SIDE);
                         return;
@@ -1678,6 +1679,7 @@ public final class HostedClientSmoke {
             pacing.close();
             pacingClosed = true;
             require(!mc.options.keyUp.isDown() && !mc.options.keyAttack.isDown()
+                    && !mc.options.keyLeft.isDown() && !mc.options.keyRight.isDown()
                     && !BattleClient.pending(), "Pacing inputs or submission pending");
             pacing.verifyClosed();
             require(pacingImages.size() == 4 && controlBody == null, "Missing pacing image");
@@ -1713,6 +1715,7 @@ public final class HostedClientSmoke {
         pacingReleased = server.submit(() -> {
             require(BrokenAccord.profileCounters(server.overworld()).isEmpty()
                     && BrokenAccord.lastRound(server.overworld()).isPresent(), "Pacing match still live");
+            HostedPacingCamp.finish(server);
             return server.getTickCount();
         });
         LOG.info("BA_CLIENT PACING STOP role={} stage={}", role, view.stage());

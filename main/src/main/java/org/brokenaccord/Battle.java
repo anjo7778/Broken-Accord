@@ -241,11 +241,32 @@ final class Battle {
         }
     }
 
-    boolean deploy(ServerPlayer player) {
+    private ReplacementSearch.Decision lastReplacement;
+    ReplacementSearch.Decision lastReplacement() { return lastReplacement; }
+
+    boolean deploy(ServerPlayer player) { return deploy(player, false); }
+
+    boolean deployReplacement(ServerPlayer player) { return deploy(player, true); }
+
+    private boolean deploy(ServerPlayer player, boolean replacement) {
+        if (replacement) lastReplacement = null;
         Side side = team(player);
         if (side == null || !player.isAlive() || player.isSpectator() || player.level() != level
                 || rifleman.arriving(player.getUUID()) || player.connection == null || player.connection.player != player) return false;
-        Vec3 pos = front().spawnOwner(level, side, slots.size() / 2, activity);
+        Vec3 pos;
+        if (replacement) {
+            List<Soldier> enemies = new ArrayList<>();
+            for (var slot : slots) {
+                var enemy = slot.soldier;
+                if (slot.side != side && enemy != null && enemy.isAlive() && enemy.level() == level)
+                    enemies.add(enemy);
+            }
+            var search = new ReplacementSearch(level, enemies, player.getEyeHeight());
+            pos = front().replacement(level, side, slots.size() / 2, activity, search);
+            lastReplacement = search.decision();
+        } else {
+            pos = front().spawnOwner(level, side, slots.size() / 2, activity);
+        }
         if (pos == null) return false;
         Vec3 aim = Vec3.atBottomCenterOf(front().center()).subtract(pos);
         float yaw = (float)Math.toDegrees(Math.atan2(-aim.x, aim.z));

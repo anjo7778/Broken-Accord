@@ -318,7 +318,7 @@ class EvidenceTests(unittest.TestCase):
                         "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
-                        "gunplay/MovementRifle",
+                        "gunplay/MovementRifle", "gunplay/PacingTrigger", "HostedPacingCamp",
                         "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
                         "reload/ReloadReader", "isolated/IsolatedReview",
                         "late/HostedLateObservation", "late/LateReview",
@@ -562,6 +562,16 @@ class EvidenceTests(unittest.TestCase):
             short = [row for row in rows if not row.startswith(f"{suite} > {method}(String, Kind) > [0]")]
             with self.assertRaisesRegex(ValueError, method):
                 verify.distinct_methods("\n".join(short), suite, 32, verify.LANE_SAMPLING_SERIES)
+
+    def test_replacement_ranking_methods(self):
+        suite = "ReplacementRankingTest"
+        rows = [f"{suite} > {name}() PASSED" for name in verify.REPLACEMENT_RANKING]
+        self.assertEqual(verify.distinct_methods("\n".join(rows), suite, 8, verify.REPLACEMENT_RANKING), 8)
+        for index, name in enumerate(verify.REPLACEMENT_RANKING):
+            fewer = rows.copy()
+            fewer[index] = rows[index - 1]
+            with self.subTest(missing=name), self.assertRaises(ValueError):
+                verify.distinct_methods("\n".join(fewer), suite, 8, verify.REPLACEMENT_RANKING)
 
     def test_bow_first_step_methods(self):
         suite = "BowFirstStepTest"
