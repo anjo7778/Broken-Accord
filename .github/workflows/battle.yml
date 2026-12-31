@@ -1040,12 +1040,15 @@ jobs:
         with:
           pattern: evidence-*-${{ github.run_attempt }}
           path: records
-      - name: Reproduce both first-party jars on this runner
+      - name: Reproduce the gameplay jar on this runner
+        timeout-minutes: 10
         run: |
           mkdir "$RUNNER_TEMP/packaged-jars"
-          for project in main performance; do
-            (cd "$project" && bash gradlew --no-daemon --max-workers=2 -PbaWorkers=2 jar)
-          done
+          (cd main && bash gradlew --no-daemon --max-workers=2 -PbaWorkers=2 --console=plain jar)
+      - name: Reproduce the provider jar on this runner
+        timeout-minutes: 10
+        run: |
+          (cd performance && bash gradlew --no-daemon --max-workers=2 -PbaWorkers=2 --console=plain jar)
           cp main/build/libs/brokenaccord-0.1.0.jar \
             performance/build/libs/brokenaccord-performance-1.0.0.jar "$RUNNER_TEMP/packaged-jars/"
           (cd "$RUNNER_TEMP/packaged-jars" && sha256sum *.jar)
