@@ -28,7 +28,8 @@ final class Round {
             state = "Capturing";
             progress += Math.min(3, nato);
         } else {
-            state = "Defended";
+            // EDC retains the sector even when both sides are outside the circle.
+            state = "EDC control";
             progress = Math.max(0, progress - 1);
         }
         if (progress >= HOLD) {

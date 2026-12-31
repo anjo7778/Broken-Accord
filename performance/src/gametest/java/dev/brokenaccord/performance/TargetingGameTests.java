@@ -138,12 +138,15 @@ public class TargetingGameTests {
         int laneY = openLane(helper);
         var a = stationaryPig(helper, 2, laneY);
         var b = stationaryPig(helper, 4, laneY);
-        var c = stationaryPig(helper, 6, laneY);
-        var d = stationaryPig(helper, 8, laneY);
+        var c = stationaryPig(helper, 9, laneY);
+        var d = stationaryPig(helper, 7, laneY);
         int[] teams = {0,1};
-        UUID good = UUID.randomUUID(), moved = UUID.randomUUID(), gone = UUID.randomUUID();
+        int[] groupTeams = {0,1,1,0};
+        UUID good = UUID.randomUUID(), moved = UUID.randomUUID(), distant = UUID.randomUUID();
         UUID veto = UUID.randomUUID(), reset = UUID.randomUUID();
-        boolean accepted = TargetingApi.submit(level, good, List.of(a,b), teams, 3);
+        // In ranked mode d has two candidates (c then b). Its removal must count
+        // once as a missing seeker, and once as c's only target. b and a still match.
+        boolean accepted = TargetingApi.submit(level, good, List.of(d,c,b,a), groupTeams, 4);
         if (workers == 0) {
             helper.assertTrue(!accepted && TargetingApi.stats(level).isEmpty(), "Expected fallback");
             for (var pig : List.of(a,b,c,d)) pig.discard();
@@ -152,14 +155,15 @@ public class TargetingGameTests {
         }
         helper.assertTrue(accepted, "Pool not started");
         Runnable checkLaterTick = checkSight(helper, a, b);
-        helper.assertTrue(TargetingApi.submit(level, moved, List.of(b,c), teams, 3), "Moving pair");
-        helper.assertTrue(TargetingApi.submit(level, gone, List.of(a,d), teams, 10), "Removed pair");
+        helper.assertTrue(TargetingApi.submit(level, moved, List.of(b,c), teams, 6), "Moving pair");
+        helper.assertTrue(TargetingApi.submit(level, distant, List.of(a,c), teams, 3), "Empty shortlist");
         helper.assertTrue(TargetingApi.submit(level, veto, List.of(a,b), teams, 3), "Veto pair");
         helper.assertTrue(TargetingApi.submit(level, reset, List.of(a,b), teams, 3), "Reset pair");
         TargetingApi.cancel(level, reset);
         c.setPos(c.getX()+20, c.getY(), c.getZ());
         d.discard();
         Arrays.fill(teams, 0);
+        Arrays.fill(groupTeams, 0);
         int[] valid = {0}, vetoed = {0};
         // Register one tick driver. Rescheduling the same Runnable while its delayed
         // entry is being consumed can lose its next invocation.
@@ -173,13 +177,14 @@ public class TargetingGameTests {
                     comparison.run();
                     return;
                 }
-                for (UUID id : List.of(good, moved, gone, veto, reset)) {
+                for (UUID id : List.of(good, moved, distant, veto, reset)) {
                     TargetingApi.drain(level, id, (source, target) -> {
                         helper.assertTrue(level.getServer().isSameThread(), "Wrong thread");
                         if (id.equals(veto)) { vetoed[0]++; return false; }
                         return true;
                     }, (source, target) -> {
-                        helper.assertTrue(id.equals(good) && source != target, "Invalid target applied");
+                        helper.assertTrue(id.equals(good) && ((source == a && target == b)
+                                || (source == b && target == a)), "Invalid target applied");
                         valid[0]++;
                     });
                 }

@@ -10,19 +10,19 @@ public final class RoundTest {
     public static void main(String[] args) {
         Round round = new Round(2, 8, 60);
         round.advance(8, 0);
-        check(round.progress() == 3, "capture speed capped");
+        check(round.progress() == 3 && round.state().equals("Capturing"), "capture speed capped");
         round.advance(2, 3);
-        check(round.progress() == 3, "contested point frozen");
+        check(round.progress() == 3 && round.state().equals("Contested"), "contested point frozen");
         round.advance(0, 2);
-        check(round.progress() == 2, "defenders reverse progress");
+        check(round.progress() == 2 && round.state().equals("EDC control"), "defenders reverse progress");
         round.advance(0, 0);
-        check(round.progress() == 1, "vacant point decays");
+        check(round.progress() == 1 && round.state().equals("EDC control"), "vacant point decays under EDC control");
         round.death(Side.EDC);
         check(round.tickets() == 8, "unlimited defenders");
         round.death(Side.NATO);
         check(round.tickets() == 7, "one ticket per attacker death");
         for (int i = 0; i < 11; i++) round.advance(1, 0);
-        check(round.index() == 1 && round.progress() == 0, "next sector unlocked");
+        check(round.index() == 1 && round.progress() == 0 && round.state().equals("Advance"), "next sector unlocked");
         check(round.tickets() == 12 && round.seconds() == 60, "reinforcements and fresh clock");
         for (int i = 0; i < 4; i++) round.advance(3, 0);
         check(round.winner() == Side.NATO && round.progress() == Round.HOLD, "last point taken");

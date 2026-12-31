@@ -64,12 +64,14 @@ Each order update in `Battle` must retain its own local search for actors withou
 
 The stats map adds five cumulative values. Existing v1 callers can ignore these keys.
 Count each attempted pair once, in the order checked. If both actors have disappeared,
-only the seeker failure is counted. Lower ranked proposals skipped after success are never
-attempted and do not contribute to a counter.
+only the seeker failure is counted. A missing or invalid seeker ends its group in this
+synchronous drain, as does a successful application. Skipped candidates contribute no
+attempts. A failed target check, range check or predicate still allows the next proposal,
+which revalidates both entities. No seeker state carries over to another drain.
 
 | Key | Meaning |
 | --- | --- |
-| `invalidSeeker` | The seeker failed the live identity, level, life or spectator checks. Skip the target lookup. |
+| `invalidSeeker` | The seeker failed the live identity, level, life or spectator checks. Skip the target lookup and remaining alternatives. At most one such failure per seeker group. |
 | `invalidTarget` | A valid seeker had a target that failed those same checks. |
 | `outsideRange` | Both resolved but their current squared distance failed the range check. |
 | `predicateVeto` | Main rejected a resolved in-range pair. This can include membership, faction or sight checks. |

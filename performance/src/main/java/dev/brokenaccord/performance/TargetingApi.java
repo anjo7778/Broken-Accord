@@ -127,16 +127,19 @@ public final class TargetingApi {
         class Attempts implements java.util.function.Consumer<Decision> {
             private int applied;
             private UUID previous;
-            private boolean selected;
+            private boolean finished;
 
             @Override public void accept(Decision decision) {
                 UUID id = decision.seeker().id();
                 boolean alternate = id.equals(previous);
-                if (alternate && selected) return;
+                if (alternate && finished) return;
                 previous = id;
-                selected = false;
+                finished = false;
                 var source = resolve(level, decision.seeker());
                 if (source == null) {
+                    // Adjacent proposals share this seeker. No callback can change its
+                    // validity before the next proposal in this synchronous drain.
+                    finished = true;
                     engine.recordValidation(Validation.INVALID_SEEKER);
                     return;
                 }
@@ -149,7 +152,7 @@ public final class TargetingApi {
                     engine.recordValidation(Validation.VETO);
                 } else {
                     apply.accept(source, target);
-                    selected = true;
+                    finished = true;
                     applied++;
                     engine.recordValidation(alternate ? Validation.ALTERNATE : Validation.FIRST);
                 }

@@ -1,6 +1,6 @@
 # Single-player performance comparison
 
-**Two 60-second four-way comparisons completed. Full M3 measurements pending.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
+**Two four-way comparisons and one ranked pair completed at 60 seconds per sample. Full M3 measurements pending.** Scope is the integrated server in a single-player world, including an AI vs AI battle watched in Spectator mode. Headless GameTests check internals only. No LAN, multiplayer or dedicated server distribution is planned.
 
 ## Why measure Lithium first
 
@@ -105,6 +105,30 @@ Each directory contains its own `trace.log` and `validation.log`. The comparator
 Use `liveChecks` to interpret the extra server-thread work. Each application or invalidation counts as an attempted pair. A failed seeker check skips the target lookup. Repeated checks can involve the same actor, and a candidate skipped after success counts nowhere. The ratio of attempts to Main's orders can exceed one. Compare it with the fallback percentage, measured empty ticks, process CPU seconds and sampled heap. A missing CPU measurement leaves the paired difference null.
 
 Keep the ordinary four-way comparison separate. For a future four-way ranked group, Integration must set `BA_PROFILE_CANDIDATES=3` in both the short matrix and its comparator. The validator reconciles [live rejection reasons and alternate applications](API.md#live-validation-counters) against aggregate totals. A provider missing these evidence keys is ineligible for this observer. The original gameplay bridge still works. Retain the original comparison artifacts.
+
+### First integrated ranked pair · ab1de6f
+
+[Battle CI 52966569033, attempt 1](https://github.com/anjo7778/Broken-Accord/actions/runs/52966569033/job/163995753688) accepted both 8v8 spectator observations. Each ran for 60 seconds with three workers, a 30 FPS limit at 1280×720, software rendering, no Lithium, no grid and no adaptive splitting. Candidate count was the only requested change.
+
+| Observed metric | [One candidate](https://github.com/anjo7778/Broken-Accord/actions/runs/52966569033/job/163994354645) | [Three candidates](https://github.com/anjo7778/Broken-Accord/actions/runs/52966569033/job/163994354681) |
+| --- | ---: | ---: |
+| Fallback scans / orders | 556 / 1,846 (30.119%) | 232 / 1,939 (11.965%) |
+| First / alternate applications | 1,290 / 0 | 1,429 / 278 |
+| Attempted pairs / target lookups | 1,710 / 1,583 | 2,367 / 2,030 |
+| Attempts per order | 0.926 | 1.221 |
+| Invalid seeker / target checks | 127 / 293 | 337 / 323 |
+| Tick p95 / p99 (ms) | 3.7 / 8.8 | 5.1 / 10.6 |
+| Frame interval p95 / p99 (ms) | 35.2 / 38.1 | 35.7 / 46.0 |
+| Frames over 50 ms / total | 7 / 1,784 | 10 / 1,774 |
+| 1% low FPS | 20.79 | 18.25 |
+| Process CPU seconds | 138.37 | 143.78 |
+| Peak sampled Java heap (bytes) | 1,965,451,576 | 1,852,587,864 |
+| Ticks with queued work / longest streak | 55 / 1 | 49 / 1 |
+| Final sector / empty transfer ticks | 4 / 60 | 5 / 80 |
+
+Neither run had an expired, rejected or failed batch, a tick over 50 ms, a range failure or a predicate veto. Both peaked at one pending batch and one queued task. This revision could retry an invalid seeker for each remaining candidate. Its invalid seeker counts measure attempts and can count an actor repeatedly. Later revisions that stop the group after an invalid seeker need a fresh paired baseline.
+
+The ranked sample used local scans on 18.154 percentage points fewer orders. It also performed more live checks per order and had longer tail frame intervals. The battles reached different sectors and spent different times redeploying. Keep one candidate by default. This single hosted pair cannot establish a causal frame-time change, a desktop FPS prediction or a large-battle result.
 
 ## Separate optimizer trials
 

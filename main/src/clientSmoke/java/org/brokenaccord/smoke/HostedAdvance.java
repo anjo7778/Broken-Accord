@@ -26,7 +26,7 @@ final class HostedAdvance {
     private List<Point> route;
     private View first;
     private CompletableFuture<Reply> pending;
-    private long nextRead, transfer;
+    private long nextRead, controlSince = -1;
     private int firstSteps, secondSteps;
     private double lastZ;
     private boolean staleRejected;
@@ -161,7 +161,6 @@ final class HostedAdvance {
                 check(cue.from() == 1 && cue.to() == 2 && state.regrouping() && !objective.inside()
                         && !view.revision().equals(first.revision()) && objective.progress() == 0
                         && objective.distance() >= 26 && objective.direction().equals("S"), "advance");
-                transfer = now;
                 phase = Phase.TRANSFER;
                 pending = BattleClient.submit(first, Action.REDEPLOY, first.settings());
             }
@@ -169,7 +168,10 @@ final class HostedAdvance {
                 check(staleRejected && state.regrouping() && objective.sector() == 2
                         && state.regroup().orElseThrow().distanceToZone() >= 20
                         && Math.abs(p.getZ() - route.getFirst().z() - 0.5) <= 6, "regroup");
-                if (now - transfer < 800) return false; // Let the independent HUD poll and draw the new objective.
+                if (objective.seconds() == 120) return false; // First scoring pass on the new front is still due.
+                check(objective.state().equals("EDC control") && objective.progress() == 0, "empty_sector");
+                if (controlSince < 0) controlSince = now;
+                if (now - controlSince < 600) return false; // Allow the independent HUD to draw the ownership label.
                 LogUtils.getLogger().info("BA_CLIENT WALK advance sector=2 tickets=36 regroup=true distance={} oldRedeploy=denied",
                         objective.distance());
                 HostedClientSmoke.capture(mc, "WALK_ADVANCE");
