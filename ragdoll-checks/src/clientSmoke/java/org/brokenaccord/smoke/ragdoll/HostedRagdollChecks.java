@@ -105,6 +105,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
     private record Subject(UUID uuid, int id, String side) {}
     private record Death(Subject subject, Vec3 center, long time, int tick) {}
     private record Pending(Pillager bot, Death death) {}
+    private record Confirmation(Death death, long time) {}
     private record Pixel(int x, int y) {}
     private record Seen(Vec3 center, Pixel pixel, boolean hurt, boolean separated) {}
     private record Frame(NativeImage image, long time, int tick, Map<Subject, Seen> visible, Map<UUID, Rejection> excluded,
@@ -127,7 +128,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
         private final long match;
         private final long start = System.nanoTime();
         private final List<Pending> pending = new ArrayList<>(); // server thread
-        private final ArrayBlockingQueue<Death> confirmed = new ArrayBlockingQueue<>(32);
+        private final ArrayBlockingQueue<Confirmation> confirmed = new ArrayBlockingQueue<>(32);
         private volatile RuntimeException failure;
         private volatile int verifiedTick = -1;
         private volatile Observation observation;
@@ -148,6 +149,10 @@ public final class HostedRagdollChecks implements AutoCloseable {
         private int renderedSamples, projectedSamples, clearSamples, isolatedSamples, eligible;
         private final Map<Rejection, Integer> rejected = new EnumMap<>(Rejection.class);
         private long lastRead;
+        private long lastRender, selectionGap, confirmedAt, selectedAt, preGap, latestPre;
+        private int attempts, liveWaits, spacingWaits;
+        private long lastGap, lastLive, firstNonLive, lastSpacing, readStart, readEnd;
+        private String firstState = "unseen";
 
         private Session(MinecraftServer server, long match, Path output, ClientLevel level, LocalPlayer camera) {
             this.server = server;
@@ -200,7 +205,7 @@ public final class HostedRagdollChecks implements AutoCloseable {
                 // A death callback alone can precede cancellation. Check the actual victim after simulation.
                 pending.removeIf(p -> {
                     if (p.bot.isDeadOrDying() && p.bot.getHealth() <= 0 && p.bot.deathTime > 0) {
-                        require(confirmed.offer(p.death), "Death queue overflow");
+                        require(confirmed.offer(new Confirmation(p.death, System.nanoTime())), "Death queue overflow");
                         confirmations++;
                         return true;
                     }
@@ -224,6 +229,24 @@ public final class HostedRagdollChecks implements AutoCloseable {
                     reads, visibleFrames, renderedSamples, projectedSamples, clearSamples, isolatedSamples,
                     deaths, eligible, rejected, death == null ? "none" : death.subject.uuid,
                     death == null ? -1 : death.tick, death == null ? 0 : frames.size() - 2);
+            if (death != null) LOG.warn("BA_CLIENT RAGDOLL transition id={} {}", death.subject.id, timing());
+        }
+
+        // Format only after sampling. Ages refer to the original server callback, never
+        // queue delivery or the first frame on which the client lost the soldier.
+        private long ageUs(long time) {
+            return time == 0 ? -1 : Math.floorDiv(time - death.time, 1000L);
+        }
+
+        private String timing() {
+            return "confirmUs=" + ageUs(confirmedAt) + " selectedUs=" + ageUs(selectedAt)
+                    + " latestPreUs=" + ageUs(latestPre) + " preGapUs=" + preGap / 1000
+                    + " selectionGapUs=" + selectionGap / 1000
+                    + " attempts=" + attempts + " lastRenderUs=" + ageUs(lastRender) + " lastGapUs=" + lastGap / 1000
+                    + " liveWaits=" + liveWaits + " lastLiveUs=" + ageUs(lastLive)
+                    + " spacingWaits=" + spacingWaits + " lastSpacingUs=" + ageUs(lastSpacing)
+                    + " firstNonLiveUs=" + ageUs(firstNonLive) + " firstState=" + firstState
+                    + " readStartUs=" + ageUs(readStart) + " readEndUs=" + ageUs(readEnd);
         }
 
         private void checkClient(Minecraft mc) {
@@ -264,19 +287,26 @@ public final class HostedRagdollChecks implements AutoCloseable {
             }
         }
 
-        private void sample(Minecraft mc, float partial) {
-            long now = System.nanoTime();
+        private void select(float partial) {
             // Compare every eligible casualty available at this render. Never wait for a
             // better one at the cost of losing the first post-event pose.
             Choice best = null;
-            Death next;
+            Confirmation next;
             while ((next = confirmed.poll()) != null) {
                 deaths++;
                 if (death != null) continue;
-                Choice choice = assess(next, now, partial);
-                if (choice != null && (best == null || choice.rank() > best.rank())) best = choice;
+                // A confirmation may arrive while another candidate is being assessed.
+                Choice choice = assess(next.death, System.nanoTime(), partial);
+                if (choice != null && (best == null || choice.rank() > best.rank())) {
+                    best = choice;
+                    confirmedAt = next.time;
+                }
             }
             if (best != null) {
+                selectedAt = System.nanoTime();
+                selectionGap = lastGap;
+                preGap = best.latest.time - best.previous.time;
+                latestPre = best.latest.time;
                 while (frames.peekFirst() != best.previous) frames.removeFirst().image.close();
                 while (frames.peekLast() != best.latest) frames.removeLast().image.close();
                 anchor = best.anchor;
@@ -285,37 +315,81 @@ public final class HostedRagdollChecks implements AutoCloseable {
                 preHurt = best.hurt;
                 lastRead = best.latest.time;
             }
+        }
+
+        private void sample(Minecraft mc, float partial) {
+            if (death == null || frames.size() == 2) {
+                long now = System.nanoTime();
+                lastGap = lastRender == 0 ? 0 : now - lastRender;
+                lastRender = now;
+            }
+            select(partial);
             if (death == null) {
-                if (reads != 0 && now - lastRead < 50 * MS) return;
+                if (reads != 0 && System.nanoTime() - lastRead < 50 * MS) return;
                 Map<UUID, Rejection> excluded = new HashMap<>();
                 Map<Subject, Seen> visible = visibleSoldiers(partial, excluded);
-                if (!visible.isEmpty()) visibleFrames++;
-                if (frames.size() == 6) frames.removeFirst().image.close();
-                capture(mc, visible, excluded, "alive", 1);
-                return;
+                // The server can confirm during projection and visibility rays. Before
+                // evicting a baseline or spending this render on another rolling read,
+                // give that confirmation the same chance at the current framebuffer.
+                select(partial);
+                if (death == null) {
+                    if (!visible.isEmpty()) visibleFrames++;
+                    if (frames.size() == 6) frames.removeFirst().image.close();
+                    capture(mc, visible, excluded, "alive", 1);
+                    return;
+                }
             }
 
-            long elapsed = now - death.time;
             int index = frames.size() - 2;
-            require(elapsed < 1800 * MS, "Post-death sequence stalled");
-            if (elapsed < AFTER_MS[index] * MS || now - lastRead < 40 * MS) return;
+            if (index == 0) attempts++;
             var entity = level.getEntity(death.subject.id);
             require(entity == null || entity.getUUID().equals(death.subject.uuid), "Reused casualty ID");
-            if (entity instanceof Pillager bot && bot.isAlive()) {
+            boolean alive = entity instanceof Pillager bot && bot.isAlive();
+            String state = entity == null ? "absent" : "dead";
+            // Selection, projection and closing discarded images can consume the
+            // remaining spacing interval. Decide against the clock here, not at entry.
+            long now = System.nanoTime();
+            long elapsed = now - death.time;
+            if (index == 0) {
+                if (alive) lastLive = now;
+                else if (firstNonLive == 0) {
+                    firstNonLive = now;
+                    firstState = state;
+                }
+            }
+            require(elapsed < 1800 * MS, "Post-death sequence stalled");
+            if (elapsed < AFTER_MS[index] * MS) return;
+            if (now - lastRead < 40 * MS) {
+                if (index == 0) {
+                    spacingWaits++;
+                    lastSpacing = now;
+                }
+                return;
+            }
+            if (alive) {
                 require(index == 0 && elapsed < 300 * MS, "Client did not lose the live soldier");
+                liveWaits++;
                 return;
             }
             require(index != 0 || elapsed < 350 * MS, "Missed death transition");
-            capture(mc, Map.of(), Map.of(), entity == null ? "absent" : "dead",
-                    rendered.getOrDefault(death.subject.uuid, 0));
+            capture(mc, Map.of(), Map.of(), state, rendered.getOrDefault(death.subject.uuid, 0));
         }
 
         private void capture(Minecraft mc, Map<Subject, Seen> visible, Map<UUID, Rejection> excluded,
                              String state, int renders) {
             require(++reads <= 192, "Readback limit reached");
             int tick = verifiedTick;
+            boolean first = death != null && frames.size() == 2;
+            if (first) readStart = System.nanoTime();
             NativeImage image = Screenshot.takeScreenshot(mc.getMainRenderTarget());
             lastRead = System.nanoTime();
+            if (first) {
+                readEnd = lastRead;
+                if (readEnd - death.time >= 350 * MS) {
+                    image.close();
+                    throw new IllegalStateException("RAGDOLL First readback missed death transition");
+                }
+            }
             frames.addLast(new Frame(image, lastRead, tick, visible, excluded, state, renders));
         }
 
@@ -425,8 +499,8 @@ public final class HostedRagdollChecks implements AutoCloseable {
 
         private void save() throws IOException {
             Subject who = death.subject;
-            LOG.info("BA_CLIENT RAGDOLL subject={} id={} side={} match={} deathTick={} x={} y={} reads={} candidates={} separatedAtSelection={} preHurt={}",
-                    who.uuid, who.id, who.side, match, death.tick, anchor.x, anchor.y, reads, deaths, separated, preHurt);
+            LOG.info("BA_CLIENT RAGDOLL subject={} id={} side={} match={} deathTick={} x={} y={} reads={} candidates={} separatedAtSelection={} preHurt={} {}",
+                    who.uuid, who.id, who.side, match, death.tick, anchor.x, anchor.y, reads, deaths, separated, preHurt, timing());
             int i = 0;
             for (Frame frame : frames) {
                 Path path = Files.createFile(output.resolve("ragdoll-" + i + ".png"));

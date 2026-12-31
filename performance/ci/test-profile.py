@@ -37,6 +37,9 @@ def example(variant, repeat):
         submittedTasks=99*n, splitBatches=0, invalidated=3*n,
         invalidSeeker=n, invalidTarget=n, outsideRange=0, predicateVeto=n, alternateApplied=0,
         targetingActivity="active" if active else "absent", battleWindow="aligned", botsPerSide=8,
+        rosterTrace="verified", matchId=1, rosterMatchId=1, startBattleTick=200, endBattleTick=6200,
+        startSector=1, endSector=1, emptyPollTicks=[], redeployments=[], redeploymentPolls=0,
+        unexpectedEmptyPolls=0,
         battle=dict(orders=1500, fallbackScans=1500-900*n, providerTargets=900*n,
                     localTargets=500, natoPlayerSeconds=0, edcPlayerSeconds=0,
                     spectatorSeconds=300, watcherSeconds=0))
@@ -48,9 +51,11 @@ class ProfileEvidence(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def invoke(self, script, *args, repeat=1, failure=None, automatic=False, candidates=1, pilot=False):
-        env = dict(os.environ, BA_PROFILE_MODE="spectator", BA_PROFILE_FIXTURE="fixture",
-                   BA_PROFILE_CAMERA="fixed", BA_PROFILE_RENDERER="fixture", BA_PROFILE_ROLE="spectator",
+    def invoke(self, script, *args, repeat=1, failure=None, automatic=False, candidates=1, pilot=False,
+               role="spectator"):
+        env = dict(os.environ, BA_PROFILE_MODE="spectator" if role == "spectator" else "survival",
+                   BA_PROFILE_FIXTURE="fixture", BA_PROFILE_CAMERA="fixed", BA_PROFILE_RENDERER="fixture",
+                   BA_PROFILE_ROLE=role,
                    BA_PROFILE_BOTS="8", BA_PROFILE_REPEAT=str(repeat), BA_PROFILE_SECONDS="60" if automatic else "300",
                    BA_PROFILE_DRIVE="spectator-8" if automatic else "", BA_PROFILE_CANDIDATES=str(candidates),
                    BA_TARGET_OWNER="builtin", BA_OPTIONAL_OPTIMIZER="none")
@@ -65,11 +70,11 @@ class ProfileEvidence(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
         return run.stdout
 
-    def record(self, row, repeat=1, failure=None):
+    def record(self, row, repeat=1, failure=None, role="spectator"):
         log = self.root / "fixture.log"
         log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
         dest = self.root / (row["sampleId"] + ".json")
-        self.invoke("check-profile.py", row["variant"], log, dest, repeat=repeat, failure=failure)
+        self.invoke("check-profile.py", row["variant"], log, dest, repeat=repeat, failure=failure, role=role)
         self.assertEqual(dest.exists(), failure is None)
         return dest
 
@@ -84,7 +89,7 @@ class ProfileEvidence(unittest.TestCase):
                 (dict(peakPending=2), "Unaccounted targeting batches"),
                 (dict(finalPending=1), "Unaccounted targeting batches"),
                 (dict(expired=-1), "monotonic counters"),
-                (dict(battleWindow="round_changed"), "matching round counters"),
+                (dict(battleWindow="round_changed"), "active battle"),
                 (dict(botsPerSide=16), "differs from the fixture"),
                 (dict(applied=899), "Inconsistent or absent targeting use")]:
             with self.subTest(changes=changes):
@@ -200,7 +205,7 @@ class ProfileEvidence(unittest.TestCase):
         log = self.root / "automatic.log"
         for variant in VARIANTS:
             row = example(variant, 1) | dict(seed="21010074", dimension="minecraft:overworld",
-                                            requestedSeconds=60, seconds=60.01)
+                                            requestedSeconds=60, seconds=60.01, ticks=1200, endBattleTick=1400)
             row["battle"]["spectatorSeconds"] = 60
             log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
             result = self.invoke("check-profile.py", variant, log, automatic=True)
@@ -360,6 +365,27 @@ class ProfileEvidence(unittest.TestCase):
             log.write("BA_SPECTATOR_FAILED\n")
         self.invoke(script, *folders, failure="Incomplete spectator launch")
 
+    def test_full_clock(self):
+        row = example("baseline", 1)
+        for edit, reason in (
+                (dict(rosterTrace="missing_counters"), "verified roster"),
+                (dict(peakSoldiers=17), "verified roster"),
+                (dict(battle=row["battle"] | dict(spectatorSeconds=299)), "battle clock"),
+                (dict(tickP99Ms=11), "timings"),
+                (dict(onePercentLowFps=float("nan")), "timings"),
+                (dict(frameIntervalP50Ms=40), "timings")):
+            with self.subTest(reason=reason):
+                self.record(row | edit, failure=reason)
+        # An unaligned start still crosses 300 role-count boundaries in 5,999 ticks.
+        self.record(row | dict(startBattleTick=207, endBattleTick=6206, ticks=5999))
+        for role in ("nato", "edc"):
+            field = role + "PlayerSeconds"
+            soldier = row | dict(gameMode="survival", sampleId=role)
+            battle = row["battle"] | dict(spectatorSeconds=0)
+            self.record(soldier | dict(battle=battle | {field: 301}), role=role, failure="battle clock")
+            # A dead player can miss role observations while awaiting respawn.
+            self.record(soldier | dict(battle=battle | {field: 295}), role=role)
+
     def test_paired_evidence(self):
         files = [self.record(example(v, r), r) for v in VARIANTS for r in range(1, 4)]
         report = json.loads(self.invoke("compare-profiles.py", *files))
@@ -373,6 +399,24 @@ class ProfileEvidence(unittest.TestCase):
             with self.subTest(setting=key):
                 files[-1].write_text(json.dumps(changed | {key: value}), encoding="utf-8")
                 self.invoke("compare-profiles.py", *files, failure="different " + key)
+
+        # The comparator reads artifacts independently of the original launch.
+        for edit, reason in (
+                (dict(peakQueued=17), "queue samples"),
+                (dict(completed=98), "Unaccounted targeting batches"),
+                (dict(submittedTasks=100), "task counts"),
+                (dict(battle=changed["battle"] | dict(fallbackScans=599)), "Inconsistent"),
+                (dict(battle=changed["battle"] | dict(spectatorSeconds=1)), "battle clock"),
+                (dict(battle=changed["battle"] | dict(watcherSeconds=1)), "Observed role"),
+                (dict(startSector=2, endSector=2), "different startSector"),
+                (dict(approachMinutes=[]), "Ineligible sample"),
+                (dict(peakSoldiers=17), "verified roster"),
+                (dict(tickP95Ms=float("nan")), "timings"),
+                (dict(fixture=changed["fixture"] | dict(ROLE="nato")), "Declared role"),
+                (dict(tacz="absent"), "gameplay")):
+            with self.subTest(reason=reason):
+                files[-1].write_text(json.dumps(changed | edit), encoding="utf-8")
+                self.invoke("compare-profiles.py", *files, failure=reason)
 
 
 if __name__ == "__main__":

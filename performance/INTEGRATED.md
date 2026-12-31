@@ -149,7 +149,11 @@ A completed batch awaiting collection counts as pending. A single active battle 
 
 The observer records the number of server ticks ending with queued work and the longest such streak, alongside the initial and final pending counts. Peaks include the sample boundaries. A streak can span different tasks. It does not measure how long a specific task waited. Review long streaks against expired batches, rejected submissions and frame times. Any observed queue above eight tasks per worker fails validation. A full single-battle trial also fails if more than one match has pending work.
 
-The hosted Downloads job runs `python3 -B performance/ci/test-profile.py` with disposable synthetic fixtures for redeployment, rejection paths, all twelve paired records, a repeated sample and changed settings. Keep both validators, the fixture script and `roster_evidence.py` together. The Java targetingCheck task also exercises the observation logic with synthetic tick sequences. These checks do not launch a client or produce measurements.
+The hosted Downloads job runs `python3 -B performance/ci/test-profile.py` with disposable synthetic fixtures. Keep both validators, the fixture script and the shared `profile_evidence.py`, `roster_evidence.py` and `target_evidence.py` modules together. The Java targetingCheck task also exercises the observation logic with synthetic tick sequences. These checks do not launch a client or produce measurements.
+
+The five-minute comparison rechecks each record after artifact transfer. It repeats the timing, mod, queue, batch, role and order checks used at collection, then matches the starting sector and common settings across the twelve records. Each record needs verified roster continuity. Its peak observed number of living soldiers must fit the configured slots. This upper bound cannot prove full deployment. Retain Main's initial roster evidence.
+
+For spectator records, Main must count a spectator at every 20-tick boundary crossed in the measured interval. The expected count is `endBattleTick // 20 - startBattleTick // 20`, independent of wall-clock duration and any transfer follow-up. A Survival player can be dead while awaiting respawn, so the selected faction needs positive observed time up to that same limit. Neither a different faction nor a HUD-only watcher may contribute. These checks cannot establish player input or camera behavior between observations.
 
 ## Matching the rendered workload
 

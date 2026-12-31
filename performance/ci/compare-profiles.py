@@ -2,21 +2,21 @@
 import json
 import os
 import sys
-from roster_evidence import valid_roster
-from target_evidence import OUTCOMES, valid_outcomes
+from profile_evidence import check_battle, check_fixture, check_sample, expected
+from target_evidence import OUTCOMES
 from pathlib import Path
 from statistics import median
 
 if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("Hosted Actions only")
 
-variants = ("baseline", "lithium", "targeting", "both")
+variants = tuple(expected)
 repeats = ("1", "2", "3")
 if len(sys.argv) != 13:
     sys.exit("Supply exactly twelve successful M3 records")
 samples = {}
 identities = set()
-common = ("commit", "gameMode", "seed", "dimension", "width", "height", "guiScale",
+common = ("commit", "gameMode", "seed", "dimension", "startSector", "width", "height", "guiScale",
           "frameLimit", "vsync", "renderDistance", "simulationDistance", "entityDistance", "graphics",
           "processors", "heapLimit", "java", "neoforge", "brokenaccord", "tacz", "activeragdoll")
 conditions = {}
@@ -31,17 +31,14 @@ for filename in sys.argv[1:]:
     key = variant, repeat
     if variant not in variants or repeat not in repeats or key in samples:
         sys.exit(f"Unexpected or duplicate trial {key}")
-    workers = variant in ("targeting", "both")
-    lithium = variant in ("lithium", "both")
-    if ("approachMinutes" in data or data.get("battleWindow") != "aligned" or int(fixture["BOTS"]) != data["botsPerSide"]
-            or data["requestedSeconds"] != 300 or data["seconds"] < 300 or data["end"] != "elapsed"
-            or data["displayChanged"] or data["paused"] or not valid_roster(data) or data["failed"]
-            or data["targetOwner"] != "builtin" or data["peakSoldiers"] <= 0 or not valid_outcomes(data, workers)
-            or any(data[k] != "absent" for k in ("sodium", "immediatelyfast", "entityculling", "ferritecore"))
-            or data["targetingActivity"] != ("active" if workers else "absent")
-            or (data["lithium"] != "absent") != lithium
-            or (data["brokenaccord_performance"] != "absent") != workers):
+    lithium, workers = expected[variant]
+    if ("approachMinutes" in data or data.get("battleWindow") != "aligned"
+            or data["targetOwner"] != "builtin" or not data["sampleId"]):
         sys.exit(f"Ineligible sample {key}")
+    # Recheck the downloaded record itself before comparing its configuration.
+    check_sample(data, variant, 300, data["gameMode"])
+    check_fixture(data, data["fixture"])
+    check_battle(data, fixture, workers)
     values = {field: data[field] for field in common}
     values["fixture"] = fixture
     if workers:
@@ -84,4 +81,4 @@ for left, right in (("lithium", "baseline"), ("targeting", "baseline"),
         k: [round(samples[left, i][k] - samples[right, i][k], 3) for i in repeats]
         for k in metrics
     }
-print(json.dumps(summary, indent=2))
+print(json.dumps(summary, indent=2, allow_nan=False))

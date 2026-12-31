@@ -1,5 +1,6 @@
 package org.brokenaccord.smoke;
 
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -20,11 +21,13 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.storage.LevelResource;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import org.brokenaccord.BattleMenu.*;
 import org.brokenaccord.BrokenAccord;
 import org.brokenaccord.HostedIsolatedScene;
@@ -64,6 +67,10 @@ public final class HostedClientSmoke {
     private static MinecraftServer exiting;
     private static Path demo;
     private static final HostedRagdollChecks RAGDOLL = new HostedRagdollChecks();
+    private static NativeImage replayOpening;
+    private record Range(int id, int tick, long horizontalCm, long distanceCm) {}
+    private static final java.util.concurrent.ArrayBlockingQueue<Range> ranges =
+            new java.util.concurrent.ArrayBlockingQueue<>(128);
     private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));
     private static final HostedIsolatedScene ISOLATED = new HostedIsolatedScene();
     private static final Settings DUEL = new Settings(1, 30, 30);
@@ -119,6 +126,12 @@ public final class HostedClientSmoke {
                 e.addSuppressed(cleanup);
             }
             if (step == Step.ASCEND) mc.options.keyJump.setDown(false);
+            try {
+                saveReplayOpening();
+                if (MODS && (step == Step.REPLAY_RESULT || step == Step.ISOLATED_SAMPLE)) visualDefaults(mc);
+            } catch (IOException | RuntimeException cleanup) {
+                e.addSuppressed(cleanup);
+            }
             LOG.error("BA_CLIENT FAIL step={} run={} screen={} reason={}", step, run, mc.screen, e.toString(), e);
             try {
                 capture(mc);
@@ -348,6 +361,7 @@ public final class HostedClientSmoke {
                     require(previousMatch == 1 && mc.player != null && mc.player.isSpectator()
                             && view.freeSlots() == initialFree && !BattleClient.pending(), "Isolated teardown failed");
                     step = Step.DONE;
+                    visualDefaults(mc);
                     LOG.info("BA_CLIENT ISOLATED END captured={} cleaned=true", ISOLATED.captured());
                     mc.stop();
                     return;
@@ -410,7 +424,7 @@ public final class HostedClientSmoke {
                 // Arm during the soldiers' initial 20-tick cooldown. A full second of UI
                 // dwell plus PNG encoding can otherwise hide the opening exchange.
                 boolean observing = MODS && step == Step.REPLAY_ACTIVE;
-                if (!visible(mc, "", ISOLATED_MODE ? 0 : observing ? 400 : 1000)
+                if (!visible(mc, "", ISOLATED_MODE ? 0 : observing ? 150 : 1000)
                         || mc.isPaused() || mc.player == null) return;
                 View view = read();
                 if (view == null) return;
@@ -432,13 +446,21 @@ public final class HostedClientSmoke {
                     next(Step.ISOLATED_SAMPLE);
                     return;
                 }
+                if (observing && (!centered || Math.abs(mc.player.getXRot() - 38) > 0.25)) {
+                    require(Util.getMillis() - started < 2000, "Replay camera failed to settle");
+                    return;
+                }
                 require(centered, "Camera did not center above the first objective");
                 if (observing) {
                     LOG.info("BA_CLIENT REPLAY ready match={} menuToCameraMs={} unobstructedMs={}",
                             previousMatch + 1, Util.getMillis() - started, Util.getMillis() - visibleSince);
                     RAGDOLL.begin(mc, view, previousMatch + 1);
-                }
-                capture(mc);
+                    // Preserve this exact HUD frame. Delay PNG compression until
+                    // the sampler has all eight frames, leaving the opening free.
+                    long before = System.nanoTime();
+                    replayOpening = Screenshot.takeScreenshot(mc.getMainRenderTarget());
+                    LOG.info("BA_CLIENT REPLAY openingReadUs={} deferredPng=true", (System.nanoTime() - before) / 1000);
+                } else capture(mc);
                 if (step == Step.CAMERA) {
                     mc.options.keyJump.setDown(true);
                     next(Step.ASCEND);
@@ -470,7 +492,10 @@ public final class HostedClientSmoke {
                 next(Step.RESULT);
             }
             case RESULT, REPLAY_RESULT -> {
-                if (step == Step.REPLAY_RESULT && MODS && RAGDOLL.tick(mc)) return;
+                if (step == Step.REPLAY_RESULT && MODS) {
+                    if (RAGDOLL.tick(mc)) return;
+                    saveReplayOpening();
+                }
                 if (!visible(mc, "BattleResultScreen") || !paused(mc)) return;
                 View view = read();
                 if (view == null) return;
@@ -486,6 +511,7 @@ public final class HostedClientSmoke {
                 boolean first = step == Step.RESULT;
                 require(first || !view.revision().equals(firstResult), "Replay reused the old result");
                 if (first) firstResult = view.revision();
+                else if (MODS) visualDefaults(mc);
                 LOG.info("BA_CLIENT OBSERVER round={} winner={} sectors={} seconds={} deaths={}",
                         first ? 1 : 2, result.winner(), result.sectorsTaken(), result.elapsedSeconds(), result.botDeaths());
                 press(mc, first ? "Replay" : "Return to world", first ? Step.REPLAY : Step.RETURN);
@@ -538,6 +564,60 @@ public final class HostedClientSmoke {
             require(mc.screen.charTyped(digit, 0), "Could not type " + label);
         require(((AbstractWidget) field).getMessage().getString().equals(label + ": " + value),
                 "Wrong setting for " + label);
+    }
+
+    // Match this server observation by entity id and death tick to a sampled
+    // subject. The range is context only, not evidence of physics activation.
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void visualRange(LivingDeathEvent event) {
+        if (!MODS || !Boolean.getBoolean("brokenaccord.clientSmoke")
+                || !"github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                || !(event.getEntity() instanceof net.minecraft.world.entity.monster.Pillager victim)
+                || !(victim.level() instanceof net.minecraft.server.level.ServerLevel level)) return;
+        var server = level.getServer();
+        if (!server.isSameThread() || !server.isSingleplayer() || server.isPublished()
+                || level.players().size() != 1 || !"Broken Accord Demo".equals(server.getWorldData().getLevelName())) return;
+        var spectator = level.players().getFirst();
+        if (!spectator.isSpectator()) return;
+        var offset = victim.position().subtract(spectator.position());
+        // Do no log I/O in the death callback ahead of the sampler's timestamp.
+        ranges.offer(new Range(victim.getId(), server.getTickCount(),
+                Math.round(100 * Math.sqrt(offset.horizontalDistanceSqr())), Math.round(100 * offset.length())));
+    }
+
+    // Only report typed hints from the disposable runner's generated defaults.
+    // Never copy files, dump the registry list or change optional mod settings.
+    private static void visualDefaults(Minecraft mc) throws IOException {
+        Range sample;
+        while ((sample = ranges.poll()) != null) {
+            LOG.info("BA_CLIENT VISUAL_RANGE id={} tick={} horizontalCm={} distanceCm={}",
+                    sample.id(), sample.tick(), sample.horizontalCm(), sample.distanceCm());
+        }
+        Path file = preferences(mc).resolveSibling("activeragdoll.properties");
+        try {
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > 262144) {
+                LOG.info("BA_CLIENT VISUAL_DEFAULTS state=unavailable");
+                return;
+            }
+            var props = new Properties();
+            try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) { props.load(input); }
+            String radius = props.getProperty("voxelMobs.activationRadius", "").strip();
+            String types = props.getProperty("voxelMobs.types", "").strip();
+            boolean token = Arrays.stream(types.split("[,;\\s]+"))
+                    .anyMatch(type -> type.equals("minecraft:pillager") || type.equals("pillager"));
+            LOG.info("BA_CLIENT VISUAL_DEFAULTS state=read enabled={} physics={} radius={} pillagerToken={}",
+                    visualFlag(props, "enabled"), visualFlag(props, "physics"),
+                    radius.matches("[0-9]{1,3}([.][0-9]{1,3})?") ? radius : "unknown",
+                    types.isEmpty() ? "unknown" : Boolean.toString(token));
+        } catch (IOException | IllegalArgumentException unused) {
+            LOG.info("BA_CLIENT VISUAL_DEFAULTS state=unreadable");
+        }
+    }
+
+    private static String visualFlag(Properties props, String key) {
+        String value = props.getProperty("voxelMobs." + key, "").strip();
+        return "true".equalsIgnoreCase(value) || "false".equalsIgnoreCase(value)
+                ? Boolean.toString(Boolean.parseBoolean(value)) : "unknown";
     }
 
     private static Path preferences(Minecraft mc) throws IOException {
@@ -643,6 +723,14 @@ public final class HostedClientSmoke {
                     chosen.getY() + chosen.getHeight() / 2.0, 0), "Click not handled for " + label);
         }
         next(following);
+    }
+
+    private static void saveReplayOpening() throws IOException {
+        if (replayOpening == null) return;
+        try (NativeImage frame = replayOpening) {
+            replayOpening = null;
+            frame.writeToFile(Path.of(System.getenv("BA_CLIENT_HOME"), "frames", run + "-REPLAY_ACTIVE.png"));
+        }
     }
 
     private static void capture(Minecraft mc) throws IOException {

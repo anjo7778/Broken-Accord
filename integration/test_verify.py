@@ -7,6 +7,7 @@ from zipfile import ZipFile
 
 import verify
 from client_failure import soak_errors, summarize
+from replay import describe, matched
 
 verify.hosted()
 
@@ -40,6 +41,48 @@ NEUTRAL = "".join(
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_replay_evidence_join(self):
+        subject = "12345678-1234-1234-1234-123456789abc"
+        hit = "BA_CLIENT VISUAL_RANGE id=16 tick=70 horizontalCm=1350 distanceCm=1760\n"
+        trace = (f"BA_CLIENT RAGDOLL subject={subject} id=16 side=EDC match=5 deathTick=70 x=400 readEndUs=67500\n"
+                 f"BA_CLIENT RAGDOLL frame=2 subject={subject} dtUs=67500 tick=71\n"
+                 f"BA_CLIENT RAGDOLL frame=7 subject={subject} dtUs=1165000 tick=93\n"
+                 "BA_CLIENT RAGDOLL CAPTURE frames=8 review=pending\n"
+                 "BA_CLIENT VISUAL_DEFAULTS state=read enabled=true physics=unknown radius=15.0 pillagerToken=true\n"
+                 + hit.replace("id=16", "id=160") + hit.replace("tick=70", "tick=700"))
+        self.assertEqual(describe(trace)["range"], "unknown")
+        self.assertEqual(describe(trace + hit * 2)["range"], "unknown")
+        self.assertEqual(describe(trace + hit + hit.replace("1350", "invalid"))["range"], "unknown")
+        self.assertEqual(describe(trace * 2), {"capture": "ambiguous"})
+        row = describe(trace + hit)
+        self.assertEqual((row["horizontalCm"], row["distanceCm"]), (1350, 1760))
+        self.assertEqual((row["firstPostUs"], row["lastPostUs"]), (67500, 1165000))
+        self.assertEqual(row["readEndUs"], row["firstPostUs"])
+        self.assertTrue(matched(row))
+        self.assertFalse(matched(dict(row, readEndUs=67499)))
+        self.assertFalse(matched(dict(row, readEndUs=350000, firstPostUs=350000)))
+        self.assertFalse(matched(describe("")))
+        self.assertEqual(row["configHints"]["radius"], "15.0")
+        self.assertEqual(describe(trace.replace("15.0", "private"))["configHints"], "unknown")
+
+    def test_missed_transition_summary(self):
+        trace = ("BA_CLIENT RAGDOLL sampling confirmedPolled=17 eligible=1 rejected={PRE_OVERLAP=16} "
+                 "selected=private deathTick=1058 postFrames=0\nBA_CLIENT FAIL RAGDOLL Missed death transition")
+        self.assertEqual(describe(trace), {"capture": "missed-transition", "confirmedPolled": 17,
+                                         "eligible": 1, "PRE_OVERLAP": 16, "postFrames": 0})
+        self.assertEqual(describe(""), {"capture": "incomplete"})
+        self.assertEqual(describe("BA_CLIENT OTHER eligible=1"), {"capture": "incomplete"})
+        transition = ("\nBA_CLIENT RAGDOLL transition id=31 selectedUs=184000 attempts=2 liveWaits=1 "
+                      "spacingWaits=0 firstNonLiveUs=369000 readStartUs=-1 readEndUs=private\n"
+                      "BA_CLIENT VISUAL_RANGE id=31 tick=1058 horizontalCm=800 distanceCm=930\n")
+        row = describe(trace + transition)
+        self.assertEqual((row["distanceCm"], row["liveWaits"], row["firstNonLiveUs"]), (930, 1, 369000))
+        self.assertEqual(row["readStartUs"], -1)
+        self.assertNotIn("readEndUs", row)
+        self.assertNotIn("id", describe(trace + transition * 2))
+        late = trace.replace("Missed death transition", "First readback missed death transition")
+        self.assertEqual(describe(late)["capture"], "late-readback")
+
     def test_launch_summary(self):
         lines = ["> Task :runClient", "[Render thread/ERROR] unprinted message",
                  "java.nio.file.FileSystemNotFoundException: unprinted message",
