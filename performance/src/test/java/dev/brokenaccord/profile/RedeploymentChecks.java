@@ -10,7 +10,57 @@ public final class RedeploymentChecks {
                 "liveSoldiers", t >= 100 && t < 120 ? 0L : 16L));
     }
 
+    private static Map<String, Long> warmTick(int t, int advance) {
+        var now = tick(t);
+        now.put("botsPerSide", 8L);
+        now.put("spawnRetries", 0L);
+        boolean moved = advance > 0 && t >= advance;
+        now.put("sector", moved ? 2L : 1L);
+        now.put("lastAdvanceTick", moved ? (long)advance : 0L);
+        now.put("redeployDueTick", moved ? advance + 20L : 0L);
+        now.put("rosterRestoredTick", moved && t >= advance + 20 ? advance + 20L : 0L);
+        now.put("liveSoldiers", moved && t < advance + 20 ? 0L : 16L);
+        return now;
+    }
+
+    private static void warmup(int advance, String scenario) {
+        var gate = new RedeploymentTrace.Warmup(warmTick(0, advance));
+        int start = advance == 200 ? 220 : 200;
+        try {
+            for (int t = 199; t <= start; t++) {
+                var now = warmTick(t, advance);
+                if (t == 200 && scenario.equals("empty")) now.put("liveSoldiers", 0L);
+                if (t == 200 && scenario.equals("skipped")) now.put("sector", 3L);
+                if (t == 200 && scenario.equals("missing")) now.remove("rosterRestoredTick");
+                if (t == 201 && scenario.equals("foreign")) now.put("matchId", 17L);
+                if (t == 205 && scenario.equals("early")) now.put("liveSoldiers", 16L);
+                if (t == 210 && scenario.equals("deadline")) now.put("redeployDueTick", 225L);
+                if (t == 215 && scenario.equals("clock")) now.put("battleTick", 214L);
+                if (t == 220 && scenario.equals("retry")) now.put("spawnRetries", 1L);
+                if (t == 220 && scenario.equals("stalled")) now.put("liveSoldiers", 0L);
+                if (t == 220 && scenario.equals("late")) now.put("rosterRestoredTick", 221L);
+                int world = now.get("liveSoldiers").intValue();
+                if (t == 202 && scenario.equals("occupied")) world = 1;
+                if (t == 220 && scenario.equals("mismatch")) world = 15;
+                var proof = gate.observe(now, world);
+                if (t != start && proof != null) throw new AssertionError("Premature profile");
+                if (t == start && (proof == null || proof.get("start") != start
+                        || proof.get("waitTicks") != start - 200 || proof.get("world") != 16))
+                    throw new AssertionError("Incorrect warmup " + proof);
+            }
+        } catch (IllegalStateException rejected) {
+            if (scenario.equals("ok")) throw rejected;
+            return;
+        }
+        if (!scenario.equals("ok")) throw new AssertionError("Accepted warmup " + scenario);
+    }
+
     public static void run() {
+        for (int advance : new int[] {0, 160, 180, 200}) warmup(advance, "ok");
+        warmup(0, "empty");
+        for (String fault : List.of("skipped", "missing", "foreign", "early", "deadline", "clock", "retry",
+                "stalled", "late", "occupied", "mismatch")) warmup(200, fault);
+        System.out.println("PASS spectator warmup and bounded transfer restoration");
         for (String scenario : List.of("ok", "missing", "skip", "repeat", "late", "interrupted", "foreign",
                 "outside", "unfinished", "world_empty", "wrong_count")) {
             var trace = new RedeploymentTrace(false);

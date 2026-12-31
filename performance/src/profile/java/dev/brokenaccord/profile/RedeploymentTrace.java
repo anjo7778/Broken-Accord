@@ -25,6 +25,65 @@ final class RedeploymentTrace {
 
     RedeploymentTrace(boolean shortSpectator) { this.shortSpectator = shortSpectator; }
 
+    // Automatic fixtures only. A transfer scored on tick 200 must finish before
+    // the first timed tick. Never wait for ordinary casualties or failed spawns.
+    static final class Warmup {
+        private final long match;
+        private int expected = 199;
+        private long previousSector, previousAdvance, transferSector;
+        private boolean ready;
+
+        Warmup(Map<String, Long> setup) {
+            match = setup.getOrDefault("matchId", 0L);
+            require(match > 0 && setup.getOrDefault("battleTick", -1L) == 0
+                    && setup.getOrDefault("sector", 0L) == 1 && setup.getOrDefault("botsPerSide", 0L) == 8,
+                    "initial match");
+        }
+
+        Map<String, Long> observe(Map<String, Long> now, int world) {
+            require(!ready && now.keySet().containsAll(KEYS) && now.get("matchId") == match
+                    && now.getOrDefault("botsPerSide", 0L) == 8 && now.get("battleTick") == expected,
+                    "discontinuous match");
+            long tick = expected++, sector = now.get("sector"), advance = now.get("lastAdvanceTick");
+            long due = now.get("redeployDueTick"), restored = now.get("rosterRestoredTick");
+            long live = now.get("liveSoldiers");
+            require(sector >= 1 && sector <= 12 && (sector == 1 ? advance == 0 && due == 0
+                    : advance > 0 && advance <= tick && advance % 20 == 0 && due == advance + DELAY),
+                    "invalid sector clock");
+            if (tick == 199) {
+                previousSector = sector;
+                previousAdvance = advance;
+                return null;
+            }
+            require(world == live && live >= 0 && live <= 16, "world count");
+            if (tick == 200 && advance == 200) {
+                require(sector == previousSector + 1, "unwitnessed advance");
+                transferSector = sector;
+            }
+            if (transferSector != 0) {
+                require(sector == transferSector && advance == 200 && due == 200 + DELAY
+                        && now.getOrDefault("spawnRetries", -1L) == 0, "changed transfer");
+                if (tick < due) {
+                    require(live == 0 && restored == 0, "interrupted transfer");
+                    return null;
+                }
+                require(tick == due && live >= 2, "missing restoration");
+            } else {
+                require(tick == 200 && sector == previousSector && advance == previousAdvance && due <= tick,
+                        "unexpected sector");
+            }
+            require(restored == due && live > 0, "inactive roster");
+            ready = true;
+            return Map.of("matchId", match, "previousSector", previousSector, "sector", sector,
+                    "advance", advance, "due", due, "restored", restored, "start", tick,
+                    "waitTicks", tick - 200, "live", live, "world", (long)world);
+        }
+
+        private static void require(boolean valid, String reason) {
+            if (!valid) throw new IllegalStateException("Spectator warmup " + reason);
+        }
+    }
+
     void begin(Map<String, Long> initial, IntSupplier worldCount) {
         if (!initial.keySet().containsAll(KEYS)) {
             problem = "missing_counters";

@@ -16,6 +16,12 @@ HERE = Path(__file__).resolve().parent
 VARIANTS = ("baseline", "lithium", "targeting", "both")
 
 
+def warmup(**changes):
+    marker = dict(matchId=1, previousSector=1, sector=1, advance=0, due=0, restored=0, start=200,
+                  warmupTicks=200, waitTicks=0, waitNanos=0, live=16, world=16)
+    return "BA_SPECTATOR_WARMUP " + json.dumps(marker | changes) + "\n"
+
+
 def example(variant, repeat):
     active = variant in ("targeting", "both")
     n = int(active)
@@ -190,7 +196,7 @@ class ProfileEvidence(ActivityCases, LocalCases, unittest.TestCase):
         log = self.root / "casualty.log"
 
         def check(changes, failure="active battle"):
-            log.write_text("BA_PROFILE_RESULT " + json.dumps(row | changes) + "\n", encoding="utf-8")
+            log.write_text(warmup() + "BA_PROFILE_RESULT " + json.dumps(row | changes) + "\n", encoding="utf-8")
             self.invoke("check-profile.py", "baseline", log, automatic=True, failure=failure)
 
         from profile_evidence import timed_empty_ticks
@@ -226,19 +232,19 @@ class ProfileEvidence(ActivityCases, LocalCases, unittest.TestCase):
 
         for variant in VARIANTS:
             row = automatic(variant)
-            log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
+            log.write_text(warmup() + "BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
             result = self.invoke("check-profile.py", variant, log, automatic=True)
             self.assertIn("BA_PROFILE_DIAGNOSTIC_ONLY", result)
             if variant in ("targeting", "both"):
                 self.invoke("check-profile.py", variant, log, automatic=True, candidates=3,
                             failure="Observed candidate count")
                 ranked = row | dict(candidates=3, alternateApplied=1)
-                log.write_text("BA_PROFILE_RESULT " + json.dumps(ranked) + "\n", encoding="utf-8")
+                log.write_text(warmup() + "BA_PROFILE_RESULT " + json.dumps(ranked) + "\n", encoding="utf-8")
                 self.invoke("check-profile.py", variant, log, automatic=True, candidates=3)
             self.invoke("check-profile.py", variant, log, self.root / "forbidden.json",
                         automatic=True, failure="Unexpected automatic spectator window")
             row["seed"] = "99"
-            log.write_text("BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
+            log.write_text(warmup() + "BA_PROFILE_RESULT " + json.dumps(row) + "\n", encoding="utf-8")
             self.invoke("check-profile.py", variant, log, automatic=True,
                         failure="Unexpected automatic spectator window")
 
@@ -250,11 +256,11 @@ class ProfileEvidence(ActivityCases, LocalCases, unittest.TestCase):
                      dict(remainingSoldiers=1), dict(remainingArrows=1), dict(worldSoldiers=1),
                      dict(pending=1), dict(queued=1), dict(pending=False)):
             with self.subTest(cleanup=edit):
-                log.write_text("BA_PROFILE_RESULT " + json.dumps(row | dict(cleanup=enabled | edit)) + "\n",
+                log.write_text(warmup() + "BA_PROFILE_RESULT " + json.dumps(row | dict(cleanup=enabled | edit)) + "\n",
                                encoding="utf-8")
                 self.invoke("check-profile.py", "both", log, automatic=True, failure="cleanup evidence")
         for missing in (None, stopped("baseline")):
-            log.write_text("BA_PROFILE_RESULT " + json.dumps(row | dict(cleanup=missing)) + "\n", encoding="utf-8")
+            log.write_text(warmup() + "BA_PROFILE_RESULT " + json.dumps(row | dict(cleanup=missing)) + "\n", encoding="utf-8")
             self.invoke("check-profile.py", "both", log, automatic=True, failure="cleanup evidence")
 
     def test_approach_pilot(self):
@@ -272,7 +278,7 @@ class ProfileEvidence(ActivityCases, LocalCases, unittest.TestCase):
         row["battle"]["soldierDeaths"] = 15
 
         def check(sample, reason=None, prefix=layout):
-            log.write_text(prefix + "BA_PROFILE_RESULT " + json.dumps(sample) + "\n", encoding="utf-8")
+            log.write_text(prefix + warmup() + "BA_PROFILE_RESULT " + json.dumps(sample) + "\n", encoding="utf-8")
             return self.invoke("check-profile.py", "baseline", log, pilot=True, failure=reason)
 
         self.assertIn("BA_PROFILE_DIAGNOSTIC_ONLY", check(row))
@@ -291,7 +297,7 @@ class ProfileEvidence(ActivityCases, LocalCases, unittest.TestCase):
         check(row | dict(battle=row["battle"] | dict(orders=1501)), "Approach totals")
         check(row | dict(battle=row["battle"] | dict(soldierDeaths=16)), "Approach totals")
 
-    def write_short(self, folder, variant=None, *, optimizer="none", worker_limit="", **changes):
+    def write_short(self, folder, variant=None, *, optimizer="none", worker_limit="", proof=None, **changes):
         variant = variant or folder.name
         row = example(variant, 1) | dict(
             seed="21010074", dimension="minecraft:overworld", requestedSeconds=60, seconds=60.01,
@@ -303,7 +309,8 @@ class ProfileEvidence(ActivityCases, LocalCases, unittest.TestCase):
         row["battle"]["spectatorSeconds"] = 60
         trace = folder / "trace.log"
         trace.write_text("BA_SPECTATOR_FRONT sector=1 sectors=12\n"
-                         f"BA_PROFILE_BEGIN variant={variant} mode=spectator seconds=60\n"
+                         + (warmup() if proof is None else proof)
+                         + f"BA_PROFILE_BEGIN variant={variant} mode=spectator seconds=60\n"
                          "BA_PROFILE_RESULT " + json.dumps(row) + "\n"
                          "BA_SPECTATOR_DONE bots=8 sectors=12 warmup=200 lastSector=1 end=elapsed\n",
                          encoding="utf-8")
@@ -464,6 +471,33 @@ class ProfileEvidence(ActivityCases, LocalCases, unittest.TestCase):
         compare(failure="targeting alone")
         self.invoke(script, single, ranked, failure="Supply four spectator")
 
+    def test_transfer_during_warmup(self):
+        folders = [self.root / v for v in VARIANTS]
+        proof = dict(advance=200, due=220, restored=220, start=220, waitTicks=20, waitNanos=1_100_000_000, sector=2)
+        changed = dict(startSector=2, endSector=2, startBattleTick=220, endBattleTick=1420)
+        for folder in folders:
+            folder.mkdir()
+            self.write_short(folder, proof=warmup(**proof), **changed)
+        script = "compare-spectators.py"
+        result = json.loads(self.invoke(script, *folders))
+        self.assertEqual(220, result["conditions"]["startBattleTick"])
+        self.assertEqual(20, result["variants"]["baseline"]["warmup"]["waitTicks"])
+        self.assertEqual(1200, result["variants"]["targeting"]["ticks"])
+        original = (folders[0] / "trace.log").read_text(encoding="utf-8")
+        log = self.root / "invalid-warmup.log"
+        for edit in (dict(matchId=2), dict(previousSector=2), dict(waitTicks=True), dict(due=221),
+                     dict(restored=0), dict(world=0), dict(live=1, world=1), dict(start=221),
+                     dict(waitTicks=0), dict(waitNanos=0), dict(warmupTicks=220),
+                     dict(advance=180, due=200, restored=200, previousSector=2)):
+            log.write_text(original.replace(warmup(**proof), warmup(**(proof | edit))), encoding="utf-8")
+            self.invoke("check-profile.py", "baseline", log, automatic=True, failure="warmup")
+        for copy in ("", warmup(**proof)*2):
+            log.write_text(original.replace(warmup(**proof), copy), encoding="utf-8")
+            self.invoke("check-profile.py", "baseline", log, automatic=True, failure="warmup")
+        self.write_short(folders[-1], proof=warmup(previousSector=2, sector=2, advance=180, due=200, restored=200),
+                         startSector=2, endSector=2)
+        self.invoke(script, *folders, failure="different startBattleTick")
+
     def test_short_comparison(self):
         folders = [self.root / v for v in VARIANTS]
         for folder in folders:
@@ -501,7 +535,10 @@ class ProfileEvidence(ActivityCases, LocalCases, unittest.TestCase):
             self.invoke(script, *folders, failure="different " + key)
         write(folders[-1], heapLimit=4116709376)
         self.invoke(script, *folders, failure="3840 MiB")
-        write(folders[-1], startBattleTick=201, endBattleTick=1401)
+        write(folders[-1])
+        trace = folders[-1] / "trace.log"
+        trace.write_text(trace.read_text(encoding="utf-8").replace('"startBattleTick": 200', '"startBattleTick": 201')
+                         .replace('"endBattleTick": 1400', '"endBattleTick": 1401'), encoding="utf-8")
         self.invoke(script, *folders, failure="after warmup")
         write(folders[-1])
         validation = folders[-1] / "validation.log"

@@ -43,8 +43,16 @@ public final class IntegratedProfile {
         }
         if (diagnostic != null) {
             bus.addListener(diagnostic::client);
-            bus.addListener(diagnostic::server);
+            bus.addListener(EventPriority.LOW, diagnostic::server);
         }
+    }
+
+    static int soldiers(ServerLevel level) {
+        int count = 0;
+        for (var e : level.getAllEntities()) {
+            if (e.isAlive() && e.getClass().getName().equals("org.brokenaccord.Soldier")) count++;
+        }
+        return count;
     }
 
     private void commands(RegisterCommandsEvent event) {
@@ -349,13 +357,7 @@ public final class IntegratedProfile {
             return "aligned";
         }
 
-        int soldiers() {
-            int count = 0;
-            for (var e : level.getAllEntities()) {
-                if (e.isAlive() && e.getClass().getName().equals("org.brokenaccord.Soldier")) count++;
-            }
-            return count;
-        }
+        int soldiers() { return IntegratedProfile.soldiers(level); }
 
         @SuppressWarnings("unchecked")
         Map<String,Long> stats() {

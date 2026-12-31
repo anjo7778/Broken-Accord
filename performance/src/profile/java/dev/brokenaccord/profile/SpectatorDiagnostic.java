@@ -1,6 +1,8 @@
 package dev.brokenaccord.profile;
 
+import com.google.gson.Gson;
 import java.lang.reflect.Method;
+import java.util.Map;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
@@ -30,6 +32,8 @@ final class SpectatorDiagnostic {
     private enum Phase { TITLE, LOAD, SETUP, WARMUP, MEASURE, DONE, FAILED }
     private volatile Phase phase = Phase.TITLE;
     private int warmup;
+    private long warmupEnded;
+    private RedeploymentTrace.Warmup gate;
     private volatile int lastSector;
     private ObjectiveReader objectives;
     private Phase observed;
@@ -159,13 +163,29 @@ final class SpectatorDiagnostic {
                 }
                 run(player, approach ? "ba start 8 1000 600" : "ba start 8 250 300");
                 objectives = new ObjectiveReader();
+                gate = new RedeploymentTrace.Warmup(objectives.counters(level));
                 observeFront(player);
                 if (lastSector != 1) throw new DiagnosticFailure("Expected first objective");
                 phase = Phase.WARMUP;
             } else if (phase == Phase.MEASURE) {
                 observeFront(player);
-            } else if (++warmup >= 200) {
+            } else if (++warmup >= 199) {
+                long observedAt = System.nanoTime();
+                if (warmup == 200) warmupEnded = observedAt;
+                var counters = objectives.counters(level);
+                Map<String, Long> proof;
+                try {
+                    proof = gate.observe(counters, warmup == 199 ? -1 : IntegratedProfile.soldiers(level));
+                } catch (IllegalStateException invalid) {
+                    throw new DiagnosticFailure(invalid.getMessage() + " tick=" + warmup);
+                }
+                if (proof == null) return;
                 observeFront(player);
+                if (lastSector != proof.get("sector")) throw new DiagnosticFailure("Warmup objective mismatch");
+                var evidence = new java.util.LinkedHashMap<>(proof);
+                evidence.put("warmupTicks", 200L);
+                evidence.put("waitNanos", observedAt - warmupEnded);
+                System.out.println("BA_SPECTATOR_WARMUP " + new Gson().toJson(evidence));
                 run(player, "ba_profile");
                 phase = Phase.MEASURE;
             }
@@ -207,10 +227,11 @@ final class SpectatorDiagnostic {
     // Use Main's public read-only menu action on the server thread. Resolve it once
     // per fixture so the observer can still be compiled independently of Main.
     private static final class ObjectiveReader {
-        private final Method handle, view, objective, sector, count;
+        private final Method handle, view, objective, sector, count, counters;
         private final Object read;
 
         ObjectiveReader() throws ReflectiveOperationException {
+            counters = Class.forName("org.brokenaccord.BrokenAccord").getMethod("profileCounters", ServerLevel.class);
             var menu = Class.forName("org.brokenaccord.BattleMenu");
             var action = Class.forName(menu.getName() + "$Action");
             var snapshot = Class.forName(menu.getName() + "$View");
@@ -221,6 +242,11 @@ final class SpectatorDiagnostic {
             objective = snapshot.getMethod("objective");
             sector = objective.getReturnType().getMethod("sector");
             count = objective.getReturnType().getMethod("count");
+        }
+
+        @SuppressWarnings("unchecked")
+        Map<String, Long> counters(ServerLevel level) throws ReflectiveOperationException {
+            return (Map<String, Long>) counters.invoke(null, level);
         }
 
         int current(ServerPlayer player) throws ReflectiveOperationException {

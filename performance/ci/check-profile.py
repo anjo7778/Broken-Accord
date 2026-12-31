@@ -21,11 +21,48 @@ _, workers = expected[variant]
 trial = os.getenv("BA_OPTIONAL_OPTIMIZER", "none")
 if trial != "none" and (trial not in extras or variant != "baseline" or output):
     sys.exit("Extra optimizer trials must stay separate from the four-way M3 matrix")
+def verify_warmup(row, evidence):
+    fields = {"matchId", "previousSector", "sector", "advance", "due", "restored", "start",
+              "warmupTicks", "waitTicks", "waitNanos", "live", "world"}
+    if len(evidence) != 1 or not isinstance(evidence[0], dict) or set(evidence[0]) != fields:
+        sys.exit("Missing or duplicate spectator warmup")
+    proof = evidence[0]
+    if any(type(x) is not int for x in proof.values()):
+        sys.exit("Invalid spectator warmup fields")
+    start, sector, advance = proof["start"], proof["sector"], proof["advance"]
+    if (proof["matchId"] != row.get("matchId") or not 1 <= sector == row.get("startSector") <= 12
+            or proof["warmupTicks"] != 200 or start != row.get("startBattleTick") or start - 200 != proof["waitTicks"]
+            or proof["waitNanos"] < 0 or (proof["waitNanos"] > 0) != (proof["waitTicks"] > 0)
+            or not 1 <= proof["live"] == proof["world"] <= 16 or proof["restored"] != proof["due"]
+            or proof["due"] > start or (row.get("warmup", proof) != proof)):
+        sys.exit("Inconsistent roster after warmup")
+    if sector == 1:
+        valid = advance == proof["due"] == 0
+    else:
+        valid = 0 < advance <= 200 and advance % 20 == 0 and proof["due"] == advance + 20
+    if advance == 200:
+        valid = valid and start == 220 and proof["previousSector"] == sector - 1 and proof["live"] >= 2
+    else:
+        valid = valid and start == 200 and proof["previousSector"] == sector
+    if not valid:
+        sys.exit("Invalid transfer after warmup")
+    row["warmup"] = proof
+
+
 marker = "BA_PROFILE_RESULT "
+warm_marker = "BA_SPECTATOR_WARMUP "
+warmups = []
+started = False
 with open(path, encoding="utf-8", errors="replace") as log:
     records = []
     layouts = 0
     for line in log:
+        if warm_marker in line:
+            if started or records:
+                sys.exit("Late spectator warmup marker")
+            warmups.append(json.loads(line.split(warm_marker, 1)[1]))
+        if "BA_PROFILE_BEGIN " in line:
+            started = True
         if marker in line:
             records.append(json.loads(line.split(marker, 1)[1]))
         if "BA_SPECTATOR_APPROACH layout=offset-v1 blocks=960" in line:
@@ -33,6 +70,8 @@ with open(path, encoding="utf-8", errors="replace") as log:
 if len(records) != 1:
     sys.exit(f"Expected one integrated sample, got {len(records)}")
 data = records[0]
+if os.getenv("BA_PROFILE_DRIVE") in ("spectator-8", "approach-8"):
+    verify_warmup(data, warmups)
 print(json.dumps(data, sort_keys=True))
 check_sample(data, variant, seconds, mode, trial,
              allow_casualties=not output and os.getenv("BA_PROFILE_DRIVE") == "spectator-8")
@@ -42,7 +81,7 @@ if pilot:
     if (output or variant != "baseline" or trial != "none" or mode != "spectator" or seconds != 300
             or layouts != 1 or data.get("seed") != "21010074" or data.get("dimension") != "minecraft:overworld"
             or data.get("botsPerSide") != 8 or data.get("rosterTrace") != "verified"
-            or data.get("startBattleTick") != 200 or data["heapLimit"] != 3840 * 1024 * 1024
+            or data["heapLimit"] != 3840 * 1024 * 1024
             or data["peakSoldiers"] != 16 or data["frameLimit"] != 30
             or (data["width"], data["height"]) != (1280, 720)):
         sys.exit("Unexpected approach pilot conditions")

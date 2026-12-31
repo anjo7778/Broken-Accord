@@ -101,6 +101,7 @@ rc=0
 ' | tee "$out/trace.log" || rc=$?
 if (( rc != 0 )) || grep -q 'BA_SPECTATOR_FAILED' "$log" ||
         ! grep -Fq 'BA_SPECTATOR_FRONT sector=1 sectors=12' "$log" ||
+        [[ $(grep -Fc 'BA_SPECTATOR_WARMUP ' "$log") != 1 ]] ||
         ! grep -Eq 'BA_SPECTATOR_DONE bots=8 sectors=12 warmup=200 lastSector=([1-9]|1[0-2]) end=elapsed' "$log"; then
     # Only bounded failure categories. Do not print JVM classpaths, saves or launcher arguments.
     awk '/OutOfMemoryError|GC overhead limit|Cannot allocate memory/ {oom=1}

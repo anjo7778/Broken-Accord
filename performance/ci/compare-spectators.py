@@ -68,7 +68,8 @@ def read_sample(directory, candidates=None, *, trial="none", workers="", local_m
     if (directory / "validation.log").read_text(encoding="utf-8") != check.stdout + receipt:
         sys.exit(f"{variant} validation or attempt differs")
     row = json.loads(check.stdout.splitlines()[0])
-    if (row.get("rosterTrace") != "verified" or row["startBattleTick"] != 200
+    # check-profile reconciled the one pre-launch marker with the measured match.
+    if (row.get("rosterTrace") != "verified" or row["startBattleTick"] != 200 + row["warmup"]["waitTicks"]
             or row["peakSoldiers"] > 16 or not row["sampleId"]):
         sys.exit(f"{variant} requires a verified 8v8 window after warmup")
     if row["heapLimit"] != 3840 * 1024 * 1024:
@@ -77,7 +78,7 @@ def read_sample(directory, candidates=None, *, trial="none", workers="", local_m
     return row
 
 
-common = ("gameMode", "seed", "dimension", "botsPerSide", "startSector", "width", "height",
+common = ("gameMode", "seed", "dimension", "botsPerSide", "startSector", "startBattleTick", "width", "height",
           "guiScale", "frameLimit", "vsync", "renderDistance", "simulationDistance", "entityDistance",
           "graphics", "processors", "heapLimit", "java", "neoforge", "brokenaccord", "tacz", "activeragdoll")
 
