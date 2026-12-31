@@ -58,6 +58,11 @@ def expectParallel = providers.gradleProperty('expectPerformance').getOrElse('fa
 def reloadTrial = providers.gradleProperty('baBotReloadTrial').isPresent()
 def squadSize = providers.gradleProperty('baSquadTrial').getOrElse('0')
 def laneTrial = providers.gradleProperty('baLaneTrial').isPresent()
+def sightlines = providers.gradleProperty('baSightlines').isPresent()
+if (sightlines && (!laneTrial || providers.gradleProperty('baLanePair').isPresent()
+        || providers.gradleProperty('baLaneBow').isPresent() || System.getenv('BA_LANE_SCENE') != 'sightlines')) {
+    throw new GradleException('Use sightlines only with the isolated stationary lane controls')
+}
 def deadline = providers.gradleProperty('baSectorDeadline').isPresent()
 def deadlineHome = null
 if (!deadline) {
@@ -110,6 +115,7 @@ if (laneTrial) {
         }
     }
     sourceSets.main.java.srcDir 'src/laneTrial/java'
+    if (sightlines) sourceSets.main.java.srcDir '../sightlines/src/gameTest/java'
     if (providers.gradleProperty('baLaneBow').isPresent()) {
         if (compatDir.isPresent() || providers.gradleProperty('baLanePair').isPresent()
                 || System.getenv('BA_LANE_SCENE') != 'bow')
@@ -198,6 +204,7 @@ neoForge {
             if (laneTrial) {
                 gameDirectory = new File(laneHome, 'game')
                 systemProperty 'brokenaccord.laneTrial', 'true'
+                if (sightlines) systemProperty 'brokenaccord.sightlines', 'true'
             }
             if (squadHome != null) {
                 gameDirectory = new File(squadHome, 'game')
@@ -354,6 +361,7 @@ tasks.named('jar') {
     exclude 'org/brokenaccord/HostedSquadDeployment*.class', 'org/brokenaccord/HostedDeployment*.class'
     exclude 'org/brokenaccord/HostedCapacity*.class', 'org/brokenaccord/HostedGait*.class'
     exclude 'org/brokenaccord/HostedLaneTrial*.class', 'org/brokenaccord/HostedLanePair*.class'
+    exclude 'org/brokenaccord/HostedSightlines*.class'
     exclude 'org/brokenaccord/HostedPlayerPacing*.class', 'org/brokenaccord/PacingTrace*.class'
     exclude 'org/brokenaccord/BattleGameTest*.class', 'data/brokenaccord/structure/arena.nbt'
     exclude 'org/brokenaccord/HostedBotReload*.class', 'org/brokenaccord/HostedSquadTrial*.class'

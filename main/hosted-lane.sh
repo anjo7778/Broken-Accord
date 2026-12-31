@@ -5,18 +5,20 @@ set -euo pipefail
 variant=${1:?expected standalone or mods}
 [[ "$variant" == standalone || "$variant" == mods ]]
 mode=${2:-stationary}
-[[ "$mode" == stationary || "$mode" == pair || ( "$mode" == bow && "$variant" == standalone ) ]]
+[[ "$mode" == stationary || "$mode" == pair || "$mode" == sightlines || ( "$mode" == bow && "$variant" == standalone ) ]]
 export BA_LANE_SCENE="$mode"
 export BA_LANE_HOME
 BA_LANE_HOME=$(mktemp -d "${RUNNER_TEMP:?}/ba-lane-XXXXXXXX")
 out="$PWD/evidence/lane-$variant"
 if [[ "$mode" == pair ]]; then out="$PWD/evidence/lane-pair-$variant"; fi
 if [[ "$mode" == bow ]]; then out="$PWD/evidence/lane-bow-standalone"; fi
+if [[ "$mode" == sightlines ]]; then out="$PWD/evidence/sightlines-$variant"; fi
 mkdir -p "$PWD/evidence"
 mkdir "$out"
 args=(-PbaLaneTrial)
 if [[ "$mode" == pair ]]; then args+=(-PbaLanePair); fi
 if [[ "$mode" == bow ]]; then args+=(-PbaLaneBow); fi
+if [[ "$mode" == sightlines ]]; then args+=(-PbaSightlines); fi
 if [[ "$variant" == mods ]]; then
   bash ci/mods.sh
   args+=("-PcompatDir=$RUNNER_TEMP/compat")
@@ -34,6 +36,7 @@ rc=0
   /^BA_GAME_TEST PASS / {print "BA_LANE BASELINE bots"}
   /^BA_LIFECYCLE PASS / {print "BA_LANE BASELINE lifecycle"}
   /BA_VOLLEY PASS compat=/ {print "BA_LANE BASELINE volley"}
+  match($0, /BA_SIGHTLINES [A-Z_]+ [A-Za-z0-9_= :.,+-]+$/) {print substr($0,RSTART); fflush()}
   /OutOfMemoryError|GC overhead limit|Cannot allocate memory/ {oom=1}
   match($0, /[A-Za-z0-9_]+\.java:[0-9]+(: error:)?/) {if (errors++ < 12) print substr($0,RSTART,RLENGTH)}
   END {printf "BA_LANE LAUNCH oom=%d\n", oom}
@@ -47,7 +50,8 @@ lines = Path(sys.argv[1]).read_text().splitlines()
 rifle = sys.argv[2] == "mods"
 pair = sys.argv[3] == "pair"
 bow = sys.argv[3] == "bow"
-for marker in ("TESTS count=" + ("7" if pair or bow else "6"), "BASELINE bots", "BASELINE lifecycle", "BASELINE volley", "LAUNCH oom=0"):
+sightlines = sys.argv[3] == "sightlines"
+for marker in ("TESTS count=" + ("7" if pair or bow or sightlines else "6"), "BASELINE bots", "BASELINE lifecycle", "BASELINE volley", "LAUNCH oom=0"):
     if lines.count("BA_LANE " + marker) != 1:
         raise SystemExit("Missing or duplicate " + marker)
 
@@ -80,6 +84,133 @@ for side in ("NATO", "EDC"):
         raise SystemExit("Expected a tracked bow projectile for " + side)
 if len(matches) != 2:
     raise SystemExit("Expected two independent matches")
+
+if sightlines:
+    def need(ok, label):
+        if not ok:
+            raise SystemExit("Incomplete sightlines evidence: " + label)
+
+    def read_row(line):
+        _, kind, *fields = line.split()
+        data = dict(field.split("=", 1) for field in fields)
+        need(len(data) == len(fields), "duplicate field")
+        return kind, data
+
+    stream = [read_row(line) for line in lines if line.startswith("BA_SIGHTLINES ")]
+    kinds = [kind for kind, _ in stream]
+    need(kinds[:3] == ["START", "SPAWN", "SPAWN"] and kinds[-1] == "PASS"
+         and all(k in {"ORDER", "SHOT", "CARRY", "HIT", "OUTCOME", "PHASE"} for k in kinds[3:-1]), "sequence")
+    first, last = stream[0][1], stream[-1][1]
+    compat = str(rifle).lower()
+    match = first["match"]
+    need(int(match) > 0 and match not in matches and all(row["match"] == match for _, row in stream)
+         and first["compat"] == last["compat"] == compat and first["guard"] == "true"
+         and first["step"] == "5" and first["range"] == "8", "profile or identity")
+
+    sides = {"NATO", "EDC"}
+    spawns = [row for _, row in stream[1:3]]
+    need({r["side"] for r in spawns} == sides and all(r["rifle"] == compat and r["ai"] == "true" for r in spawns),
+         "active roster")
+    ids, uuids = {r["id"] for r in spawns}, {r["uuid"] for r in spawns}
+    need(len(ids) == len(uuids) == 2, "duplicate roster identity")
+    ammo = dict.fromkeys(sides, 30 if rifle else 0)
+    launches, carries, outcomes = {}, {}, {}
+    cursor = 3
+    start = orders = visible_orders = attempts = hits = 0
+    for phase in ("INITIAL", "OPEN", "BLOCKED", "REOPEN"):
+        visible = phase in ("OPEN", "REOPEN")
+        events = []
+        while cursor < len(stream) and stream[cursor][0] != "PHASE":
+            events.append(stream[cursor])
+            cursor += 1
+        summaries = stream[cursor:cursor + 2]
+        cursor += 2
+        need(len(summaries) == 2 and all(k == "PHASE" for k, _ in summaries)
+             and {r["side"] for _, r in summaries} == sides, "missing " + phase)
+        end = int(summaries[0][1]["end"])
+        need(end > start and (phase != "INITIAL" or end == 55)
+             and (phase != "BLOCKED" or end - start == 110), "duration " + phase)
+        for kind, r in events:
+            side = r["side"]
+            need(side in sides and r.get("phase", phase) == phase, "phase or side mismatch")
+            if kind == "CARRY":
+                key, age = r["id"], int(r["age"])
+                need(phase == "OPEN" and key not in carries and key in launches
+                     and launches[key] == (side, phase, int(r["launch"])) and int(r["wall"]) == end
+                     and age >= 0 and r["fresh"] == str(int(r["launch"]) == end and age == 0).lower(),
+                     "in-flight identity")
+                carries[key] = r
+                continue
+            tick = int(r["tick"])
+            need(start < tick <= end, "tick " + phase)
+            if kind == "ORDER":
+                need(not visible and r["target"] == "false" and r["ready"] == str(int(r["cooldown"]) <= 0).lower(),
+                     "blocked order")
+            elif kind == "SHOT":
+                key = r["id"]
+                need(visible and tick % 5 == 0 and key not in ids and r["uuid"] not in uuids
+                     and (rifle or r["kind"] == "arrow"), "launch")
+                ids.add(key)
+                uuids.add(r["uuid"])
+                launches[key] = side, phase, tick
+            elif kind == "HIT":
+                key = r["id"]
+                late = phase == "BLOCKED"
+                need((visible or late and key in carries) and r["late"] == str(late).lower()
+                     and launches.get(key) == (side, "OPEN" if late else phase, int(r["launch"]))
+                     and int(r["launch"]) <= tick, "unlinked impact")
+                hits += 1
+            elif kind == "OUTCOME":
+                key = r["id"]
+                need(phase == "BLOCKED" and tick == end and r["removed"] == "true" and key not in outcomes
+                     and key in launches and launches[key][:2] == (side, "OPEN"), "old projectile")
+                outcomes[key] = r
+            else:
+                need(False, "unexpected " + kind)
+        if phase == "BLOCKED":
+            need(set(outcomes) == set(launches), "missing old projectile")
+        for _, r in summaries:
+            side = r["side"]
+            def count(field):
+                return int(r[field])
+            need(r["phase"] == phase and count("start") == start and count("end") == end
+                 and r["visible"] == str(visible).lower() and 1 <= count("targetDelay") <= 5
+                 and count("orders") == end // 5 - start // 5 > 0, "clock " + phase)
+            orders += count("orders")
+            attempts += count("attempts")
+            own = [e for k, e in events if e["side"] == side and k == "ORDER"]
+            fired = [int(e["tick"]) for k, e in events if e["side"] == side and k == "SHOT"]
+            contacts = sum(k == "HIT" and e["side"] == side for k, e in events)
+            need(count("before") == ammo[side] and count("shots") == len(fired)
+                 and count("hits") + count("lateHits") == contacts, "event totals")
+            if rifle:
+                ammo[side] -= len(fired)
+            need(count("after") == ammo[side] >= 0, "ammunition debit")
+            if phase != "BLOCKED":
+                need(count("lateHits") == count("lateMilli") == count("staleTicks") == 0, "unexpected carry")
+            if visible:
+                visible_orders += count("orders")
+                need(not own and count("ready") == 0 and count("attempts") >= len(fired) > 0
+                     and count("targetDelay") <= count("shotDelay") == fired[0] - start
+                     and count("hits") > 0 and count("damageMilli") > 0, "acquisition " + phase)
+            else:
+                need([int(e["tick"]) for e in own] == list(range(start + 5, end + 1, 5))
+                     and count("ready") == sum(e["ready"] == "true" for e in own) > 0
+                     and count("attempts") == count("shots") == count("hits") == count("damageMilli") == 0
+                     and count("shotDelay") == -1 and count("lateMilli") >= 0
+                     and (count("lateMilli") == 0 or count("lateHits") > 0)
+                     and (phase != "BLOCKED" or count("staleTicks") == count("targetDelay") - 1),
+                     "blocked window " + phase)
+        start = end
+    need(cursor == len(stream) - 1, "extra records")
+    need(int(last["carried"]) == sum(e["fresh"] == "true" for e in carries.values()) > 0
+         and int(last["orders"]) == int(last["scans"]) == orders and int(last["localTargets"]) == visible_orders
+         and int(last["joins"]) == len(launches) == int(last["shots"]) + int(last["arrows"])
+         and int(last["arrows" if rifle else "shots"]) == 0 and int(last["hits"]) == hits
+         and int(last["checks"]) == attempts and last["unknown"] == last["fallbacks"] == "0"
+         and last["restored"] == last["released"] == last["cleaned"] == "true", "final reconciliation")
+    print("BA_LANE SIGHTLINES match=" + match, "orders=" + str(orders), "linkedShots=" + str(len(launches)),
+          "linkedHits=" + str(hits), "oldRemoved=" + str(len(outcomes)), "reconciled=true")
 
 if bow:
     data = [line.split()[1:] for line in lines if line.startswith("BA_BOW ")]

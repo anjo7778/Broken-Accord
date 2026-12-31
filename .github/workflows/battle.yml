@@ -837,6 +837,47 @@ jobs:
           path: evidence/lane-${{ matrix.variant }}/steps.log
           retention-days: 14
           if-no-files-found: error
+  sightlines:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[sightlines]') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]') &&
+      !contains(github.event.head_commit.message, '[lane-pair]') &&
+      !contains(github.event.head_commit.message, '[lane-bow]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [standalone, mods]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Exercise enemy acquisition, occlusion and re-engagement in both directions
+        run: bash main/hosted-lane.sh "${{ matrix.variant }}" sightlines
+      - name: Check both shooters, phases, ammunition and cleanup
+        run: |
+          log="evidence/sightlines-${{ matrix.variant }}/steps.log"
+          grep -Fx 'BA_LANE TESTS count=7' "$log"
+          grep -Fx 'BA_LANE LAUNCH oom=0' "$log"
+          grep -Ex 'BA_LANE SIGHTLINES match=[1-9][0-9]* orders=[1-9][0-9]* linkedShots=[1-9][0-9]* linkedHits=[1-9][0-9]* oldRemoved=[1-9][0-9]* reconciled=true' "$log"
+          [[ $(grep -c '^BA_SIGHTLINES PHASE ' "$log") == 8 ]]
+          [[ $(grep -c '^BA_SIGHTLINES ORDER ' "$log") == 66 ]]
+          [[ $(grep -c '^BA_LANE SIGHTLINES ' "$log") == 1 ]]
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sightlines-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: evidence/sightlines-${{ matrix.variant }}/steps.log
+          retention-days: 14
+          if-no-files-found: error
   lane-pair:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
