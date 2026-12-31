@@ -1,0 +1,42 @@
+name: NPC integration review
+on: workflow_dispatch
+permissions: {}
+jobs:
+  interfaces:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Review NeoForge 1.21.1 public interfaces without loading mods
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          while read -r path; do
+            echo "Review $path"
+            if ! curl -fsSL --proto '=https' --retry 2 --max-time 60 --max-filesize 120000000 "https://edge.forgecdn.net/files/$path" -o candidate.jar; then
+              echo "::error::Download unavailable for $path"
+              failed=1
+              continue
+            fi
+            sha256sum candidate.jar
+            unzip -p candidate.jar META-INF/neoforge.mods.toml | grep -Ei '^ *(modId|versionRange|type|mandatory) *=' || true
+            jar tf candidate.jar > entries
+            grep -Ei '(api/|clone|template|externala[iI]|gimmick|deploy|recruitcommand|order(manager|handler|service)|recruitentity|commandmanager|factionmanager|movementcontrol|supportmanager)' entries |
+              grep -E '^[a-zA-Z0-9_/]+\.class$' | grep -Evi 'client/|screen|render|network/|packet|mixin|gui/|^org/|^net/minecraft/' |
+              sed -e 's/\.class$//' -e 's|/|.|g' > classes || true
+            head -100 classes
+            if [[ -s classes ]]; then
+              head -100 classes | xargs -n 50 javap -public -classpath candidate.jar > public.txt
+              awk '/^public /{c=$0} /^  public .* (spawn|create|apply|move|issue|assign|cancel|stop|start|set(Faction|Team|Target|Order|Move|Follow|Patrol|Owner|Group|State)|execute|deploy|loadTemplate|getTemplate|listTemplate|release|summon|begin|endControl|clearOrder|despawn|removeClone|control|command|force|recall|dispatch|activate|registerProvider|query)/ {if (c!=last) print c; last=c; print}' public.txt | head -250 || true
+            fi
+          done <<'FILES'
+          10499/206/dochi_warfare-0.3.6-neoforge-1.21.1.jar
+          10610/652/dochi_warfare_expanded-0.3.6-neoforge-1.21.1.jar
+          10678/88/dochi_npc_core-0.2.0-neoforge-1.21.1.jar
+          10270/561/dochi_rpg_maker-0.3.6-neoforge-1.21.1.jar
+          9436/841/recruits-1.21.1-1.15.2.jar
+          FILES
+          exit "${failed:-0}"
