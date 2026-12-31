@@ -12,6 +12,7 @@ import net.minecraft.world.entity.projectile.Arrow;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
@@ -51,7 +52,9 @@ public final class HostedLaneTrialBow {
         private final GameTestHelper helper;
         private final Battle battle;
         private final long match;
+        private final BlockPos site;
         private final Vec3 origin;
+        private int clearRays;
         private final Battle.Lanes guard = new Battle.Lanes();
         private Soldier shooter, ally, target, spare;
         private ItemStack bow;
@@ -63,7 +66,8 @@ public final class HostedLaneTrialBow {
 
         Observer(GameTestHelper helper) {
             this.helper = helper;
-            origin = Vec3.atBottomCenterOf(helper.absolutePos(new BlockPos(22, 1, 9)));
+            site = chooseSite();
+            origin = Vec3.atBottomCenterOf(helper.absolutePos(site));
             var sector = new Sector(helper.absolutePos(new BlockPos(23, 1, 9)), Direction.EAST, 6);
             battle = new Battle(helper.getLevel(), List.of(sector), 2, 30, 60);
             BrokenAccord.battle = battle;
@@ -71,6 +75,33 @@ public final class HostedLaneTrialBow {
             battle.shotProbe = this;
             match = battle.profileCounters().get("matchId");
             helper.onEachTick(this::observe);
+        }
+
+        // Keep both ranges on one measured stone floor. Do not edit the structure, move
+        // cover or condition the choice on the outcome of any shot.
+        private BlockPos chooseSite() {
+            for (int z : new int[] {18, 22, 14}) {
+                for (int y = 1; y <= 3; y++) {
+                    BlockPos candidate = new BlockPos(22, y, z);
+                    if (clearSite(candidate)) return candidate;
+                }
+            }
+            throw new IllegalStateException("No supported open short-flight site in the arena");
+        }
+
+        private boolean clearSite(BlockPos relative) {
+            var feet = helper.absolutePos(relative);
+            for (int dx = -2; dx <= 2; dx++)
+                for (int dz = -4; dz <= 1; dz++)
+                    if (!clearColumn(feet.offset(dx, 0, dz))) return false;
+            return clearColumn(feet.offset(9, 0, 6)); // Spare soldier.
+        }
+
+        private boolean clearColumn(BlockPos feet) {
+            var level = helper.getLevel();
+            return level.getBlockState(feet.below()).is(Blocks.STONE)
+                    && level.isEmptyBlock(feet) && level.isEmptyBlock(feet.above())
+                    && level.isEmptyBlock(feet.above(2));
         }
 
         private void place(Soldier bot, int x, int z) {
@@ -104,12 +135,14 @@ public final class HostedLaneTrialBow {
             bow = shooter.getMainHandItem();
             NeoForge.EVENT_BUS.register(this);
             registered = true;
-            BrokenAccord.LOG.info("BA_BOW START match={} shooter={} target={} ally={} spare={} attempts=16 window=5",
-                    match, shooter.getId(), target.getId(), ally.getId(), spare.getId());
+            BrokenAccord.LOG.info("BA_BOW START match={} shooter={} target={} ally={} spare={} attempts=16 window=5 site={},{},{} support=stone clearColumns=31 height=3",
+                    match, shooter.getId(), target.getId(), ally.getId(), spare.getId(),
+                    site.getX(), site.getY(), site.getZ());
         }
 
         private void arm() {
             sequence++;
+            helper.assertTrue(clearSite(site), "Short bow floor or free space changed");
             // Alternate the two exact positions. The ally always stands beyond the target.
             place(shooter, 0, 0);
             place(target, sequence % 2 == 1 ? 93 : 171, sequence % 2 == 1 ? -535 : -985);
@@ -166,6 +199,7 @@ public final class HostedLaneTrialBow {
             Vec3 to = from.add(arrow.getDeltaMovement());
             var clip = battle.level.clip(new ClipContext(from, to, ClipContext.Block.COLLIDER,
                     ClipContext.Fluid.NONE, arrow));
+            if (clip.getType() == HitResult.Type.MISS) clearRays++;
             var body = target.getBoundingBox();
             BrokenAccord.LOG.info("BA_BOW RAY seq={} id={} end={} shooterBox={} overlap={} inside={} expanded300={} {}",
                     sequence, arrow.getId(), point(to), box(shooter), body.intersects(shooter.getBoundingBox()),
@@ -292,11 +326,11 @@ public final class HostedLaneTrialBow {
             helper.assertTrue(!registered && battle.closed && battle.shotProbe == null && row.matchId() == match
                     && row.natoDeployed() == 2 && row.edcDeployed() == 2 && row.remainingArrows() == 0
                     && row.remainingSoldiers() == 0 && row.soldierFallbacks() == 0 && row.targetingFailures() == 0
-                    && row.arrowsFired() == ATTEMPTS && row.rifleShots() == 0 && battle.arrows.isEmpty()
+                    && clearRays == ATTEMPTS && row.arrowsFired() == ATTEMPTS && row.rifleShots() == 0 && battle.arrows.isEmpty()
                     && BrokenAccord.profileCounters(helper.getLevel()).isEmpty() && failures == 0
                     && List.of(shooter, ally, target, spare).stream().allMatch(Soldier::isRemoved), "Bow cleanup failed");
-            BrokenAccord.LOG.info("BA_BOW PASS match={} samples={} contacts={} enemy={} damaging={} failures=0 cleaned=true",
-                    match, samples, canceled, enemyEvents, damaging);
+            BrokenAccord.LOG.info("BA_BOW PASS match={} samples={} contacts={} enemy={} damaging={} failures=0 cleaned=true clearRays={}",
+                    match, samples, canceled, enemyEvents, damaging, clearRays);
             helper.succeed();
         }
     }

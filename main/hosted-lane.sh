@@ -102,6 +102,10 @@ if bow:
             raise SystemExit("Incomplete bow entity")
 
     opening = take("START")
+    x, y, z = map(int, opening["site"].split(","))
+    if (x != 22 or y not in (1, 2, 3) or z not in (18, 22, 14)
+            or opening["support"] != "stone" or opening["clearColumns"] != "31" or opening["height"] != "3"):
+        raise SystemExit("Short bow site lacks verified support and flight space")
     if (opening["match"] in matches or int(opening["match"]) < 1 or opening["attempts"] != "16"
             or opening["window"] != "5" or len({opening[k] for k in ("shooter", "ally", "target", "spare")}) != 4):
         raise SystemExit("Invalid short bow setup")
@@ -114,7 +118,7 @@ if bow:
                 and d["ally"] == "77,0,-1819" and d["target"] == ("93,0,-535", "171,0,-985")[arm]):
             raise SystemExit("Missing exact bow geometry")
         ray = take("RAY", seq)
-        check_hit(ray, ("BLOCK", "MISS"))
+        check_hit(ray, ("MISS",))
         if (ray["overlap"] != ("true", "false")[arm] or ray["inside"] != "false"
                 or ray["expanded300"] != ("true", "false")[arm]
                 or len(list(map(int, ray["shooterBox"].split(",")))) != 6
@@ -164,7 +168,7 @@ if bow:
         counts[arm][1] += enemy
         counts[arm][2] += int(enemy > 0)
     finish = take("PASS")
-    if not (finish["match"] == opening["match"] and finish["samples"] == "16" and not data
+    if not (finish["match"] == opening["match"] and finish["samples"] == "16" and finish["clearRays"] == "16" and not data
             and finish["failures"] == "0" and finish["cleaned"] == "true"
             and [int(finish[k]) for k in ("contacts", "enemy", "damaging")] == list(map(sum, zip(*counts)))):
         raise SystemExit("Bow comparison totals or cleanup failed")
