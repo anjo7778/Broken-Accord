@@ -21,7 +21,16 @@ if (home.parentFile != file(System.getenv('RUNNER_TEMP')).canonicalFile ||
 }
 
 sourceSets.main.java.srcDir '../src/soak/java'
-sourceSets.main.java.srcDir '../../packaged-soak/src/main/java'
+if (providers.gradleProperty('baPlayerDemo').isPresent()) {
+    if (System.getenv('BA_PLAYER_DEMO') != '1' || System.getenv('BA_SOAK_VARIANT') != 'mods'
+            || System.getenv('BA_SCALE') != 'full' || System.getenv('BA_SOAK_PREFLIGHT') == '1') {
+        throw new GradleException('Expected the isolated player demo profile')
+    }
+    sourceSets.main.java.exclude 'org/brokenaccord/soak/PackagedObserver.java'
+    sourceSets.main.java.srcDir 'src/playerDemo/java'
+} else {
+    sourceSets.main.java.srcDir '../../packaged-soak/src/main/java'
+}
 dependencies {
     compileOnly files(playable)
     runtimeOnly fileTree(dir: stage, include: '*.jar')
