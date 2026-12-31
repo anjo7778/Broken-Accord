@@ -27,6 +27,8 @@
 
 ## V1 • Breakthrough
 
+[Breakthrough version-by-version plan and verified progress](BREAKTHROUGH.md) covers the 0.1 alpha, previews through 0.9, V1.0 release requirements and optional V1.x additions.
+
 **Ready for V1.0 when** a player can deploy from the menu as a NATO rifleman, advance with autonomous allies, win or lose two sectors, then replay without leaving stray soldiers or damaging unrelated builds. Verify EDC, spectator and AI-only runs too. Reversing attackers and defenders is a variant.
 
 ### Reuse decisions before expanding AI
