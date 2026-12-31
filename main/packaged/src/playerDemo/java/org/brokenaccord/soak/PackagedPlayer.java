@@ -45,7 +45,7 @@ public final class PackagedPlayer {
     private PackagedEvidence evidence;
     private Phase seen;
     private long since;
-    private boolean hud;
+    private boolean hud, captured;
 
     public PackagedPlayer() {
         var bus = NeoForge.EVENT_BUS;
@@ -120,6 +120,7 @@ public final class PackagedPlayer {
             }
             case LIVE -> {
                 if (mc.screen instanceof DeathScreen && mc.player != null && mc.player.isDeadOrDying()) {
+                    frames.interrupt("respawn");
                     click(mc, Component.translatable("deathScreen.respawn").getString(), Phase.LIVE, null);
                 } else if (!hud && mc.screen == null && tick >= 12 && mc.player != null
                         && mc.player.isAlive() && gun(mc.player.getMainHandItem()).equals("tacz:m4a1")) {
@@ -132,9 +133,9 @@ public final class PackagedPlayer {
                 }
             }
             case CLEAN -> {
-                check(hud && mc.level != null && mc.getSingleplayerServer() == server);
+                check(mc.level != null && mc.getSingleplayerServer() == server);
                 effects("end");
-                frames.finish();
+                captured = frames.finish();
                 phase = Phase.EXIT;
                 mc.level.disconnect();
                 mc.disconnect(new TitleScreen());
@@ -144,6 +145,9 @@ public final class PackagedPlayer {
                 if (mc.level != null || mc.player != null || mc.getSingleplayerServer() != null
                         || !server.isStopped()) return;
                 check(Files.isRegularFile(evidence.home.resolve("saves/Broken Accord Demo/level.dat")));
+                System.out.println("BA_PLAYER_SHUTDOWN saved=true stopped=true hud=" + hud + " captured=" + captured);
+                // Fail missing visual evidence only after observing the actual save and server stop.
+                check(hud && captured);
                 System.out.println("BA_PLAYER_COMPLETE saved=true stopped=true visualReview=pending");
                 phase = Phase.DONE;
             }

@@ -47,7 +47,7 @@ log="$BA_SOAK_HOME/launch.log"
 rc=0
 timeout -k 30s 16m xvfb-run -a -s '-screen 0 2048x1152x24' bash main/gradlew -p main/packaged \
     --no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx3G -PbaPlayerDemo runClient 2>&1 | tee "$log" | \
-    awk 'match($0, /BA_(SOAK_LOADED|PLAYER_(PHASE|CLICK|COMMAND|EFFECTS|START|CAMERA|DEATH|RESULT|FRAME|SERIES|FAILED|SITE|COMPLETE)) /) {
+    awk 'match($0, /BA_(SOAK_LOADED|PLAYER_(PHASE|CLICK|COMMAND|EFFECTS|START|CAMERA|DEATH|RESULT|TRACK|FRAME|SERIES|SHUTDOWN|FAILED|SITE|COMPLETE)) /) {
       print substr($0, RSTART); fflush()
     }' | tee "$out/steps.log" || rc=$?
 mkdir "$out/frames"
@@ -58,10 +58,13 @@ from pathlib import Path
 out, rc = Path(sys.argv[1]), int(sys.argv[2])
 home = Path(os.environ["BA_SOAK_HOME"])
 errors, oom, categories, exceptions = int(rc != 0), False, {}, []
+gore_off = False
 with (home / "launch.log").open(errors="replace") as stream:
     for line in stream:
         memory = any(t in line for t in ("OutOfMemoryError", "Cannot allocate memory", "GC overhead limit"))
         oom |= memory
+        # Only emit a boolean for the scoped command response. Do not export chat.
+        gore_off |= "Gore off, intensity" in line and "(0 droplets live)" in line
         severity = re.search(r"/(ERROR|FATAL)\](?: \[([A-Za-z0-9_.$-]{1,100})/\])?", line)
         if severity:
             name = severity[2] or "other"
@@ -79,12 +82,14 @@ with (home / "launch.log").open(errors="replace") as stream:
 steps = (out / "steps.log").read_text()
 for marker in ("BA_SOAK_LOADED variant=mods scale=full", "BA_PLAYER_COMMAND requested=gore-off",
                "BA_PLAYER_START ", "BA_PLAYER_CAMERA ", "BA_PLAYER_RESULT ", "BA_PLAYER_SERIES ",
+               "BA_PLAYER_SHUTDOWN saved=true stopped=true hud=true captured=true",
                "BA_PLAYER_COMPLETE saved=true stopped=true visualReview=pending"):
     errors += int(steps.count(marker) != 1)
 errors += int(not re.search(r"BA_PLAYER_SERIES selected=[1-3] complete=[1-3]\b", steps))
 frames = {frame.name for frame in (out / "frames").iterdir()}
 expected = set(re.findall(r"BA_PLAYER_FRAME file=(\S+[.]png) ", steps))
 errors += int(len(expected) < 11 or frames != expected | {"setup.png", "deploy.png", "hud.png"})
+print(f"BA_PLAYER_FEEDBACK goreOffZeroDropletsSeen={gore_off}")
 print(f"BA_PLAYER_EXIT status={rc} errors={errors} oom={oom} frames={len(frames)} visualReview=pending")
 if errors:
     print("BA_PLAYER_DIAGNOSTICS", json.dumps({"errorLoggers": categories, "exceptionTypesSeen": exceptions}))

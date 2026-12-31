@@ -24,21 +24,44 @@ final class PlayerFrames {
         final Spot spot;
         final List<Shot> shots = new ArrayList<>();
         int next;
+        int clearance;
         Series(Death death, Spot spot, Sample before) {
             this.death = death;
             this.spot = spot;
             shots.add(new Shot(before, true));
+            clearance = clearance(before);
         }
         boolean complete() {
             return next == AFTER.length && !shots.getLast().present();
+        }
+        // Approximate horizontal clearance in the full 1280x720 image, including both half-widths.
+        int clearance(Sample sample) {
+            int gap = 125;
+            for (var other : sample.subjects.values()) {
+                if (other.uuid.equals(death.uuid)) continue;
+                gap = Math.min(gap, Math.abs(other.x - spot.x) - 160 / spot.depth - 160 / other.depth);
+            }
+            return Math.max(-80, gap);
+        }
+        int quality() {
+            // The ordinary M4 and arm obscure much of the lower right of the player's view.
+            int rifle = spot.x >= 625 && spot.x <= 1030 ? 250 : 0;
+            int edge = Math.min(spot.x, 1280 - spot.x) < 90 ? 50 : 0;
+            return clearance - 6 * spot.depth - rifle - edge;
+        }
+        int rank() {
+            return (complete() ? 10_000 : next * 35) + quality();
         }
     }
 
     private Path folder;
     private final Queue<Death> deaths = new ConcurrentLinkedQueue<>();
     private final Deque<Sample> recent = new ArrayDeque<>();
-    private final Set<NativeImage> retained = new HashSet<>();
-    private final List<Series> series = new ArrayList<>();
+    // A frame may simultaneously belong to the ring, multiple active falls and the final selection.
+    private final Set<NativeImage> images = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final List<Series> active = new ArrayList<>();
+    private final List<Series> best = new ArrayList<>();
+    private Object life;
     private long last;
     volatile boolean enough;
 
@@ -54,45 +77,100 @@ final class PlayerFrames {
         }
     }
 
+    private void retire(Series s, String reason) {
+        System.out.println("BA_PLAYER_TRACK id=" + s.death.id + " uuid=" + s.death.uuid
+                + " event=" + reason + " frames=" + s.shots.size() + " x=" + s.spot.x + " depth=" + s.spot.depth
+                + " clearance=" + s.clearance + " quality=" + s.quality() + " complete=" + s.complete());
+        best.add(s);
+        best.sort(Comparator.comparingInt(Series::rank).reversed());
+        if (best.size() > LIMIT) best.removeLast();
+    }
+
+    private void collect() {
+        Set<NativeImage> used = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (var frame : recent) used.add(frame.image);
+        for (var group : List.of(active, best))
+            for (var s : group)
+                for (var shot : s.shots) used.add(shot.sample.image);
+        images.removeIf(image -> {
+            if (used.contains(image)) return false;
+            image.close();
+            return true;
+        });
+    }
+
+    // On the render thread only. Never join images across a respawn, a menu or a camera change.
+    void interrupt(String reason) {
+        for (var s : active) retire(s, reason);
+        active.clear();
+        recent.clear();
+        deaths.clear();
+        life = null;
+        last = 0;
+        collect();
+    }
+
     void observe(Minecraft mc, long tick) {
-        if (enough || mc.player == null || mc.level == null || mc.getOverlay() != null || mc.screen != null
-                || mc.getCameraEntity() != mc.player || !mc.options.getCameraType().isFirstPerson()
-                || mc.options.hideGui || !mc.player.isAlive() || mc.player.isSpectator()) return;
+        if (enough) return;
+        if (mc.player == null || mc.level == null || !mc.player.isAlive()) {
+            interrupt("life-ended");
+            return;
+        }
+        if (mc.getOverlay() != null || mc.screen != null || mc.getCameraEntity() != mc.player
+                || !mc.options.getCameraType().isFirstPerson() || mc.options.hideGui || mc.player.isSpectator()) {
+            interrupt("view-hidden");
+            return;
+        }
+        if (life != null && life != mc.player) interrupt("new-player");
         long now = System.nanoTime();
-        if (now - last < 65_000_000 && deaths.isEmpty()) return;
-        last = now;
         Vec3 eye = mc.player.getEyePosition(), look = mc.player.getLookAngle();
-        for (Death d; (d = deaths.poll()) != null && series.size() < LIMIT;) {
+        if (!recent.isEmpty() && !fixed(recent.getFirst(), eye, look)) interrupt("view-moved");
+        if (now - last < 65_000_000 && deaths.isEmpty()) return;
+        life = mc.player;
+        last = now;
+        for (Death d; (d = deaths.poll()) != null;) {
             for (var before : recent) {
-                if (before.at >= d.at || d.at - before.at > 450_000_000) continue;
+                long lead = d.at - before.at;
+                if (lead < 1_000_000 || lead > 450_000_000) continue;
                 var spot = before.subjects.get(d.id);
                 if (spot == null || !spot.uuid.equals(d.uuid) || !fixed(before, eye, look)) continue;
-                // Reserve two places for nearby casualties. A distant silhouette alone is weak evidence.
-                if (spot.depth > 18 && series.stream().anyMatch(s -> s.spot.depth > 18)) continue;
-                series.add(new Series(d, spot, before));
-                retained.add(before.image);
+                Series candidate = new Series(d, spot, before);
+                if (active.size() == LIMIT) {
+                    // Always let the oldest uninterrupted sequence finish. A better view may displace another.
+                    var worst = Collections.min(active.subList(1, LIMIT), Comparator.comparingInt(Series::quality));
+                    if (candidate.quality() <= worst.quality() + 40) break;
+                    active.remove(worst);
+                    retire(worst, "clearer-subject");
+                }
+                active.add(candidate);
                 break;
             }
         }
-        if (series.size() == LIMIT && series.stream().allMatch(s -> s.next == AFTER.length)) return;
         var sample = new Sample(now, tick, eye, look, positions(mc, eye, look),
                 Screenshot.takeScreenshot(mc.getMainRenderTarget()));
+        images.add(sample.image);
         recent.addFirst(sample);
-        if (recent.size() > 5) {
-            var old = recent.removeLast();
-            if (!retained.contains(old.image)) old.image.close();
-        }
-        for (var s : series) {
+        if (recent.size() > 5) recent.removeLast();
+        for (var it = active.iterator(); it.hasNext();) {
+            var s = it.next();
             long ms = (now - s.death.at) / 1_000_000;
-            if (s.next == AFTER.length || now < s.death.at || ms < AFTER[s.next]) continue;
-            if (!fixed(s.shots.getFirst().sample, eye, look)) continue;
+            if (!fixed(s.shots.getFirst().sample, eye, look)) {
+                it.remove();
+                retire(s, "view-drift");
+                continue;
+            }
+            if (now < s.death.at || ms < AFTER[s.next]) continue;
             var entity = mc.level.getEntity(s.death.id);
             if (entity != null && !entity.getUUID().equals(s.death.uuid)) throw new IllegalStateException();
             s.shots.add(new Shot(sample, entity != null && !entity.isRemoved()));
-            retained.add(sample.image);
-            s.next++;
+            s.clearance = Math.min(s.clearance, s.clearance(sample));
+            if (++s.next == AFTER.length) {
+                it.remove();
+                retire(s, s.complete() ? "removed" : "still-present");
+            }
         }
-        enough = series.size() == LIMIT && series.stream().allMatch(Series::complete);
+        collect();
+        enough = best.size() == LIMIT && best.stream().allMatch(s -> s.complete() && s.quality() > -45);
     }
 
     private static boolean fixed(Sample before, Vec3 eye, Vec3 look) {
@@ -117,9 +195,10 @@ final class PlayerFrames {
         return positions;
     }
 
-    void finish() throws IOException {
+    boolean finish() throws IOException {
+        interrupt("battle-ended");
         int completed = 0, index = 0;
-        for (var s : series) {
+        for (var s : best) {
             index++;
             int order = 0;
             for (var shot : s.shots) {
@@ -132,16 +211,18 @@ final class PlayerFrames {
             }
             if (s.complete()) completed++;
         }
-        System.out.println("BA_PLAYER_SERIES selected=" + series.size() + " complete=" + completed);
+        System.out.println("BA_PLAYER_SERIES selected=" + best.size() + " complete=" + completed);
         close();
-        if (completed == 0) throw new IllegalStateException();
+        return completed > 0;
     }
 
     void close() {
-        recent.forEach(sample -> retained.add(sample.image));
-        retained.forEach(NativeImage::close);
-        retained.clear();
+        images.forEach(NativeImage::close);
+        images.clear();
         recent.clear();
-        series.clear();
+        active.clear();
+        best.clear();
+        deaths.clear();
+        life = null;
     }
 }
