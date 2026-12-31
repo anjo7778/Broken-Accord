@@ -90,6 +90,32 @@ class ProfileEvidence(unittest.TestCase):
         row["battle"]["watcherSeconds"] = 1
         self.record(row, failure="Observed role")
 
+    def test_redeployment_evidence(self):
+        gap = {"matchId": 9, "from": 1, "to": 2, "advance": 260, "due": 280,
+               "restored": 280, "live": 16, "world": 16, "emptyTicks": 20, "polls": 1}
+        trace = dict(rosterTrace="verified", matchId=9, rosterMatchId=9, startBattleTick=200,
+                     endBattleTick=6200, startSector=1, endSector=2, emptyPolls=1, emptyPollTicks=[260],
+                     redeploymentPolls=1, unexpectedEmptyPolls=0, redeployments=[gap])
+        row = example("baseline", 1)
+        cases = [
+            dict(rosterTrace="missing_counters"), dict(rosterTrace="unfinished_gap"),
+            dict(emptyPollTicks=[259]), dict(emptyPollTicks=[280]), dict(emptyPollTicks=[]),
+            dict(rosterMatchId=2), dict(endBattleTick=6201), dict(unexpectedEmptyPolls=1),
+            dict(endSector=3, redeployments=[gap, gap]),
+            dict(emptyPolls=2, redeploymentPolls=2, emptyPollTicks=[265, 265],
+                 redeployments=[gap | dict(polls=2)])]
+        for edit in ({"to": 3}, dict(matchId=7), dict(restored=281), dict(emptyTicks=21),
+                     dict(due=281, restored=281), dict(world=0), dict(world=3), dict(live=1, world=1)):
+            cases.append(dict(redeployments=[gap | edit]))
+        for change in cases:
+            with self.subTest(change=change):
+                self.record(row | trace | change, failure="active battle")
+        self.record(row | dict(emptyPolls=1), failure="active battle")
+        self.record(row | trace)
+        second = gap | {"from": 2, "to": 3, "advance": 500, "due": 520, "restored": 520}
+        self.record(example("both", 2) | trace | dict(endSector=3, emptyPolls=2, redeploymentPolls=2,
+                    emptyPollTicks=[279, 519], redeployments=[gap, second]), repeat=2)
+
     def test_automatic_spectator(self):
         log = self.root / "automatic.log"
         for variant in VARIANTS:

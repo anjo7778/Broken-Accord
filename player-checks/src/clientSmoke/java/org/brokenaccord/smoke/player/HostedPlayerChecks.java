@@ -212,8 +212,11 @@ public final class HostedPlayerChecks {
                 Direction forward = Direction.byName(front.facing());
                 double distance = (player.getX() - front.x() - 0.5) * forward.getStepX()
                         + (player.getZ() - front.z() - 0.5) * forward.getStepZ();
-                require(Math.abs(distance - (keep ? 1 : -1) * (front.radius() + 7)) <= 4.5,
-                        "Wrong deployment side after respawn");
+                int expected = (role == Role.NATO ? -1 : 1) * (front.radius() + 7);
+                String placement = "role=" + role + " facing=" + front.facing() + " projected=" + distance
+                        + " expected=" + expected + " tolerance=4.5 tick=" + server.getTickCount();
+                LOG.info("BA_CLIENT PLAYER placement {}", placement);
+                require(Math.abs(distance - expected) <= 4.5, "Wrong deployment side after respawn " + placement);
                 Pillager ally = soldier(player, role);
                 require(ally != null && ally.isAlliedTo(player), "Ally lost the respawned player");
                 int kits = keep ? 2 : 1;

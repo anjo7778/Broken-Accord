@@ -25,10 +25,13 @@ final class Battle {
     final Rifleman rifleman = new Rifleman();
     final Set<UUID> watchers = new HashSet<>();
     private UUID following;
+    private UUID traceRespawnId;
+    private int traceRespawnTick;
     private final List<Sector> sectors;
     private final List<Slot> slots = new ArrayList<>();
     private ChunkPos held;
-    private int ticks;
+    private static final int REDEPLOY_DELAY = 20;
+    private int ticks, lastAdvanceTick, rosterRestoredTick;
     int deaths, hits, spawns, replacements, playerDeaths, playerCombatDeaths;
     private int remainingArrows, remainingSoldiers;
     int natoDeployed, edcDeployed, natoOnPoint, edcOnPoint, contestedSeconds;
@@ -59,12 +62,18 @@ final class Battle {
     }
 
     Map<String, Long> profileCounters() {
-        return Map.of(
-                "matchId", matchId, "botsPerSide", (long) slots.size() / Side.values().length,
-                "orders", ordersIssued, "fallbackScans", fallbackScans,
-                "providerTargets", providerTargets, "localTargets", localTargets,
-                "natoPlayerSeconds", (long) natoPlayerSeconds, "edcPlayerSeconds", (long) edcPlayerSeconds,
-                "spectatorSeconds", (long) spectatorSeconds, "watcherSeconds", (long) watcherSeconds);
+        long liveSoldiers = 0;
+        for (Slot slot : slots) if (slot.soldier != null && slot.soldier.isAlive()) liveSoldiers++;
+        return Map.ofEntries(
+                Map.entry("matchId", matchId), Map.entry("botsPerSide", (long) slots.size() / Side.values().length),
+                Map.entry("orders", ordersIssued), Map.entry("fallbackScans", fallbackScans),
+                Map.entry("providerTargets", providerTargets), Map.entry("localTargets", localTargets),
+                Map.entry("natoPlayerSeconds", (long) natoPlayerSeconds), Map.entry("edcPlayerSeconds", (long) edcPlayerSeconds),
+                Map.entry("spectatorSeconds", (long) spectatorSeconds), Map.entry("watcherSeconds", (long) watcherSeconds),
+                Map.entry("battleTick", (long) ticks), Map.entry("sector", round.index() + 1L),
+                Map.entry("lastAdvanceTick", (long) lastAdvanceTick),
+                Map.entry("redeployDueTick", lastAdvanceTick == 0 ? 0L : (long) lastAdvanceTick + REDEPLOY_DELAY),
+                Map.entry("rosterRestoredTick", (long) rosterRestoredTick), Map.entry("liveSoldiers", liveSoldiers));
     }
 
     BrokenAccord.RoundSummary summary() {
@@ -93,7 +102,7 @@ final class Battle {
                 if (!slot.soldier.isRemoved()) remainingSoldiers++;
             }
             slot.soldier = null;
-            slot.due = ticks + 20;
+            slot.due = ticks + REDEPLOY_DELAY;
         }
         for (Arrow arrow : arrows) {
             arrow.discard();
@@ -137,15 +146,34 @@ final class Battle {
         return team(p) != null || watchers.contains(p.getUUID());
     }
 
+    // Relative offsets only. The hosted client compares these with its independent
+    // server-side player observation after the vanilla Respawn button is pressed.
+    void traceRespawn(String phase, ServerPlayer player, String outcome) {
+        if (!Boolean.getBoolean("brokenaccord.clientSmoke")) return;
+        Side side = team(player);
+        var direction = front().forward();
+        var offset = player.position().subtract(Vec3.atBottomCenterOf(front().center()));
+        double projected = offset.x * direction.getStepX() + offset.z * direction.getStepZ();
+        int expected = (side == Side.NATO ? -1 : 1) * (front().radius() + 7);
+        BrokenAccord.LOG.info("BA_CLIENT RESPAWN phase={} role={} attached={} sameLevel={} facing={} projected={} expected={} deploy={}",
+                phase, side, player.connection != null && player.connection.player == player, player.level() == level,
+                direction.getName(), projected, expected, outcome);
+        if ("deferred".equals(phase)) {
+            traceRespawnId = player.getUUID();
+            traceRespawnTick = level.getServer().getTickCount();
+        }
+    }
+
     boolean deploy(ServerPlayer player) {
         Side side = team(player);
-        if (side == null || !player.isAlive() || player.isSpectator() || player.level() != level) return false;
+        if (side == null || !player.isAlive() || player.isSpectator() || player.level() != level
+                || player.connection == null || player.connection.player != player) return false;
         Vec3 pos = front().spawn(level, side, 2);
         if (pos == null) return false;
         Vec3 aim = Vec3.atBottomCenterOf(front().center()).subtract(pos);
         float yaw = (float)Math.toDegrees(Math.atan2(-aim.x, aim.z));
         player.teleportTo(level, pos.x, pos.y, pos.z, yaw, 0f);
-        return true;
+        return player.level() == level && player.position().distanceToSqr(pos) < 0.01;
     }
 
     String supply(ServerPlayer player, boolean override) {
@@ -192,6 +220,7 @@ final class Battle {
 
     private List<LivingEntity> roster() {
         List<LivingEntity> actors = new ArrayList<>();
+        boolean natoAlive = false, edcAlive = false;
         for (Slot slot : slots) {
             Soldier bot = slot.soldier;
             if (bot != null && !bot.isAlive()) {
@@ -203,8 +232,15 @@ final class Battle {
                 slot.due = ticks + (slot.side == Side.NATO ? 80 : 140);
             }
             if (slot.soldier == null && ticks >= slot.due && round.winner() == null) spawn(slot);
-            if (slot.soldier != null) actors.add(slot.soldier);
+            if (slot.soldier != null && slot.soldier.isAlive()) {
+                actors.add(slot.soldier);
+                if (slot.side == Side.NATO) natoAlive = true;
+                else edcAlive = true;
+            }
         }
+        // Record actual recovery even when terrain or failed spawns delay it past the deadline.
+        if (lastAdvanceTick != 0 && rosterRestoredTick == 0 && natoAlive && edcAlive)
+            rosterRestoredTick = ticks;
         for (ServerPlayer p : level.players()) {
             if (team(p) != null && p.isAlive() && !p.isSpectator() && !p.isCreative()) actors.add(p);
         }
@@ -253,7 +289,13 @@ final class Battle {
     }
 
     void tick() {
-        if (closed || ++ticks % STEP != 0) return;
+        if (closed) return;
+        if (traceRespawnId != null && level.getServer().getTickCount() != traceRespawnTick) {
+            ServerPlayer current = level.getServer().getPlayerList().getPlayer(traceRespawnId);
+            traceRespawnId = null;
+            if (current != null) traceRespawn("next_tick", current, "observed");
+        }
+        if (++ticks % STEP != 0) return;
         arrows.removeIf(arrow -> {
             if (arrow.tickCount > 100) arrow.discard();
             return arrow.isRemoved();
@@ -269,6 +311,8 @@ final class Battle {
             int before = round.index();
             round.advance(nato, edc);
             if (round.index() != before) {
+                lastAdvanceTick = ticks;
+                rosterRestoredTick = 0;
                 release();
                 hold();
                 message("NATO secured the sector (+5 tickets). Next objective at " + front().center().toShortString()

@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from roster_evidence import valid_roster
 
 if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("Hosted Actions only")
@@ -50,7 +51,7 @@ checks = {
     "game mode": data["gameMode"] == mode,
     "completed": (data["end"] == "elapsed" and data["requestedSeconds"] == seconds
                   and data["seconds"] >= seconds and not data["paused"]),
-    "active battle": data["peakSoldiers"] > 0 and data["emptyPolls"] == 0,
+    "active battle": valid_roster(data),
     "timings": all(data[k] > 0 for k in ["ticks", "frames", "frameIntervalP95Ms", "tickP95Ms"]),
     "worker failures": data["failed"] == 0,
     "worker limits": (1 <= data["workers"] <= 4 if workers else data["workers"] == 0),

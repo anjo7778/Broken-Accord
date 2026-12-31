@@ -74,6 +74,9 @@ if (compatDir.isPresent()) {
     }
 }
 
+// Pure packaged-client telemetry is exercised by Jupiter, outside the playable jar.
+sourceSets.test.java.srcDir 'src/soak/java'
+
 repositories { mavenCentral() }
 dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'

@@ -27,6 +27,7 @@ JUNIT_MINIMUMS = {
     "infantry.SquadOrdersTest": 6,
     "client.editor.BattlefieldDraftTest": 10,
     "village.VillageBlueprintTest": 13,
+    "soak.SoakSessionTest": 4, "soak.SoakWindowsTest": 5,
     "equipment.KitCatalogTest": 11, "equipment.BlockoutTest": 4,
 }
 
@@ -94,6 +95,7 @@ def inspect_jar(project):
         for name in entries:
             require(not name.startswith(("org/brokenaccord/BattleGameTest",
                                          "org/brokenaccord/smoke/",
+                                         "org/brokenaccord/soak/",
                                          "org/brokenaccord/integration/",
                                          "dev/brokenaccord/performance/TargetingGameTests",
                                          "dev/brokenaccord/profile/",
@@ -181,7 +183,8 @@ def battle(suite, marker):
 
 
 def targeting(log, marker):
-    require("PASS targeting geometry," in log and "PASS indexed ranking," in log,
+    require("PASS targeting geometry," in log and "PASS indexed ranking," in log
+            and "PASS redeployment timing, identity, continuity and world recovery" in log,
             "Missing targetingCheck output")
     require("BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2" in log
             and "BA_VALIDATION passed " in log and re.search(r"\bBA_SYNC rounds=20\b", log),

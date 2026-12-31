@@ -13,6 +13,7 @@ final class Weapons {
     private Method operator, draw, shoot, bolt;
     private Object semi;
     private boolean ready;
+    private final boolean taczLoaded = ModList.get().isLoaded("tacz");
     final boolean ragdoll = ModList.get().isLoaded("activeragdoll");
     int shots, arrows, waits, resupplies, fallbacks;
 
@@ -20,7 +21,7 @@ final class Weapons {
 
     Weapons(net.minecraft.core.HolderLookup.Provider registries) {
         this.registries = registries;
-        if (!ModList.get().isLoaded("tacz")) return;
+        if (!taczLoaded) return;
         try {
             String api = "com.tacz.guns.api.";
             Class<?> g = Class.forName(api + "item.builder.GunItemBuilder");
@@ -81,6 +82,8 @@ final class Weapons {
                 soldier.arm(new ItemStack(Items.BOW), false);
             }
         }
+        // A failed setup or draw is a fallback even if this bot never gets a shot.
+        if (taczLoaded && !soldier.rifle) fallbacks++;
     }
 
     void fire(Soldier soldier, LivingEntity target) {
@@ -104,14 +107,16 @@ final class Weapons {
                         return;
                     }
                     case FALLBACK -> {
-                        fallbacks++;
                         BrokenAccord.LOG.warn("Switching soldier {} to bow after repeated TaCZ failure: {}",
                                 soldier.getUUID(), result);
                     }
                 }
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
         }
-        if (soldier.rifle) soldier.arm(new ItemStack(Items.BOW), false);
+        if (soldier.rifle) {
+            fallbacks++;
+            soldier.arm(new ItemStack(Items.BOW), false);
+        }
         soldier.arrow(target);
         arrows++;
     }

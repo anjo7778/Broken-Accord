@@ -45,7 +45,7 @@ public final class BrokenAccord {
         bus.addListener(this::stopServer);
     }
 
-    /** Read-only observation bridge. One snapshot per boundary of a hosted measurement. */
+    /** Immutable active-match snapshot. Post-tick observers use LOWEST priority to see this tick's changes. */
     public static Map<String, Long> profileCounters(ServerLevel level) {
         if (!level.getServer().isSameThread()) throw new IllegalStateException("Read battle counters on the server thread");
         Battle current = battle;
@@ -121,14 +121,32 @@ public final class BrokenAccord {
         if (battle == null || event.isEndConquered() || !(event.getEntity() instanceof ServerPlayer player)
                 || battle.team(player) == null || battle.round.winner() != null) return;
         menu.invalidate();
-        battle.rifleman.respawn(player.getUUID(), battle.level.getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY));
-        if (!battle.deploy(player)) {
+        // PlayerRespawnEvent fires inside PlayerList.respawn, before the connection has
+        // necessarily switched to the replacement. Queue behind the current packet task.
+        Battle match = battle;
+        match.traceRespawn("event", player, "queued");
+        var server = player.serverLevel().getServer();
+        boolean keep = match.level.getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY);
+        server.tell(new net.minecraft.server.TickTask(server.getTickCount(), () -> {
+            if (server.isPublished() || battle != match || match.closed || match.round.winner() != null
+                    || server.getPlayerList().getPlayer(player.getUUID()) != player || player.isRemoved()
+                    || !player.isAlive() || match.team(player) == null) return;
+            redeployAfterDeath(match, player, keep);
+        }));
+    }
+
+    private void redeployAfterDeath(Battle match, ServerPlayer player, boolean keep) {
+        menu.invalidate();
+        match.rifleman.respawn(player.getUUID(), keep);
+        boolean deployed = match.deploy(player);
+        match.traceRespawn("deferred", player, Boolean.toString(deployed));
+        if (!deployed) {
             player.sendSystemMessage(Component.literal("Check your dimension and spawn space. Use /ba deploy, then /ba supply if needed."));
             return;
         }
-        player.sendSystemMessage(Component.literal("Rejoined " + battle.team(player) + "."));
-        if (battle.rifleman.pending(player.getUUID()))
-            player.sendSystemMessage(Component.literal(battle.supply(player, false)));
+        player.sendSystemMessage(Component.literal("Rejoined " + match.team(player) + "."));
+        if (match.rifleman.pending(player.getUUID()))
+            player.sendSystemMessage(Component.literal(match.supply(player, false)));
     }
 
     private void logout(PlayerEvent.PlayerLoggedOutEvent event) {

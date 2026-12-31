@@ -17,6 +17,7 @@ COMBINED = (
 )
 LIVE = """PASS targeting geometry, lifecycle
 PASS indexed ranking, pressure
+PASS redeployment timing, identity, continuity and world recovery
 BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2
 BA_VALIDATION passed {}
 BA_SYNC rounds=20
@@ -93,6 +94,7 @@ class EvidenceTests(unittest.TestCase):
         verify.targeting(LIVE, ACTIVE)
         for log, marker in ((LIVE, "BA_TARGETING PASS mode=disabled workers=0"),
                             (LIVE.replace("invalidated=6", "invalidated=0"), ACTIVE),
+                            (LIVE.replace("PASS redeployment", "SKIP redeployment"), ACTIVE),
                             (LIVE.replace("BA_SYNC", "SKIPPED"), ACTIVE)):
             with self.assertRaises(ValueError):
                 verify.targeting(log, marker)
@@ -105,7 +107,7 @@ class EvidenceTests(unittest.TestCase):
                 cases = "".join(f'<testcase name="{i}" classname="org.brokenaccord.{cls}"/>'
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
-            self.assertGreaterEqual(sum(verify.junit(directory).values()), 83)
+            self.assertGreaterEqual(sum(verify.junit(directory).values()), 92)
             village = directory / "TEST-village.VillageBlueprintTest.xml"
             complete = village.read_text()
             village.write_text(complete.replace('name="12"', 'name="11"'))

@@ -145,6 +145,7 @@ public final class TargetingChecks {
         lifecycle();
         equivalence();
         ScaleChecks.run();
+        dev.brokenaccord.profile.RedeploymentChecks.run();
         System.out.println("PASS targeting geometry, lifecycle, bounds, thread ownership and oracle comparisons");
     }
 }

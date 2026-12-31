@@ -58,10 +58,15 @@ if (providers.gradleProperty('compatDir').isPresent()) {
         runtimeOnly fileTree(dir: providers.gradleProperty('compatDir').get(), include: '*.jar')
     }
 }
+// Compile only the pure roster observer alongside its fixtures. No game classes in targetingCheck.
+tasks.named('compileTestJava', JavaCompile) {
+    source file('src/profile/java/dev/brokenaccord/profile/RedeploymentTrace.java')
+}
 // Plain Java assertions are driven by targetingCheck, also when CI invokes test alone.
 test {
     dependsOn targetingCheck
-    exclude '**/TargetingChecks*.class', '**/TargetingBenchmark*.class', '**/ScaleChecks*.class'
+    exclude '**/TargetingChecks*.class', '**/TargetingBenchmark*.class', '**/ScaleChecks*.class',
+            '**/RedeploymentChecks*.class', '**/RedeploymentTrace*.class'
 }
 
 // Isolated development observer. It can run without the targeting provider in a client.

@@ -69,13 +69,21 @@ Each observer window starts just before a server tick and ends after a complete 
 
 The validated JSON contains a `battle` object of per-window deltas. Require `orders = fallbackScans + providerTargets`, with local acquisitions bounded by actual searches and provider orders bounded by applications. Records must show the expected active faction or spectator, no HUD-only watcher intervals and the configured bot count per side. Role counters are once-per-second observations. They do not prove uninterrupted role membership or camera following. The paired report retains the raw deltas for each of the twelve trials.
 
+## Sector redeployment
+
+The [first twelve-sector job](https://github.com/anjo7778/Broken-Accord/actions/runs/52926713567/job/163859467881) completed its 60-second window but recorded three empty world polls. It also observed three sector advances. The record lacks the tick evidence needed to link them, so it remains rejected.
+
+Preserve `emptyPolls` as the raw one-second count. The observer reads [Main's counters](API.md#requested-m3-observer-bridge-in-main) after each active tick. Between a witnessed one-sector advance and the scheduled redeployment, it also counts live built-in soldiers independently on every tick. The normal polls retain their original cadence. The first tick in that interval must be the real advance tick. All 20 consecutive ticks must be empty in both sources. At the deadline, Main must confirm at least one living bot on each side and the independent count must agree with the live slots.
+
+Only a completed transfer can contribute to `redeploymentPolls`. The remaining raw count is `unexpectedEmptyPolls` and must be zero. The report preserves `emptyPollTicks`, `rosterTrace` and each transfer's match, sectors, advance, deadline, actual recovery, empty tick count, polls and recovered roster sizes. The shared validator reconciles each tick with a unique interval in the same match, rejects overlapping or repeated transitions, rejects empty polls on the deadline and requires recovery before the window closes. No grace is given for a sample that starts or ends during a gap. A legacy sample lacking this evidence still requires zero empty polls. No tick, frame or stall is removed from timing statistics.
+
 ## Accounting for unfinished targeting work
 
 A completed batch awaiting collection counts as pending. A single active battle may have one pending batch at either edge. In a valid M3 sample with no worker failures, require `initialPending + accepted = completed + expired + finalPending`. A cancellation or counter reset can break this equality. Investigate it before using that trial. Compare pending batches separately from the queued tasks that have yet to start.
 
 The observer records the number of server ticks ending with queued work and the longest such streak, alongside the initial and final pending counts. Peaks include the sample boundaries. A streak can span different tasks. It does not measure how long a specific task waited. Review long streaks against expired batches, rejected submissions and frame times. Any observed queue above eight tasks per worker fails validation. A full single-battle trial also fails if more than one match has pending work.
 
-HQ can exercise the record and comparison scripts with `python3 performance/ci/test-profile.py` in a GitHub-hosted job before a graphical run. The script uses disposable synthetic fixtures for rejection paths, all twelve paired records, a repeated sample and a changed seed. Keep the three Python files together. This check does not start Minecraft or produce client measurements.
+The hosted Downloads job runs `python3 -B performance/ci/test-profile.py` with disposable synthetic fixtures for redeployment, rejection paths, all twelve paired records, a repeated sample and changed settings. Keep both validators, the fixture script and `roster_evidence.py` together. The Java targetingCheck task also exercises the observation logic with synthetic tick sequences. These checks do not launch a client or produce measurements.
 
 ## Matching the rendered workload
 

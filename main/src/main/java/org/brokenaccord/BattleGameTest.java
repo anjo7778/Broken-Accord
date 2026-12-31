@@ -39,7 +39,10 @@ public final class BattleGameTest {
         helper.assertTrue(BrokenAccord.lastRound(helper.getLevel()).isEmpty(), "Stale result at start");
         var opening = BrokenAccord.profileCounters(helper.getLevel());
         helper.assertTrue(opening.get("matchId") > 0 && opening.get("botsPerSide") == bots
-                && opening.get("orders") == 0, "Invalid initial battle counters");
+                && opening.get("orders") == 0 && opening.get("battleTick") == 0 && opening.get("sector") == 1
+                && opening.get("lastAdvanceTick") == 0 && opening.get("redeployDueTick") == 0
+                && opening.get("rosterRestoredTick") == 0 && opening.get("liveSoldiers") == 0,
+                "Invalid initial battle counters");
         helper.runAfterDelay(12, () -> {
             var live = BrokenAccord.profileCounters(helper.getLevel());
             helper.assertTrue(opening.get("matchId").equals(live.get("matchId"))
@@ -146,10 +149,24 @@ public final class BattleGameTest {
         helper.runAfterDelay(169, () -> {
             helper.assertTrue(match.round.index() == 1 && match.round.tickets() == 25
                     && match.round.progress() == 0 && match.round.seconds() == 30, "Wrong front transfer");
-            helper.assertTrue(BrokenAccord.profileCounters(level).get("matchId") == id, "ID changed at sector handoff");
+            var gap = BrokenAccord.profileCounters(level);
+            helper.assertTrue(gap.get("matchId") == id, "ID changed at sector handoff");
+            helper.assertTrue(gap.get("sector") == 2 && gap.get("lastAdvanceTick") > 0
+                    && gap.get("lastAdvanceTick") <= gap.get("battleTick")
+                    && gap.get("redeployDueTick") - gap.get("lastAdvanceTick") == 20
+                    && gap.get("battleTick") < gap.get("redeployDueTick")
+                    && gap.get("rosterRestoredTick") == 0 && gap.get("liveSoldiers") == 0,
+                    "Unaccounted sector transfer gap");
             assertClear(helper, first);
         });
-        helper.runAfterDelay(189, () -> place(helper, match, last, false));
+        helper.runAfterDelay(189, () -> {
+            var restored = BrokenAccord.profileCounters(level);
+            helper.assertTrue(restored.get("matchId") == id && restored.get("sector") == 2
+                    && restored.get("redeployDueTick") > 0 && restored.get("redeployDueTick") <= restored.get("battleTick")
+                    && restored.get("rosterRestoredTick").equals(restored.get("redeployDueTick"))
+                    && restored.get("liveSoldiers") == 6, "Late or incomplete roster after sector advance");
+            place(helper, match, last, false);
+        });
         helper.runAfterDelay(279, () -> {
             helper.assertTrue(match.round.winner() == Side.NATO && BrokenAccord.battle == null,
                     "Both sectors must be captured in order");

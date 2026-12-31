@@ -114,14 +114,17 @@ public final class IntegratedProfile {
         } else {
             s.consecutiveQueued = 0;
         }
+        int worldPoll = -1;
         if (now >= s.nextPoll) {
             s.nextPoll = now + 1_000_000_000L;
             var runtime = Runtime.getRuntime();
             s.heap = Math.max(s.heap, runtime.totalMemory() - runtime.freeMemory());
-            int count = s.soldiers();
-            s.peakSoldiers = Math.max(s.peakSoldiers, count);
-            if (count == 0) s.emptyPolls++;
+            worldPoll = s.soldiers();
+            s.peakSoldiers = Math.max(s.peakSoldiers, worldPoll);
+            if (worldPoll == 0) s.emptyPolls++;
         }
+        // LOWEST Post sees Main's completed tick. Keep the raw polling cadence unchanged.
+        if (s.roster.tracking()) s.roster.observe(s.readBattle(), worldPoll, s::soldiers);
         if (now - s.started >= SECONDS * 1_000_000_000L) finish(s, "elapsed");
     }
 
@@ -188,6 +191,7 @@ public final class IntegratedProfile {
         final ServerLevel level;
         Optional<java.time.Duration> initialCpu = Optional.empty();
         final Times ticks = new Times(), frames = new Times();
+        final RedeploymentTrace roster = new RedeploymentTrace();
         final Method query;
         final String variant, mode;
         private static final List<String> ORDER_KEYS = List.of("orders", "fallbackScans", "providerTargets",
@@ -235,6 +239,7 @@ public final class IntegratedProfile {
 
         void begin() {
             initialBattle = readBattle();
+            roster.begin(initialBattle);
             before = stats();
             observeBacklog(before);
             initialCpu = ProcessHandle.current().info().totalCpuDuration();
@@ -266,6 +271,7 @@ public final class IntegratedProfile {
                 if (first == null || last == null || first < 0 || last < first) return "invalid_counters";
                 delta.put(field, last - first);
             }
+            out.put("matchId", end.get("matchId"));
             out.put("botsPerSide", end.get("botsPerSide"));
             out.put("battle", delta);
             return "aligned";
@@ -371,6 +377,7 @@ public final class IntegratedProfile {
             out.put("sampledHeapBytes", heap);
             out.put("peakSoldiers", peakSoldiers);
             out.put("emptyPolls", emptyPolls);
+            roster.report(out, emptyPolls);
             observeBacklog(after);
             out.put("initialPending", before.getOrDefault("pending", 0L));
             out.put("finalPending", after.getOrDefault("pending", 0L));

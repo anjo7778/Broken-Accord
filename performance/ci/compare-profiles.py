@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from roster_evidence import valid_roster
 from pathlib import Path
 from statistics import median
 
@@ -33,7 +34,7 @@ for filename in sys.argv[1:]:
     lithium = variant in ("lithium", "both")
     if (data.get("battleWindow") != "aligned" or int(fixture["BOTS"]) != data["botsPerSide"]
             or data["requestedSeconds"] != 300 or data["seconds"] < 300 or data["end"] != "elapsed"
-            or data["displayChanged"] or data["paused"] or data["emptyPolls"] or data["failed"]
+            or data["displayChanged"] or data["paused"] or not valid_roster(data) or data["failed"]
             or data["targetOwner"] != "builtin" or data["peakSoldiers"] <= 0
             or any(data[k] != "absent" for k in ("sodium", "immediatelyfast", "entityculling", "ferritecore"))
             or data["targetingActivity"] != ("active" if workers else "absent")
@@ -60,6 +61,10 @@ for variant in variants:
         "medianOfP95Ms": {k: median(row[k] for row in rows) for k in metrics},
         "tickBudgetExceeded": any(row["tickP95Ms"] > 50 for row in rows),
         "processCpuSeconds": [row.get("processCpuSeconds") for row in rows],
+        "rosterEvidence": [{k: row.get(k) for k in ("sampleId", "matchId", "rosterTrace",
+                            "startBattleTick", "endBattleTick", "startSector", "endSector",
+                            "emptyPolls", "emptyPollTicks", "redeploymentPolls",
+                            "unexpectedEmptyPolls", "redeployments")} for row in rows],
         "medianOnePercentLowFps": median(row["onePercentLowFps"] for row in rows),
         "runs": [{k: row[k] for k in (*metrics, "run", "attempt", "ticks", "frames", "peakSoldiers",
                  "sampleId", "onePercentLowFps", "tickP50Ms", "tickP99Ms", "frameIntervalP50Ms",
