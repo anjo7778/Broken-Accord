@@ -28,6 +28,7 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.common.NeoForge;
@@ -46,6 +47,7 @@ public final class HostedMatchPause {
             int progress, String status, int shots, int spawns, int deaths, int replacements,
             Map<String, Long> counters, Body player, Kit kit, Map<UUID, Body> soldiers) {}
     private record Sample(long nanos, State state) {}
+    private record Feet(long nanos, int tick, Vec3 position, Vec3 motion, float hp, float forward, float left) {}
     private record Render(int number, long nanos, String tag, BattleMenu.Objective objective) {}
 
     private final long start = System.nanoTime();
@@ -72,6 +74,7 @@ public final class HostedMatchPause {
     private volatile RuntimeException failure;
     private volatile boolean closed, ending, cleaned;
     private volatile long resumeRequest;
+    private volatile Feet atEscape, clientPre, clientPost;
 
     // Client thread only.
     private Phase phase = Phase.DEPLOY;
@@ -219,11 +222,114 @@ public final class HostedMatchPause {
                 + " y=" + s.player.position.y + " z=" + s.player.position.z + " reserve=" + s.kit.reserve;
     }
 
+    // Record both ends of the first unpaused client tick. Server Pre can precede
+    // either callback. Never read LocalPlayer fields from the server thread.
+    private Feet feet() {
+        return new Feet(now(), local.tickCount, local.position(), local.getDeltaMovement(),
+                local.getHealth(), local.input.forwardImpulse, local.input.leftImpulse);
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void clientBefore(ClientTickEvent.Pre event) {
+        if (phase == Phase.RUN && !closed && !client.isPaused() && clientPre == null) clientPre = feet();
+    }
+
+    private static String xyz(Vec3 p) {
+        return p.x + "," + p.y + "," + p.z;
+    }
+
+    private static String position(Feet f) {
+        if (f == null) return "unobserved";
+        return f.nanos / 1000 + "," + f.tick + "," + xyz(f.position) + "," + xyz(f.motion)
+                + "," + f.hp + "," + f.forward + "," + f.left;
+    }
+
+    private static String values(Body b) {
+        return b == null ? "missing" : b.id + "," + b.side + "," + b.health + "," + xyz(b.position);
+    }
+
+    private static String difference(Body expected, Body actual) {
+        String pair = "expected=" + values(expected) + " actual=" + values(actual);
+        if (expected == null || actual == null) return pair;
+        return pair + " deltaHp=" + (actual.health - expected.health)
+                + " deltaFeet=" + xyz(actual.position.subtract(expected.position));
+    }
+
+    private static void diff(StringBuilder changes, String name, Object expected, Object actual) {
+        if (!java.util.Objects.equals(expected, actual))
+            changes.append(' ').append(name).append('=').append(expected).append("->").append(actual);
+    }
+
+    // Failure-only, still inside the first Pre event. Read raw data even if an
+    // ownership, inventory or roster guard rejected the normal state() snapshot.
+    private void explainPre(long at, Feet pre, Feet post) {
+        State b = frozen.state;
+        var round = battle.round;
+        var c = battle.profileCounters();
+        var p = server.getPlayerList().getPlayer(owner);
+        Body player = p == null ? null : actor(p, battle.team(p));
+        int shots = mods ? battle.weapons.shots : battle.weapons.arrows;
+        int tick = server.getTickCount();
+        long world = battle.level.getGameTime();
+        log("PRE_ACTUAL", "us=" + at / 1000 + " requestUs=" + resumeRequest / 1000
+                + " paused=" + server.isPaused() + " sameBattle=" + (battle == BrokenAccord.battle)
+                + " expectedTick=" + (b.tick + 1) + " expectedWorld=" + b.world + " expectedBattle=" + b.matchTick
+                + " sameBody=" + (p == body) + " tick=" + tick + " world=" + world + " battle=" + c.get("battleTick")
+                + " sector=" + (round.index() + 1) + " seconds=" + round.seconds() + " tickets=" + round.tickets()
+                + " progress=" + round.progress() + " state=" + round.state().replace(' ', '_') + " shots=" + shots
+                + " spawns=" + battle.spawns + " deaths=" + battle.deaths + " replacements=" + battle.replacements);
+        log("PRE_OWNER", difference(b.player, player) + " motion=" + (p == null ? "missing" : xyz(p.getDeltaMovement()))
+                + " escape=" + position(atEscape) + " clientPre=" + position(pre) + " clientPost=" + position(post));
+        StringBuilder items = new StringBuilder();
+        if (p != null) {
+            var inv = p.getInventory();
+            for (int i = 0; i < inv.getContainerSize(); i++) {
+                var stack = inv.getItem(i);
+                if (!stack.isEmpty()) items.append(" slot").append(i).append('=')
+                        .append(BuiltInRegistries.ITEM.getKey(stack.getItem())).append(',').append(stack.getCount());
+            }
+        }
+        log("PRE_KIT", "expectedWeapon=" + b.kit.weapon + " expectedSupply=" + b.kit.supply
+                + " expectedReserve=" + b.kit.reserve + " selected=" + (p == null ? -1 : p.getInventory().selected)
+                + " using=" + (p != null && p.isUsingItem()) + items);
+        StringBuilder delta = new StringBuilder();
+        diff(delta, "tick", b.tick + 1, tick);
+        diff(delta, "world", b.world, world);
+        diff(delta, "sector", b.sector, round.index() + 1);
+        diff(delta, "seconds", b.seconds, round.seconds());
+        diff(delta, "tickets", b.tickets, round.tickets());
+        diff(delta, "progress", b.progress, round.progress());
+        diff(delta, "state", b.status.replace(' ', '_'), round.state().replace(' ', '_'));
+        diff(delta, "shots", b.shots, shots);
+        diff(delta, "spawns", b.spawns, battle.spawns);
+        diff(delta, "deaths", b.deaths, battle.deaths);
+        diff(delta, "replacements", b.replacements, battle.replacements);
+        var keys = new java.util.TreeSet<>(b.counters.keySet());
+        keys.addAll(c.keySet());
+        for (String key : keys) diff(delta, "counter." + key, b.counters.get(key), c.get(key));
+        log("PRE_DIFF", "clockOrCountersChanged=" + !delta.isEmpty()
+                + " playerChanged=" + !b.player.equals(player) + delta);
+        Map<UUID, Body> current = new HashMap<>();
+        for (var e : battle.level.getAllEntities())
+            if (e instanceof Soldier s && s.isAlive()) current.put(s.getUUID(), actor(s, s.side));
+        var ids = new java.util.TreeSet<>(b.soldiers.keySet());
+        ids.addAll(current.keySet());
+        int changed = 0;
+        for (UUID id : ids) {
+            Body before = b.soldiers.get(id), after = current.get(id);
+            if (!java.util.Objects.equals(before, after))
+                log("PRE_ACTOR", "index=" + (++changed) + " " + difference(before, after));
+        }
+        log("PRE_ROSTER", "expected=" + b.soldiers.size() + " actual=" + current.size() + " changed=" + changed);
+    }
+
     // NeoForge increments the server tick immediately before Pre. Compare the actual
     // bodies before the world can move a soldier or apply a legitimate incoming hit.
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void before(ServerTickEvent.Pre e) {
         if (e.getServer() != server || closed || failure != null || frozen == null || inPlace) return;
+        long at = now();
+        Feet pre = clientPre, post = clientPost;
         try {
             check(resumeRequest > 0 && !server.isPaused(), "server advanced during pause");
             State s = state();
@@ -236,6 +342,11 @@ public final class HostedMatchPause {
             inPlace = true;
             log("IN_PLACE", describe(new Sample(now(), s)));
         } catch (RuntimeException ex) {
+            try {
+                explainPre(at, pre, post);
+            } catch (RuntimeException diagnostic) {
+                ex.addSuppressed(diagnostic);
+            }
             failure = ex;
         }
     }
@@ -398,14 +509,19 @@ public final class HostedMatchPause {
         long window = client.getWindow().getWindow();
         int scan = GLFW.glfwGetKeyScancode(key);
         check(window != 0 && scan >= 0 && client.isSameThread(), "window or key");
+        Feet input = feet();
         long at = now();
-        if (action.equals("RESUME")) resumeRequest = at;
+        if (action.equals("RESUME")) {
+            atEscape = input;
+            resumeRequest = at;
+        }
         try {
             client.keyboardHandler.keyPress(window, key, scan, GLFW.GLFW_PRESS, 0);
         } finally {
             client.keyboardHandler.keyPress(window, key, scan, GLFW.GLFW_RELEASE, 0);
         }
-        log("KEY", "action=" + action + " synthetic=true pressUs=" + at / 1000 + " releaseUs=" + now() / 1000);
+        log("KEY", "action=" + action + " synthetic=true pressUs=" + at / 1000 + " releaseUs=" + now() / 1000
+                + " client=" + position(input));
     }
 
     private void neutral() {
@@ -449,7 +565,13 @@ public final class HostedMatchPause {
     }
 
     public boolean tick(Minecraft mc) {
-        if (failure != null) throw failure;
+        if (phase == Phase.RUN && !mc.isPaused() && clientPost == null) clientPost = feet();
+        if (failure != null) {
+            if (phase == Phase.RUN)
+                log("PRE_CLIENT", "escape=" + position(atEscape) + " clientPre=" + position(clientPre)
+                        + " clientPost=" + position(clientPost));
+            throw failure;
+        }
         check(!closed && mc == client && mc.isSameThread() && mc.getSingleplayerServer() == server
                 && mc.player == local && mc.level == level && local.isAlive() && !local.isSpectator()
                 && !local.isCreative() && frame == null && now() < 60_000_000_000L, "client, life or timeout " + phase);
@@ -486,7 +608,8 @@ public final class HostedMatchPause {
                 check(mc.screen == null, "unexpected screen on resume");
                 if (!mc.isPaused() && ++neutralTicks == 1)
                     log("INPUT", "us=" + now() / 1000 + " first=true neutral=true forwardPress="
-                            + forwardDown + " forwardRelease=" + forwardUp);
+                            + forwardDown + " forwardRelease=" + forwardUp + " clientPre=" + position(clientPre)
+                            + " clientPost=" + position(clientPost));
                 if (world() && neutralTicks >= 2 && capture("RESUMED")) phase = Phase.END;
             }
             case END -> {
