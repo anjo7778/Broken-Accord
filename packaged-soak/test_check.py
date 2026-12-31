@@ -50,6 +50,9 @@ class AuditTest(unittest.TestCase):
             audit(f"result ticks={duration*20} winner=NATO shots=20 arrows=0 combat={int(match == 2)} roster=0")
             lines.append(f"BA_SOAK_RESULT match={match} winner=NATO activeMs={match*duration*1000} "
                          f"combatDeaths={int(match >= 2)}")
+            if match == 1:
+                audit("walk start=12 release=20 serverHeld=8 tail=6 clientSouth=1000 serverSouth=1000 "
+                      "forward=15 blocked=0 callbacks=16 clientCm=154 serverCm=155 steps=9 settled=1")
             motion = "held=16 moving=9 cm=155" if match == 1 else "held=0 moving=0 cm=0"
             audit(f"clean {motion} pending=0 keys=0")
             reopen = match == (1 if short else 3)
@@ -111,6 +114,20 @@ class AuditTest(unittest.TestCase):
                 self.assertIn(old, text)
                 with self.assertRaises(ValueError):
                     self.read(text.replace(old, new, 1))
+
+    def test_walk_is_bound_to_both_clocks_and_release(self):
+        text = self.fixture()
+        delayed = text.replace("release=20 serverHeld=8 tail=6", "release=12 serverHeld=0 tail=12")
+        self.assertEqual(self.read(delayed)["walkCm"], 155)
+        extended = text.replace("callbacks=16", "callbacks=24").replace("held=16", "held=24")
+        self.assertEqual(self.read(extended)["walkCm"], 155)
+        for old, new in (("release=20", "release=21"), ("tail=6", "tail=21"),
+                         ("serverSouth=1000", "serverSouth=0"), ("forward=15", "forward=0"),
+                         ("clientCm=154", "clientCm=0"), ("serverCm=155", "serverCm=39"),
+                         ("steps=9", "steps=1"), ("moving=9", "moving=8"),
+                         ("callbacks=16", "callbacks=17"), ("settled=1", "settled=0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.read(text.replace(old, new, 1))
 
     def test_missing_observation_and_late_error(self):
         text = self.fixture()

@@ -2,7 +2,10 @@ package org.brokenaccord.soak;
 
 import java.util.Map;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.phys.Vec3;
 import org.brokenaccord.BattleMenu.*;
 import org.brokenaccord.BrokenAccord.RoundSummary;
 import org.brokenaccord.client.BattleClient;
@@ -12,8 +15,15 @@ public final class PlayAudit {
     private long match, tick;
     private Role role;
     private boolean active, cleaned = true, first, observedClient, pressing;
-    private int heldTicks, movingTicks;
-    private double previousZ, startZ, distance;
+    private int heldTicks, movingTicks, forwardTicks, blockedTicks, serverHeld, afterRelease;
+    private long pressTick, releaseTick, readyTick;
+    private int clientHeading, serverHeading;
+    private boolean grounded, clientStopped, settled;
+    // The client and server compare identities only. Neither dereferences the other thread's player.
+    private LocalPlayer clientLife;
+    private ServerPlayer serverLife;
+    private Vec3 serverPos, clientPos;
+    private double serverStart, clientStart, distance, clientDistance;
 
     public synchronized void start(long id, View view, Map<String, Long> counters) {
         require(cleaned && !active && !pressing && counters.get("matchId") == id
@@ -37,15 +47,7 @@ public final class PlayAudit {
     public synchronized void tick(Map<String, Long> counters, View view, ServerPlayer player) {
         require(active && counters.get("matchId") == match && counters.get("battleTick") == ++tick,
                 "missed battle tick");
-        // The first deployment faces south. Exclude teleport jumps, death and respawn.
-        double z = player.getZ();
-        if (pressing && player.isAlive() && !player.isSpectator() && !player.isCreative()) {
-            double dz = z - previousZ;
-            require(Math.abs(dz) < 1, "movement discontinuity");
-            if (dz > 0.02) movingTicks++;
-            distance = Math.max(distance, z - startZ);
-        }
-        previousZ = z;
+        if (first && !settled) observeWalk(player);
         if (tick % 20 != 0) return;
         require(view != null && view.stage() == Stage.ACTIVE && view.role() == role
                 && view.objective() != null && view.objective().sector() == counters.get("sector")
@@ -55,6 +57,33 @@ public final class PlayAudit {
                 + " seconds=" + front.seconds() + " points=" + Math.round(front.progress() * 12)
                 + " live=" + counters.get("liveSoldiers") + " orders=" + counters.get("orders")
                 + " deaths=" + counters.get("soldierDeaths") + " provider=" + counters.get("providerTargets"));
+    }
+
+    private void observeWalk(ServerPlayer player) {
+        boolean survival = player.isAlive() && !player.isPassenger()
+                && player.gameMode.getGameModeForPlayer() == GameType.SURVIVAL;
+        Vec3 pos = player.position();
+        if (pressTick == 0) {
+            serverLife = player;
+            grounded = survival && player.onGround();
+            serverHeading = (int) Math.round(1000 * player.getLookAngle().z);
+        } else {
+            require(survival && player == serverLife && pos.distanceToSqr(serverPos) < 1,
+                    "server walk interrupted");
+            if (pos.z - serverPos.z > 0.02) movingTicks++;
+            distance = pos.z - serverStart;
+            if (pressing) {
+                serverHeld++;
+                require(serverHeld <= 60, "forward server timeout");
+            } else {
+                // Position packets can arrive after the client has already released the key.
+                afterRelease++;
+                settled = clientStopped && Math.abs(pos.z - serverPos.z) < 0.01
+                        && Math.abs(distance - clientDistance) <= 0.15;
+                require(settled || afterRelease < 20, "walk did not settle");
+            }
+        }
+        serverPos = pos;
     }
 
     public synchronized void finish(RoundSummary row, Map<String, Long> counters) {
@@ -73,36 +102,76 @@ public final class PlayAudit {
             require(idle(mc), "stale client input");
             observedClient = true;
         }
-        if (!first || heldTicks >= 16) return;
+        if (!first || settled) return;
         var p = mc.player;
-        if (mc.screen != null || mc.getOverlay() != null || p == null || !p.isAlive()
-                || p.isSpectator() || p.isCreative() || mc.isPaused()) {
-            release(mc);
-            return;
-        }
-        if (!pressing) {
-            if (heldTicks != 0 || tick < 2 || !p.onGround() || Math.abs(p.getZ() - previousZ) > 0.5) return;
-            startZ = previousZ;
+        boolean ready = mc.screen == null && mc.getOverlay() == null && p != null && p.isAlive()
+                && !p.isSpectator() && !p.isCreative() && !p.isPassenger() && !mc.isPaused();
+        if (pressTick == 0) {
+            require(tick < 200, "walk readiness timeout");
+            if (!ready || tick < 10 || !grounded || !p.onGround() || serverHeading < 990
+                    || p.getLookAngle().z < 0.99 || p.position().distanceToSqr(serverPos) >= 0.01) {
+                readyTick = 0;
+                return;
+            }
+            // A burst of client callbacks during loading cannot establish paired readiness.
+            if (readyTick == 0) readyTick = tick;
+            if (tick == readyTick) return;
+            require(idle(mc), "input before walk");
+            clientLife = p;
+            clientHeading = (int) Math.round(1000 * p.getLookAngle().z);
+            clientPos = p.position();
+            clientStart = clientPos.z;
+            serverStart = serverPos.z;
+            pressTick = tick;
             pressing = true;
             mc.options.keyUp.setDown(true);
+            return;
         }
-        require(mc.options.keyUp.isDown(), "lost forward input");
-        if (++heldTicks == 16) release(mc);
+        require(ready && p == clientLife && p.position().distanceToSqr(clientPos) < 1,
+                "client walk interrupted");
+        double dz = p.getZ() - clientPos.z;
+        clientPos = p.position();
+        clientDistance = clientPos.z - clientStart;
+        if (pressing) {
+            require(mc.options.keyUp.isDown(), "lost forward input");
+            heldTicks++;
+            if (p.input.forwardImpulse > 0) forwardTicks++;
+            if (p.horizontalCollision) blockedTicks++;
+            if (heldTicks >= 60 || clientDistance >= 4
+                    || heldTicks >= 16 && clientDistance >= 0.4 && movingTicks >= 2 && distance >= 0.4)
+                release(mc);
+        } else {
+            require(!mc.options.keyUp.isDown(), "forward key reactivated");
+            clientStopped = p.input.forwardImpulse == 0 && Math.abs(dz) < 0.01;
+        }
     }
 
     public synchronized void release(Minecraft mc) {
         if (pressing) {
             mc.options.keyUp.setDown(false);
+            releaseTick = tick;
             pressing = false;
         }
     }
 
     public synchronized void clean(Minecraft mc) {
+        if (first) walkReport();
         require(!active && !cleaned && observedClient && !pressing && idle(mc), "client cleanup");
         int cm = (int) Math.round(distance * 100);
         log("clean held=" + heldTicks + " moving=" + movingTicks + " cm=" + cm + " pending=0 keys=0");
-        require(!first || heldTicks == 16 && movingTicks >= 2 && cm >= 40, "unobserved forward walk");
+        require(!first || settled && heldTicks >= 16 && forwardTicks >= 2 && movingTicks >= 2
+                && clientDistance >= 0.4 && distance >= 0.4, "unobserved forward walk");
+        clientLife = null;
+        serverLife = null;
         cleaned = true;
+    }
+
+    private void walkReport() {
+        log("walk start=" + pressTick + " release=" + releaseTick + " serverHeld=" + serverHeld
+                + " tail=" + afterRelease + " clientSouth=" + clientHeading + " serverSouth=" + serverHeading
+                + " forward=" + forwardTicks + " blocked=" + blockedTicks + " callbacks=" + heldTicks
+                + " clientCm=" + Math.round(clientDistance * 100) + " serverCm=" + Math.round(distance * 100)
+                + " steps=" + movingTicks + " settled=" + (settled ? 1 : 0));
     }
 
     private static boolean idle(Minecraft mc) {
@@ -119,6 +188,7 @@ public final class PlayAudit {
 
     private void require(boolean ok, String reason) {
         if (!ok) {
+            if (first && !settled) walkReport();
             log("failure reason=" + reason.replace(' ', '_'));
             throw new IllegalStateException(reason);
         }

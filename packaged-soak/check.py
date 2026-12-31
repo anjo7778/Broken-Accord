@@ -63,6 +63,20 @@ def play(steps, match, ticks):
     return sector, points, spent, deaths, provider, peak
 
 
+def check_walk(steps, match, ticks):
+    row = steps.audit("walk", match, "start release serverHeld tail clientSouth serverSouth "
+                      "forward blocked callbacks clientCm serverCm steps settled")
+    require(10 < row["start"] < 200 and 0 <= row["release"] - row["start"] == row["serverHeld"] <= 60
+            and 1 <= row["tail"] <= 20 and row["release"] + row["tail"] < ticks, "walk window")
+    require(990 <= row["clientSouth"] <= 1000 and 990 <= row["serverSouth"] <= 1000
+            and 16 <= row["callbacks"] <= 60 and 2 <= row["forward"] <= row["callbacks"]
+            and row["blocked"] <= row["callbacks"], "walk input")
+    require(2 <= row["steps"] <= row["serverHeld"] + row["tail"] and row["settled"] == 1
+            and min(row["clientCm"], row["serverCm"]) >= 40
+            and abs(row["serverCm"] - row["clientCm"]) <= 15, "walk displacement")
+    return row
+
+
 def check(mode, out, records, env):
     gate.hosted(env)
     short = mode == "preflight"
@@ -136,10 +150,13 @@ def check(mode, out, records, env):
         spent += cost
         advances += sector - 1
         steps.expect(f"RESULT match={match} winner={winner} activeMs={active} combatDeaths={combat}")
+        if index == 1:
+            motion = check_walk(steps, match, ticks)
         clean = steps.audit("clean", match, "held moving cm pending keys")
         require(clean["pending"] == clean["keys"] == 0, "stale input")
         if index == 1:
-            require(clean["held"] == 16 and clean["moving"] >= 2 and clean["cm"] >= 40, "no walk")
+            require(clean["held"] == motion["callbacks"] and clean["moving"] == motion["steps"]
+                    and clean["cm"] == motion["serverCm"], "walk cleanup mismatch")
             walk = clean["cm"]
         else:
             require(clean["held"] == clean["moving"] == clean["cm"] == 0, "replayed movement")
