@@ -58,6 +58,9 @@ final class Battle {
         int waits, clears, rechecks, rifleChecks, bowChecks;
         final EnumMap<Sampling.Issue, Integer> refusals = new EnumMap<>(Sampling.Issue.class);
         LaneDecision last;
+        // Only the controlled bow comparison opts into this second check.
+        boolean guardExpandedBow, checkedFirstStep;
+        LaneDecision unextended;
     }
     final Set<Arrow> arrows = new HashSet<>();
     final Map<UUID, Side> players = new HashMap<>();
@@ -383,6 +386,16 @@ final class Battle {
         if (rifle) lanes.rifleChecks++;
         else lanes.bowChecks++;
         lanes.last = sample.check(level.getGameTime());
+        if (!rifle && lanes.guardExpandedBow) {
+            lanes.unextended = lanes.last;
+            // Vanilla arrow muzzle, also measured at frame zero by the hosted trial.
+            lanes.checkedFirstStep = lanes.last.mayFire() && target.getBoundingBox().inflate(0.3)
+                    .contains(shooter.getX(), shooter.getEyeY() - 0.1, shooter.getZ());
+            if (lanes.checkedFirstStep) {
+                sample = FriendlyLaneSampler.bowFirstStep(roster, snapshots::get, aim);
+                lanes.last = sample.check(level.getGameTime());
+            }
+        }
         if (shotProbe != null) shotProbe.sampled(shooter, sample, lanes.last, System.nanoTime() - start);
         switch (lanes.last.action()) {
             case CLEAR -> lanes.clears++;

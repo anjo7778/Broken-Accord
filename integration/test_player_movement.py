@@ -41,7 +41,9 @@ class MovementEvidence(unittest.TestCase):
         self.end = "BA_CLIENT MOVEMENT END profile=base cleaned=true\n"
         self.actions = ("BA_CLIENT MOVEMENT ACTIONS leftDelta=0.0 rightDelta=0.0 opposingRoll=false "
                         "ctrlLow=false ctrlTravel=false cLow=true cTravel=true visual=REVIEW_REQUIRED\n")
-        self.binding = "BA_CLIENT MOVEMENT C_BINDINGS keys=[key.tacz.crawl.desc]\n"
+        self.defaults = "BA_CLIENT MOVEMENT C_BINDINGS keys=[key.saveToolbarActivator, key.tacz.crawl.desc]\n"
+        self.effective = "BA_CLIENT MOVEMENT C_EFFECTIVE keys=[key.tacz.crawl.desc]\n"
+        self.binding = self.defaults + self.effective
         self.first = self.trial("first", 480, 500, 520, 540)
         self.second = self.trial("second", 2160, 2240, 2320, 2480)
         self.rows[5] += self.first
@@ -80,6 +82,15 @@ class MovementEvidence(unittest.TestCase):
             self.assertEqual([f["file"] for f in frames], self.names)
             self.assertEqual([f["phase"] for f in frames], PHASES)
             self.assertEqual(frames[0]["sha256"], hashlib.sha256(self.png).hexdigest())
+
+    def test_default_and_effective_c_mappings(self):
+        for bad in (self.defaults, self.effective, self.effective + self.defaults,
+                    self.binding + self.effective, self.defaults + self.binding,
+                    self.binding.replace("key.saveToolbarActivator, ", ""),
+                    self.binding.replace("key.saveToolbarActivator", "unknown"),
+                    self.binding.replace("C_EFFECTIVE keys=[", "C_EFFECTIVE keys=[key.saveToolbarActivator, ")):
+            with self.subTest(binding=bad), self.assertRaises(ValueError):
+                self.read(self.text.replace(self.binding, bad))
 
     def test_native_delivery_and_order(self):
         absent = "BA_CLIENT MOVEMENT UNSUPPORTED binding=key.tacz_lean_crawl.prone reason=absent\n"

@@ -28,7 +28,7 @@ rc=0
 ) 2>&1 | tee "$BA_LANE_HOME/launch.log" | awk '
   match($0, /BA_LANE (START|HOLD|PASS|INCOMPLETE) [A-Za-z0-9_=. ]+$/) {print substr($0,RSTART); fflush()}
   match($0, /BA_LANE_PAIR (START|HOLD|RECHECK|REPLACED|RESULT|CLEAN|DELAY|CONTACT|UNKNOWN|AUDIT) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
-  match($0, /BA_BOW (START|DECISION|RAY|IMPACT|FRAME|CONTACT|SHOT|PASS) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
+  match($0, /BA_BOW (START|HOLD|DECISION|RAY|IMPACT|FRAME|CONTACT|SHOT|PASS) [A-Za-z0-9_= ,-]+$/) {print substr($0,RSTART); fflush()}
   /All 6 required tests passed/ {print "BA_LANE TESTS count=6"}
   /All 7 required tests passed/ {print "BA_LANE TESTS count=7"}
   /^BA_GAME_TEST PASS / {print "BA_LANE BASELINE bots"}
@@ -113,9 +113,20 @@ if bow:
     arrows = set()
     for seq in range(1, 17):
         arm = (seq - 1) % 2
+        if arm == 0:
+            hold = take("HOLD", seq)
+            if not (hold["original"] == "CLEAR" and hold["firstStep"] == "true" and hold["action"] == "WAIT"
+                    and hold["reason"] in ("FRIENDLY_IN_LANE", "FRIENDLY_CROSSING")
+                    and hold["blocker"] == opening["ally"] and hold["shooter"] == "0,0,0"
+                    and hold["target"] == "93,0,-535" and hold["ally"] == "77,0,-1819"
+                    and int(hold["arrows"]) == seq - 1):
+                raise SystemExit("Missing near hold against actual ally")
         d = take("DECISION", seq)
+        if not (d["original"] == "CLEAR" and d["firstStep"] == ("true", "false")[arm]
+                and int(d["delay"]) == (5, 0)[arm] and (arm == 1 or int(d["tick"]) == int(hold["tick"]) + 5)):
+            raise SystemExit("Unexpected first-step selection or hold duration")
         if not (d["action"] == "CLEAR" and d["reason"] == "LANE_CLEAR" and d["shooter"] == "0,0,0"
-                and d["ally"] == "77,0,-1819" and d["target"] == ("93,0,-535", "171,0,-985")[arm]):
+                and d["ally"] == ("1577,0,-1819", "77,0,-1819")[arm] and d["target"] == ("93,0,-535", "171,0,-985")[arm]):
             raise SystemExit("Missing exact bow geometry")
         ray = take("RAY", seq)
         check_hit(ray, ("MISS",))
@@ -134,6 +145,8 @@ if bow:
                             or hit["canceled"] not in ("true", "false")):
                         raise SystemExit("Impact outside bow flight")
                     check_hit(hit, ("BLOCK", "ENTITY"))
+                    if hit.get("entity") == opening["ally"]:
+                        raise SystemExit("First-step guard released into ally")
                     continue
                 c = take("CONTACT", seq)
                 if not age or removed or int(c["age"]) != age or c["id"] != arrow:
@@ -164,11 +177,14 @@ if bow:
         if not (end["id"] == arrow and end["frames"] == "6" and int(end["contacts"]) == contacts
                 and int(end["enemy"]) == enemy and (int(end["damageMilli"]) > 0) == (enemy > 0)):
             raise SystemExit("Bow outcome mismatch")
+        if contacts or (arm == 1 and not (enemy == 1 and int(end["damageMilli"]) > 0 and removed)):
+            raise SystemExit("Friendly damage attempt or missing far target hit")
         counts[arm][0] += contacts
         counts[arm][1] += enemy
         counts[arm][2] += int(enemy > 0)
     finish = take("PASS")
     if not (finish["match"] == opening["match"] and finish["samples"] == "16" and finish["clearRays"] == "16" and not data
+            and finish["holds"] == finish["retried"] == "8"
             and finish["failures"] == "0" and finish["cleaned"] == "true"
             and [int(finish[k]) for k in ("contacts", "enemy", "damaging")] == list(map(sum, zip(*counts)))):
         raise SystemExit("Bow comparison totals or cleanup failed")

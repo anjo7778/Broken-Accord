@@ -24,6 +24,9 @@ import org.brokenaccord.lanesampling.Sampling.Issue;
 public final class FriendlyLaneSampler {
     /** A vanilla arrow starts this far below its owner's eye. */
     private static final double ARROW_BELOW_EYE = 0.1;
+    // Keep equal to Soldier.arrow and the private values in ShotSegment.
+    private static final double BOW_LIFT = 0.12;
+    private static final double BOW_SPEED = 1.9;
 
     private FriendlyLaneSampler() {}
 
@@ -39,8 +42,36 @@ public final class FriendlyLaneSampler {
 
     /** Lane from the arrow's launch point, for the bow only. Parameters as for {@link #rifle}. */
     public static Sampling bow(LaneRoster roster, Function<UUID, AllySnapshot> snapshots, Point3 aim) {
-        return sample(roster, snapshots, eye -> ShotSegment.bow(
-                eye == null ? null : new Point3(eye.x(), eye.y() - ARROW_BELOW_EYE, eye.z()), aim));
+        return sample(roster, snapshots, eye -> ShotSegment.bow(arrowStart(eye), aim));
+    }
+
+    /**
+     * Bow lane for a point-blank target, which a new arrow can pass during its first tick. If that tick ends
+     * beyond the aim point, the lane runs to the end of it. Otherwise this is the same as {@link #bow}.
+     *
+     * <p>Use it only when the arrow starts inside the target's hitbox inflated by 0.3. A target further away
+     * normally stops the arrow, so the longer lane would hold fire for no reason.
+     */
+    public static Sampling bowFirstStep(LaneRoster roster, Function<UUID, AllySnapshot> snapshots, Point3 aim) {
+        return sample(roster, snapshots, eye -> throughFirstStep(ShotSegment.bow(arrowStart(eye), aim)));
+    }
+
+    private static Point3 arrowStart(Point3 eye) {
+        return eye == null ? null : new Point3(eye.x(), eye.y() - ARROW_BELOW_EYE, eye.z());
+    }
+
+    private static ShotSegment throughFirstStep(ShotSegment shot) {
+        // Whole ticks until the arrow is level with the aim point. NaN marks a shot the guard will reject.
+        if (shot.flightTicks() != 1) return shot;
+        Point3 start = shot.start(), aim = shot.end();
+        double x = aim.x() - start.x(), z = aim.z() - start.z();
+        double lift = Math.hypot(x, z) * BOW_LIFT;
+        double y = aim.y() - start.y() + lift;
+        double scale = BOW_SPEED / Math.sqrt(x * x + y * y + z * z);
+        Point3 end = new Point3(start.x() + x * scale, start.y() + y * scale, start.z() + z * scale);
+        // The lane now follows the launch direction, so lift is already in it and nothing rises above it.
+        // The line to the aim point runs below it by at most the lift.
+        return new ShotSegment(start, end, shot.flightTicks(), shot.margin(), shot.spreadPerBlock(), 0, lift);
     }
 
     private static Sampling sample(LaneRoster roster, Function<UUID, AllySnapshot> snapshots,

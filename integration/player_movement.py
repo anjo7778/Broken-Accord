@@ -63,7 +63,7 @@ def review(folder, profile):
     seen = set()
     observed = ended = False
     actions = None
-    bound = unsupported = False
+    defaults = bound = unsupported = False
     trials = []
     captures = []
     for line in (folder / "steps.log").read_text(encoding="utf-8").splitlines():
@@ -72,14 +72,18 @@ def review(folder, profile):
             continue
         _, _, kind, *tokens = line.split()
         require(kind != "INCONCLUSIVE", "inconclusive native C")
-        if kind not in ("FRAME", "ACTIONS", "C_BINDINGS", "NATIVE_C", "UNSUPPORTED", "OBSERVED", "END"):
+        if kind not in ("FRAME", "ACTIONS", "C_BINDINGS", "C_EFFECTIVE", "NATIVE_C", "UNSUPPORTED", "OBSERVED", "END"):
             continue
         pairs = [token.split("=", 1) for token in tokens if "=" in token]
         fields = dict(pairs)
         require(len(fields) == len(pairs), "duplicate movement field")
         if kind == "C_BINDINGS":
-            require(not bound and not captures and tokens == ["keys=[key.tacz.crawl.desc]"],
-                    "ambiguous or late C binding")
+            require(not defaults and not captures and tokens == ["keys=[key.saveToolbarActivator,", "key.tacz.crawl.desc]"],
+                    "unexpected default C bindings")
+            defaults = True
+        elif kind == "C_EFFECTIVE":
+            require(defaults and not bound and not captures and tokens == ["keys=[key.tacz.crawl.desc]"],
+                    "missing, ambiguous or late effective C mapping")
             bound = True
         elif kind == "NATIVE_C":
             require(bound and len(fields) == len(tokens), "unbound or malformed native C")

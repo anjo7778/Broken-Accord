@@ -54,7 +54,8 @@ public final class HostedLaneTrialBow {
         private final long match;
         private final BlockPos site;
         private final Vec3 origin;
-        private int clearRays;
+        private int clearRays, holds, movedAside, holdTick;
+        private boolean waiting;
         private final Battle.Lanes guard = new Battle.Lanes();
         private Soldier shooter, ally, target, spare;
         private ItemStack bow;
@@ -71,6 +72,7 @@ public final class HostedLaneTrialBow {
             var sector = new Sector(helper.absolutePos(new BlockPos(23, 1, 9)), Direction.EAST, 6);
             battle = new Battle(helper.getLevel(), List.of(sector), 2, 30, 60);
             BrokenAccord.battle = battle;
+            guard.guardExpandedBow = true;
             battle.lanes = guard;
             battle.shotProbe = this;
             match = battle.profileCounters().get("matchId");
@@ -141,6 +143,7 @@ public final class HostedLaneTrialBow {
         }
 
         private void arm() {
+            helper.assertTrue(!waiting, "Previous bow wait did not resolve");
             sequence++;
             helper.assertTrue(clearSite(site), "Short bow floor or free space changed");
             // Alternate the two exact positions. The ally always stands beyond the target.
@@ -155,6 +158,16 @@ public final class HostedLaneTrialBow {
             priorEnemy = enemyEvents;
             frames = selfHits = 0;
             shooter.cooldown = 0;
+        }
+
+        private void vacate() {
+            helper.assertTrue(waiting && shooter.cooldown == Battle.STEP && battle.arrows.isEmpty()
+                    && battle.weapons.arrows == samples && clearSite(site), "Hold did not preserve the shot");
+            // Keep the overlapping pair at their original offsets. Leave cooldown and selection alone.
+            place(shooter, 0, 0);
+            place(target, 93, -535);
+            place(ally, 1577, -1819);
+            movedAside++;
         }
 
         private static String xyz(Vec3 v) {
@@ -177,16 +190,39 @@ public final class HostedLaneTrialBow {
         }
 
         @Override public void sampled(Soldier bot, Sampling sample, LaneDecision decision, long nanos) {
-            samples++;
+            boolean near = sequence % 2 == 1;
+            int now = battle.level.getServer().getTickCount();
             if (bot != shooter || sample.issue() != Sampling.Issue.NONE || sample.sample() == null
-                    || sample.sample().expectedBodies() != 2 || decision.action() != LaneDecision.Action.CLEAR)
-                failures++;
-            BrokenAccord.LOG.info("BA_BOW DECISION seq={} action={} reason={} shooter={} target={} ally={} targetBox={} allyBox={}",
-                    sequence, decision.action(), decision.reason(), point(shooter.position()), point(target.position()),
+                    || sample.sample().expectedBodies() != 2 || !guard.unextended.mayFire()
+                    || guard.checkedFirstStep != near) failures++;
+            if (near && !waiting) {
+                if (decision.action() != LaneDecision.Action.WAIT || !ally.getUUID().equals(decision.friendly()))
+                    failures++;
+                waiting = true;
+                holdTick = now;
+                holds++;
+                BrokenAccord.LOG.info("BA_BOW HOLD seq={} tick={} original={} firstStep={} action={} reason={} blocker={} shooter={} target={} ally={} arrows={}",
+                        sequence, now, guard.unextended.action(), guard.checkedFirstStep, decision.action(),
+                        decision.reason(), ally.getId(), point(shooter.position()), point(target.position()),
+                        point(ally.position()), battle.weapons.arrows);
+                return;
+            }
+            int delay = waiting ? now - holdTick : 0;
+            if (!decision.mayFire() || delay != (near ? Battle.STEP : 0) || movedAside != holds) failures++;
+            waiting = false;
+            samples++;
+            BrokenAccord.LOG.info("BA_BOW DECISION seq={} tick={} delay={} original={} firstStep={} action={} reason={} shooter={} target={} ally={} targetBox={} allyBox={}",
+                    sequence, now, delay, guard.unextended.action(), guard.checkedFirstStep,
+                    decision.action(), decision.reason(), point(shooter.position()), point(target.position()),
                     point(ally.position()), box(target), box(ally));
         }
 
         @Override public void after(Soldier bot) {
+            if (waiting) {
+                if (shooter.cooldown != Battle.STEP || !battle.arrows.isEmpty() || arrow != null
+                        || battle.weapons.arrows != samples || guard.waits != holds) failures++;
+                return;
+            }
             if (arrow != null || battle.arrows.size() != 1 || samples != sequence) {
                 failures++;
                 return;
@@ -277,7 +313,7 @@ public final class HostedLaneTrialBow {
             if ((damage > 0) != (enemyEvents > priorEnemy)
                     || battle.hits - priorHits != enemyEvents - priorEnemy + selfHits
                     || friendly != canceled || samples != sequence || guard.clears != sequence
-                    || guard.bowChecks != sequence || guard.rifleChecks != 0
+                    || guard.bowChecks != sequence + holds || guard.rifleChecks != 0
                     || battle.weapons.arrows != sequence) failures++;
             BrokenAccord.LOG.info("BA_BOW SHOT seq={} id={} frames={} enemy={} damageMilli={} contacts={} removed={}",
                     sequence, arrow.getId(), frames, enemyEvents - priorEnemy, Math.round(damage * 1000),
@@ -300,10 +336,13 @@ public final class HostedLaneTrialBow {
                 helper.assertTrue(battle.deaths == 0 && battle.spawns == 4 && !shooter.rifle
                         && bow == shooter.getMainHandItem() && bow.is(Items.BOW) && shooter.shotPolicy.faults() == 0
                         && battle.weapons.fallbacks == 0 && battle.weapons.shots == 0 && battle.weapons.resupplies == 0
-                        && battle.targeting.failures == 0 && guard.rechecks == 0 && guard.waits == 0
+                        && battle.targeting.failures == 0 && guard.rechecks == 0 && guard.waits == holds
                         && ally.getHealth() == ally.getMaxHealth(), "Invalid bow state");
                 if (sequence < ATTEMPTS && tick == 19L + sequence * 25L) arm();
-                helper.assertTrue(samples == sequence || tick == 19L + (sequence - 1) * 25L, "Missed bow attempt");
+                long armed = 19L + (sequence - 1) * 25L;
+                if (waiting && tick == armed + Battle.STEP) vacate();
+                helper.assertTrue(samples == sequence || tick == armed || waiting && tick <= armed + Battle.STEP,
+                        "Missed bow attempt or retry");
                 if (sequence == ATTEMPTS && arrow == null && frames == 6) {
                     release();
                     closing = true;
@@ -326,11 +365,13 @@ public final class HostedLaneTrialBow {
             helper.assertTrue(!registered && battle.closed && battle.shotProbe == null && row.matchId() == match
                     && row.natoDeployed() == 2 && row.edcDeployed() == 2 && row.remainingArrows() == 0
                     && row.remainingSoldiers() == 0 && row.soldierFallbacks() == 0 && row.targetingFailures() == 0
+                    && holds == 8 && movedAside == 8 && guard.waits == holds && guard.bowChecks == 24
+                    && guard.clears == ATTEMPTS && !waiting && canceled == 0 && friendly == 0
                     && clearRays == ATTEMPTS && row.arrowsFired() == ATTEMPTS && row.rifleShots() == 0 && battle.arrows.isEmpty()
                     && BrokenAccord.profileCounters(helper.getLevel()).isEmpty() && failures == 0
                     && List.of(shooter, ally, target, spare).stream().allMatch(Soldier::isRemoved), "Bow cleanup failed");
-            BrokenAccord.LOG.info("BA_BOW PASS match={} samples={} contacts={} enemy={} damaging={} failures=0 cleaned=true clearRays={}",
-                    match, samples, canceled, enemyEvents, damaging, clearRays);
+            BrokenAccord.LOG.info("BA_BOW PASS match={} samples={} contacts={} enemy={} damaging={} failures=0 cleaned=true clearRays={} holds={} retried={}",
+                    match, samples, canceled, enemyEvents, damaging, clearRays, holds, movedAside);
             helper.succeed();
         }
     }

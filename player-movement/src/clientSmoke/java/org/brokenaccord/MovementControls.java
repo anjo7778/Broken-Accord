@@ -58,7 +58,7 @@ final class MovementControls {
         BrokenAccord.LOG.info("BA_CLIENT MOVEMENT X11 xtest={}.{} glfw=true", major[0], minor[0]);
         verifyDisplayReleased();
         var o = mc.options;
-        changed = List.of(o.keyDrop, o.keyInventory, o.keySprint);
+        changed = List.of(o.keyDrop, o.keyInventory, o.keySprint, o.keySaveHotbarActivator);
         for (var k : o.keyMappings) {
             if (k.getName().contains("tacz") || changed.contains(k))
                 BrokenAccord.LOG.info("BA_CLIENT MOVEMENT KEY name={} binding={}", k.getName(), k.saveString());
@@ -72,8 +72,14 @@ final class MovementControls {
         requireMapping("key.tacz.crawl.desc", Button.CRAWL, true);
         var onC = Arrays.stream(o.keyMappings).filter(k -> key(Button.CRAWL).equals(k.getKey())).toList();
         BrokenAccord.LOG.info("BA_CLIENT MOVEMENT C_BINDINGS keys={}", onC.stream().map(KeyMapping::getName).toList());
-        if (onC.size() != 1) throw new IllegalStateException("Ambiguous C binding");
-        crawl = onC.getFirst();
+        // The Creative toolbar modifier is registered even in Survival. Preserve the
+        // initial pair for the trace and isolate the TaCZ binding for both profiles.
+        requireBinding(o.keySaveHotbarActivator, Button.CRAWL);
+        crawl = Arrays.stream(o.keyMappings).filter(k -> "key.tacz.crawl.desc".equals(k.getName()))
+                .findFirst().orElseThrow();
+        if (onC.size() != 2 || onC.getFirst() != o.keySaveHotbarActivator || onC.getLast() != crawl
+                || !"key.saveToolbarActivator".equals(o.keySaveHotbarActivator.getName()))
+            throw new IllegalStateException("Unexpected default C bindings");
         requireMapping(prefix + "lean_left", Button.LEFT, movement);
         requireMapping(prefix + "lean_right", Button.RIGHT, movement);
         requireMapping(prefix + "prone", Button.PRONE, movement);
@@ -101,8 +107,13 @@ final class MovementControls {
         remapped = true;
         mc.options.keyDrop.setKey(InputConstants.UNKNOWN);
         mc.options.keyInventory.setKey(InputConstants.UNKNOWN);
+        mc.options.keySaveHotbarActivator.setKey(InputConstants.UNKNOWN);
         mc.options.keySprint.setKey(key(Button.SPRINT));
         KeyMapping.resetMapping();
+        var effective = Arrays.stream(mc.options.keyMappings).filter(k -> key(Button.CRAWL).equals(k.getKey())).toList();
+        if (effective.size() != 1 || effective.getFirst() != crawl)
+            throw new IllegalStateException("Ambiguous effective C binding");
+        BrokenAccord.LOG.info("BA_CLIENT MOVEMENT C_EFFECTIVE keys={}", effective.stream().map(KeyMapping::getName).toList());
         BrokenAccord.LOG.info("BA_CLIENT MOVEMENT REMAP drop=unbound inventory=unbound sprint={} persisted=false",
                 mc.options.keySprint.saveString());
     }
@@ -201,6 +212,8 @@ final class MovementControls {
                 remapped = false;
                 if (!changed.stream().allMatch(KeyMapping::isDefault))
                     throw new IllegalStateException("Bindings not restored");
+                requireBinding(mc.options.keySaveHotbarActivator, Button.CRAWL);
+                requireBinding(crawl, Button.CRAWL);
             }
         }
     }
