@@ -47,3 +47,33 @@ marker='                require(ModList.get().isLoaded("tacz")'
 checks=''.join(f'                require(ModList.get().isLoaded("{m}"), "Missing {m}");\n' for m in ids)
 checks+=f'                LOG.info("BA_CLIENT OPTIONAL profile={profile} loaded={",".join(ids)}");\n'
 replace("main/src/clientSmoke/java/org/brokenaccord/smoke/HostedClientSmoke.java",marker,checks+marker)
+
+
+driver="main/src/clientSmoke/java/org/brokenaccord/smoke/HostedClientSmoke.java"
+replace("main/hosted-combat.sh","bash ci/mods.sh",'test -s "$RUNNER_TEMP/compat/tacz.jar"')
+before="                  COMBAT.begin(mc);".strip()
+probe="""for (var k : mc.options.keyMappings) {
+                    String key = k.getName().toLowerCase(java.util.Locale.ROOT);
+                    if (key.matches(".*(move|lean|prone|crawl|slide|revive|hitmarker).*"))
+                        LOG.info("BA_CLIENT KEY {} binding={}",key,k.saveString());
+                }
+                var vm=Runtime.getRuntime();
+                LOG.info("BA_CLIENT MEMORY beforeCombatUsed={} committed={}",vm.totalMemory()-vm.freeMemory(),vm.totalMemory());
+                var serverForAudit=mc.getSingleplayerServer();
+                serverForAudit.execute(() -> {
+                    var rootForAudit=serverForAudit.getCommands().getDispatcher().getRoot();
+                    LOG.info("BA_CLIENT EDIT commands={} wand={} paste={}",rootForAudit.getChild("worldedit")!=null,rootForAudit.getChild("/wand")!=null,rootForAudit.getChild("/paste")!=null);
+                    LOG.info("BA_CLIENT CITY dimensions={}",serverForAudit.levelKeys().stream().filter(k -> k.location().getNamespace().equals("lostcities")).count());
+                });
+                """
+replace(driver,before,probe+before)
+if profile in ("hitmarkers","control"):
+    before="playerShots++;"
+    replace(driver,before,"""if (playerShots < 3) {
+                              try (var optionalFrame=Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+                                  optionalFrame.writeToFile(Path.of(System.getenv("BA_CLIENT_HOME"),"aim"+playerShots+".png"));
+                              }
+                          }
+                          """+before)
+    replace("main/hosted-combat.sh",'log="$output/steps.log"',"""trap 'for aim in "$BA_CLIENT_HOME"/aim*.png; do if [[ -f "$aim" ]]; then cp "$aim" "$output/"; fi; done' EXIT
+log="$output/steps.log" """)
