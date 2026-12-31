@@ -23,6 +23,11 @@ final class Battle {
     final Round round;
     final Weapons weapons;
     final Targeting targeting;
+    // Only timed profile jobs request these counters. They belong to the current match across sectors.
+    static final class Activity {
+        long spawnCollisionChecks, spawnEntityQueries, navigationRequests;
+    }
+    final Activity activity = Boolean.getBoolean("brokenaccord.activity") ? new Activity() : null;
     // Assigned only by the opt-in hosted squad GameTest before its first tick.
     SquadRuntime squads;
 
@@ -97,7 +102,7 @@ final class Battle {
                 lastReplacementTick = Math.max(lastReplacementTick, slot.due);
             }
         }
-        return Map.ofEntries(
+        Map<String, Long> snapshot = Map.ofEntries(
                 Map.entry("matchId", matchId), Map.entry("botsPerSide", (long) slots.size() / Side.values().length),
                 Map.entry("orders", ordersIssued), Map.entry("fallbackScans", fallbackScans),
                 Map.entry("providerTargets", providerTargets), Map.entry("localTargets", localTargets),
@@ -110,6 +115,14 @@ final class Battle {
                 Map.entry("pendingReplacements", pendingReplacements), Map.entry("unprocessedDeaths", unprocessedDeaths),
                 Map.entry("nextReplacementTick", nextReplacementTick), Map.entry("lastReplacementTick", lastReplacementTick),
                 Map.entry("spawnRetries", spawnRetries), Map.entry("soldierDeaths", (long) deaths));
+        if (activity == null) return snapshot;
+        var extended = new HashMap<>(snapshot);
+        extended.put("soldierReplacements", (long) replacements);
+        extended.put("rifleShots", (long) weapons.shots);
+        extended.put("spawnCollisionChecks", activity.spawnCollisionChecks);
+        extended.put("spawnEntityQueries", activity.spawnEntityQueries);
+        extended.put("navigationRequests", activity.navigationRequests);
+        return Map.copyOf(extended);
     }
 
     BrokenAccord.RoundSummary summary() {
@@ -205,7 +218,7 @@ final class Battle {
         Side side = team(player);
         if (side == null || !player.isAlive() || player.isSpectator() || player.level() != level
                 || rifleman.arriving(player.getUUID()) || player.connection == null || player.connection.player != player) return false;
-        Vec3 pos = front().spawn(level, side, 2);
+        Vec3 pos = front().spawn(level, side, 2, activity);
         if (pos == null) return false;
         Vec3 aim = Vec3.atBottomCenterOf(front().center()).subtract(pos);
         float yaw = (float)Math.toDegrees(Math.atan2(-aim.x, aim.z));
@@ -242,7 +255,7 @@ final class Battle {
     }
 
     private void spawn(Slot slot) {
-        Vec3 point = front().spawn(level, slot.side, slot.number);
+        Vec3 point = front().spawn(level, slot.side, slot.number, activity);
         slot.casualty = false;
         slot.retry = true;
         slot.due = ticks + 40;

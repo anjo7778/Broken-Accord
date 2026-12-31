@@ -186,6 +186,66 @@ roster still uses a single task per batch. This trial measures dispatch and fram
 pacing under different pool limits. It cannot demonstrate multi-part scaling or
 quantify FPS on a desktop.
 
+### Two hosted worker comparisons
+
+The [first worker comparison](https://github.com/anjo7778/Broken-Accord/actions/runs/52976945583/job/164027978070)
+and [repeat](https://github.com/anjo7778/Broken-Accord/actions/runs/52977783884/job/164030792645)
+used baseline, two workers and four workers in matched 8v8 integrated clients.
+All six short samples passed independently. Other fixture failures blocked the overall runs.
+The worker arms used one task per batch and cut local scans to about 28% of orders.
+Mean dispatch delay was 282–482 µs per delivered batch versus 9–26 µs for search.
+The two-worker frame p99 changed from 38.0 ms against 45.3 ms in the first control
+to 56.8 ms against 56.5 ms in the repeat. CPU time also reversed direction.
+There is no consistent pacing gain or evidence to change defaults.
+
+## Activity pair
+
+Proposed isolated follow-up on GitHub-hosted Linux. Wait for Main's [counter contract](API.md#short-spectator-activity-counters)
+and Integration review. In two new jobs set `BA_PROFILE_ACTIVITY=true` and run
+`bash performance/ci/spectator.sh baseline` or `bash performance/ci/spectator.sh targeting`.
+Use the existing short spectator prerequisites and upload trace.log plus validation.log
+from each evidence/spectator-<variant> directory under distinct activity artifact names.
+Keep the default uninstrumented control independent. No worker timing, optimizer,
+split batches, ranked candidates or Flight Recorder. The targeting job pins two workers.
+Compare the downloaded directories in the same SHA, run and attempt.
+
+```sh
+python3 -B performance/ci/compare-spectators.py --activity-pair samples/activity-baseline samples/activity-targeting
+```
+
+The observer allocates bounded arrays before world startup. Starting after the usual
+200 warmup ticks, each of twelve intervals closes on the first completed integrated
+tick at or past a five-second boundary. The final interval closes when measurement
+freezes. End timestamps and cumulative battle ticks preserve actual exposure.
+Each interval includes exact event counts, duration and queue depth on two ticks,
+the slowest tick and the tick with the most deaths plus successful replacements.
+The first tick wins ties. These examples are subsets of the interval totals.
+No event is counted twice if the two selections coincide.
+Frame intervals belong to the interval containing the second render start.
+The global FPS estimate uses complete intervals and excludes both partial edges.
+The slowest interval's reciprocal and the count above 40 ms describe the requested
+25 FPS floor separately from the 1% low. Tick throughput is measured ticks divided
+by elapsed time. Keep the 50 ms counts and both timing tails visible.
+Reject missing, overflowing or irreconcilable intervals. A long stall that spans
+an entire observation bin leaves the trial inconclusive.
+
+At render starts the observer samples [Minecraft.particleEngine](https://mappings.dev/1.21.1/net/minecraft/client/Minecraft.html)
+through [countParticles](https://mappings.dev/1.21.1/net/minecraft/client/particle/ParticleEngine.html)
+at most once per 250 ms. The peak covers all engine particles sampled and can miss
+short bursts. Keep [particle settings](https://mappings.dev/1.21.1/net/minecraft/client/Options.html)
+fixed across the pair. Where enabled, Java 21's
+[thread allocation counter](https://docs.oracle.com/en/java/javase/21/docs/api/jdk.management/com/sun/management/ThreadMXBean.html#getCurrentThreadAllocatedBytes())
+estimates Java heap bytes allocated by the render thread between frame starts.
+It includes observer work and excludes native, GPU and other thread allocations.
+Missing measurements stay unavailable. The observer never enables allocation tracking.
+
+The comparison lists all tied peak window numbers starting at one, with empty lists
+for zero activity. Inspect raw elapsed durations, sector advances, shots, replacements,
+deaths, queue pressure, particle population and navigation counts alongside the slowest
+frames and ticks. Coincidence cannot identify the cause of a stall. This small sample
+does not reproduce a 256-slot encounter or establish performance on the user's PC.
+A cosmetic change needs a separate controlled trial and visual review.
+
 ## Separate optimizer trials
 
 Run one optimizer per isolated GitHub-hosted job, using the same Ubuntu image, Java 21, Xvfb, Mesa and 8v8 spectator conditions as the ordinary short baseline. Choose exactly one of `sodium`, `immediatelyfast`, `entityculling` or `ferritecore`. The existing staging script selects [the reviewed releases](AUDIT.md) and verifies their upstream hashes. Keep third-party binaries on the runner only. A missing dependency or a launch failure leaves that trial unresolved.

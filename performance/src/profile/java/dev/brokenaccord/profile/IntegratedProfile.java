@@ -26,6 +26,9 @@ public final class IntegratedProfile {
     private volatile Sample active;
     private final SpectatorDiagnostic diagnostic =
             SpectatorDiagnostic.enabled() ? new SpectatorDiagnostic() : null;
+    // Allocate before world setup and warmup. Keep ordinary diagnostics unchanged.
+    private final ActivityTrace activity = diagnostic != null && SECONDS == 60
+            && Boolean.getBoolean("brokenaccord.activity") ? new ActivityTrace() : null;
 
     public IntegratedProfile() {
         var bus = NeoForge.EVENT_BUS;
@@ -58,7 +61,7 @@ public final class IntegratedProfile {
                         source.sendFailure(Component.literal("Requires one hosted single-player session and no active sample"));
                         return 0;
                     }
-                    var sample = new Sample(source.getLevel(), source.getPlayerOrException());
+                    var sample = new Sample(source.getLevel(), source.getPlayerOrException(), activity);
                     if (sample.soldiers() == 0) {
                         System.out.println("BA_PROFILE_SKIPPED reason=no_builtin_soldiers variant=" + sample.variant);
                         source.sendFailure(Component.literal("No built-in soldiers found. Check the active NPC provider."));
@@ -87,8 +90,9 @@ public final class IntegratedProfile {
         var s = active;
         if (s == null || (!s.finished && s.tickStart == 0)) return;
         long now = System.nanoTime();
+        long tickNanos = now - s.tickStart;
         if (!s.finished) {
-            s.ticks.add(now - s.tickStart);
+            s.ticks.add(tickNanos);
             s.tickStart = 0;
             if (s.ticks.count == 1) System.out.println("BA_PROFILE_FIRST_POST");
             if (now - s.started >= s.nextTrace) {
@@ -134,6 +138,8 @@ public final class IntegratedProfile {
         // LOWEST Post sees Main's completed tick. Keep the raw polling cadence unchanged.
         var battle = s.readBattle();
         s.roster.observe(battle, worldPoll, s::soldiers);
+        if (s.activity != null)
+            s.activity.tick(now - s.started, tickNanos, battle, counters.getOrDefault("queued", 0L).intValue());
         if (s.pilotActivity != null) s.pilotActivity.observe(now - s.started, battle);
         if (now - s.started >= SECONDS * 1_000_000_000L) finish(s, "elapsed");
     }
@@ -230,6 +236,7 @@ public final class IntegratedProfile {
 
     private static final class Sample {
         final ServerLevel level;
+        final ActivityTrace activity;
         final PilotActivity pilotActivity = SpectatorDiagnostic.enabled() && SpectatorDiagnostic.pilot()
                 ? new PilotActivity() : null;
         Optional<java.time.Duration> initialCpu = Optional.empty();
@@ -255,8 +262,9 @@ public final class IntegratedProfile {
         boolean displayChanged;
         private final Map<String, Object> out = new LinkedHashMap<>();
 
-        Sample(ServerLevel level, ServerPlayer player) {
+        Sample(ServerLevel level, ServerPlayer player, ActivityTrace activity) {
             this.level = level;
+            this.activity = activity;
             mode = player.gameMode.getGameModeForPlayer().getName();
             var mods = ModList.get();
             boolean lithium = mods.isLoaded("lithium");
@@ -284,6 +292,7 @@ public final class IntegratedProfile {
 
         void begin() {
             initialBattle = readBattle();
+            if (activity != null) activity.begin(initialBattle);
             if (pilotActivity != null) pilotActivity.previous = initialBattle;
             roster.begin(initialBattle, this::soldiers);
             before = stats();
@@ -317,6 +326,14 @@ public final class IntegratedProfile {
                 Long first = initialBattle.get(field), last = end.get(field);
                 if (first == null || last == null || first < 0 || last < first) return "invalid_counters";
                 delta.put(field, last - first);
+            }
+            if (activity != null) {
+                for (String key : List.of("soldierDeaths", "soldierReplacements", "rifleShots",
+                        "spawnCollisionChecks", "spawnEntityQueries", "navigationRequests")) {
+                    Long first = initialBattle.get(key), last = end.get(key);
+                    if (first == null || last == null || first < 0 || last < first) return "invalid_activity";
+                    delta.put(key, last - first);
+                }
             }
             if (pilotActivity != null) {
                 Long first = initialBattle.get("soldierDeaths"), last = end.get("soldierDeaths");
@@ -360,6 +377,7 @@ public final class IntegratedProfile {
 
         synchronized void frame(long now, Minecraft client) {
             if (finished || started == 0 || now < started) return;
+            if (activity != null) activity.frame(now - started, client);
             paused |= client.isPaused();
             var window = client.getWindow();
             var options = client.options;
@@ -437,6 +455,7 @@ public final class IntegratedProfile {
                 out.put("processCpuSeconds", cpuSeconds);
             }
             out.put("sampledHeapBytes", heap);
+            if (activity != null) out.put("activity", activity.report(endNanos - started, initialBattle));
             if (!initialTiming.isEmpty()) {
                 var elapsed = new LinkedHashMap<String, Long>();
                 timings().forEach((key, total) -> elapsed.put(key, total - initialTiming.get(key)));
@@ -454,12 +473,12 @@ public final class IntegratedProfile {
             out.put("peakQueued", peakQueued);
             for (String setting : List.of("workers", "grid", "adaptive", "candidates"))
                 out.put(setting, after.getOrDefault(setting, 0L));
-            String activity = "active";
-            if (query == null) activity = "absent";
-            else if (after.isEmpty()) activity = "disabled";
-            else if (after.get("accepted").equals(before.get("accepted"))) activity = "no_admissions";
-            else if (after.get("applied").equals(before.get("applied"))) activity = "no_applications";
-            out.put("targetingActivity", activity);
+            String targetingActivity = "active";
+            if (query == null) targetingActivity = "absent";
+            else if (after.isEmpty()) targetingActivity = "disabled";
+            else if (after.get("accepted").equals(before.get("accepted"))) targetingActivity = "no_admissions";
+            else if (after.get("applied").equals(before.get("applied"))) targetingActivity = "no_applications";
+            out.put("targetingActivity", targetingActivity);
             for (String key : List.of("accepted", "applied", "invalidated", "expired", "failed", "rejected",
                     "submittedTasks", "splitBatches", "completed"))
                 out.put(key, after.getOrDefault(key,0L) - before.getOrDefault(key,0L));

@@ -45,7 +45,9 @@ fi
    $(grep -Fc 'BA_CLIENT COMBAT_OBS CAPTURE frames=9 review=pending' "$log") == 1 &&
    $(grep -Fc 'BA_CLIENT COMBAT_OBS END captured=true cleaned=true' "$log") == 1 &&
    $(grep -Fc "BA_CLIENT COMBAT_SCENE placed actor=$BA_RAGDOLL_COMBAT " "$log") == 1 &&
-   $(grep -Fc 'BA_CLIENT COMBAT_SCENE death ' "$log") == 1 ]]
+   $(grep -Fc 'BA_CLIENT COMBAT_SCENE death ' "$log") == 1 &&
+   $(grep -Fc 'BA_CLIENT COMBAT_INPUT phase=verify firing=false attack=false shoot=false bindings=1 ' "$log") == 1 &&
+   $(grep -Fc 'BA_CLIENT COMBAT_CLEAN mode=verify phase=done confirmed=true natural=true discarded=false absent=true restored=true stopped=true owner=true fixed=true' "$log") == 1 ]]
 grep -Fq 'BA_CLIENT GUNPLAY PASS weapon=tacz item=tacz:m4a1 role=NATO ' "$log"
 review="$BA_CLIENT_HOME/review.log"
 java -Djava.awt.headless=true ragdoll-control/src/clientSmoke/java/org/brokenaccord/smoke/control/CombatReview.java \

@@ -262,6 +262,63 @@ jobs:
             evidence/client-combat-vanilla/combat-*.png
           retention-days: 14
           if-no-files-found: error
+  lane-player:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[lane-player]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [standalone, mods]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          bash -n main/hosted-crossing.sh
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Check a moving player crossing both allied firing lanes
+        run: bash main/hosted-crossing.sh "${{ matrix.variant }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crossing-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: evidence/crossing-${{ matrix.variant }}/steps.log
+          retention-days: 14
+          if-no-files-found: error
+  squad-8-mods:
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[squad-8-mods]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compare ordinary and squad orders with paced rifle combat
+        run: bash main/hosted-squad.sh 8 symmetric mods
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: squad-8-mods-${{ github.run_attempt }}
+          path: evidence/squad-8-mods/steps.log
+          retention-days: 14
+          if-no-files-found: error
   lane-guard:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
@@ -431,6 +488,70 @@ jobs:
         with:
           name: comparison-${{ github.run_attempt }}
           path: comparison.json
+          retention-days: 14
+          if-no-files-found: error
+  activity-spectator:
+    # Collect the same activity counters on two fresh clients. Keep the ordinary baseline separate.
+    if: >-
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[activity-pair]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, targeting]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0
+      - name: Observe combat and deployment activity in a 60-second window
+        env:
+          BA_PROFILE_ACTIVITY: 'true'
+        run: bash performance/ci/spectator.sh "${{ matrix.variant }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: activity-${{ matrix.variant }}-${{ github.run_attempt }}
+          path: |
+            evidence/spectator-${{ matrix.variant }}/trace.log
+            evidence/spectator-${{ matrix.variant }}/validation.log
+          retention-days: 14
+          if-no-files-found: error
+  compare-activity:
+    needs: activity-spectator
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: activity-baseline-${{ github.run_attempt }}
+          path: samples/activity-baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: activity-targeting-${{ github.run_attempt }}
+          path: samples/activity-targeting
+      - name: Revalidate both activity traces and compare matched windows
+        shell: bash
+        run: |
+          python3 -B performance/ci/compare-spectators.py --activity-pair \
+            samples/activity-baseline samples/activity-targeting | tee activity-comparison.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: activity-comparison-${{ github.run_attempt }}
+          path: activity-comparison.json
           retention-days: 14
           if-no-files-found: error
   worker-spectator:

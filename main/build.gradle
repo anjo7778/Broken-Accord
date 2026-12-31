@@ -83,10 +83,18 @@ def squadHome = null
 if (squadSize != '0') {
     def root = System.getenv('RUNNER_TEMP')
     def folder = System.getenv('BA_SQUAD_HOME')
-    if (!(squadSize in ['2', '8']) || reloadTrial || smoke || profile || mapPreview || compatDir.isPresent() ||
+    if (!(squadSize in ['2', '8']) || reloadTrial || smoke || profile || mapPreview ||
             expectParallel != 'false' || !root || !folder || System.getenv('GITHUB_ACTIONS') != 'true' ||
             System.getenv('RUNNER_ENVIRONMENT') != 'github-hosted' || System.getenv('RUNNER_OS') != 'Linux') {
-        throw new GradleException('Use the hosted Linux squad launcher with 2 or 8 bots per side and no other mods')
+        throw new GradleException('Use the hosted Linux squad launcher with 2 or 8 bots per side')
+    }
+    if (compatDir.isPresent()) {
+        def compat = file(compatDir.get()).canonicalFile
+        if (squadSize != '8' || System.getenv('BA_SQUAD_LAYOUT') != 'symmetric' ||
+                System.getenv('BA_SQUAD_LOADOUT') != 'mods' || compat != new File(file(root).canonicalFile, 'compat') ||
+                !new File(compat, 'tacz.jar').isFile() || !new File(compat, 'gore.jar').isFile()) {
+            throw new GradleException('Expected pinned squad compatibility directory for symmetric 8v8')
+        }
     }
     squadHome = file(folder).canonicalFile
     if (squadHome.parentFile != file(root).canonicalFile || !(squadHome.name ==~ /ba-squad-[A-Za-z0-9]+/) ||
@@ -288,6 +296,7 @@ tasks.named('jar') {
     exclude 'org/brokenaccord/smoke/**', 'org/brokenaccord/HostedShotScene*.class', 'org/brokenaccord/HostedIsolatedScene*.class'
     exclude 'org/brokenaccord/HostedControlScene*.class'
     exclude 'org/brokenaccord/HostedCombatScene*.class'
+    exclude 'org/brokenaccord/HostedPlayerCrossing*.class'
     exclude 'org/brokenaccord/HostedLaneTrial*.class'
     exclude 'org/brokenaccord/BattleGameTest*.class', 'data/brokenaccord/structure/arena.nbt'
     exclude 'org/brokenaccord/HostedBotReload*.class', 'org/brokenaccord/HostedSquadTrial*.class'

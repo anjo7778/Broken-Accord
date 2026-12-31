@@ -222,10 +222,12 @@ class EvidenceTests(unittest.TestCase):
                         "control/HostedRagdollControl", "control/ControlReview",
                         "control/HostedRagdollStatus", "control/HostedRagdollStatus$Sink",
                         "control/HostedCombatObservation", "control/CombatReview",
-                        "HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene")
+                        "HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
+                        "HostedPlayerCrossing")
             for name in expected:
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene",
-                                                     "HostedControlScene", "HostedCombatScene") else isolated
+                                                     "HostedControlScene", "HostedCombatScene",
+                                                     "HostedPlayerCrossing") else isolated
                 path = folder / f"{name}.class"
                 path.parent.mkdir(exist_ok=True)
                 # Nested class names contain a literal dollar sign in the Java binary name.
@@ -244,7 +246,8 @@ class EvidenceTests(unittest.TestCase):
                     verify.smoke_outputs(build)
                 leaked.rmdir()
                 for scene in ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene",
-                              "HostedCombatScene", "HostedBotReload", "HostedSquadTrial", "HostedLaneTrial"):
+                              "HostedCombatScene", "HostedPlayerCrossing", "HostedBotReload",
+                              "HostedSquadTrial", "HostedLaneTrial"):
                     nested = leaked.parent / f"{scene}$Placement.class"
                     nested.touch()
                     with self.assertRaisesRegex(ValueError, f"ordinary {source_set}"):

@@ -165,17 +165,48 @@ public final class HostedCombatScene {
                 && player.position().distanceToSqr(origin) < 0.01;
     }
 
-    public CompletableFuture<Void> closeAsync() {
+    public CompletableFuture<Void> closeAsync(boolean requireDeath) {
         if (cleanup == null) cleanup = server.submit(() -> {
-            if (resistance != null) player.getAttribute(Attributes.KNOCKBACK_RESISTANCE).setBaseValue(resistance);
-            boolean removed = subject != null && subject.isRemoved();
-            if (subject != null && !removed) subject.discard();
-            if (battle != null && battle == BrokenAccord.battle && player.isAlive()) command("ba stop");
-            require(confirmed && removed && BrokenAccord.battle == null && battle != null && battle.closed
-                    && battle.spawns == 0 && battle.deaths == 0 && battle.playerDeaths == 0
-                    && player.position().distanceToSqr(origin) < 0.01, "Unverified combat death or cleanup");
-            checkPlayer();
-            BrokenAccord.LOG.info("BA_CLIENT COMBAT_SCENE death id={} tacz=true owner=true fixed=true removed=true", subject.getId());
+            boolean natural = subject != null && subject.isRemoved();
+            boolean restored = resistance == null;
+            boolean ownerValid = false;
+            boolean fixed = player != null && origin != null && player.position().distanceToSqr(origin) < 0.01;
+            String phase = "release";
+            try {
+                try {
+                    if (resistance != null) {
+                        var attribute = player.getAttribute(Attributes.KNOCKBACK_RESISTANCE);
+                        attribute.setBaseValue(resistance);
+                        restored = attribute.getBaseValue() == resistance;
+                    }
+                } finally {
+                    try {
+                        if (subject != null && !natural) subject.discard();
+                    } finally {
+                        if (battle != null && battle == BrokenAccord.battle && player != null && player.isAlive()) {
+                            command("ba stop");
+                        }
+                    }
+                }
+                phase = "owner";
+                checkPlayer();
+                ownerValid = true;
+                phase = "cleanup";
+                require(restored && (subject == null || subject.isRemoved()) && BrokenAccord.battle == null
+                        && (battle == null || battle.closed), "Combat cleanup incomplete");
+                if (requireDeath) {
+                    phase = "death";
+                    require(confirmed && natural && fixed && battle != null && battle.spawns == 0
+                            && battle.deaths == 0 && battle.playerDeaths == 0, "Unverified combat death");
+                    BrokenAccord.LOG.info("BA_CLIENT COMBAT_SCENE death id={} tacz=true owner=true fixed=true removed=true", subject.getId());
+                }
+                phase = "done";
+            } finally {
+                BrokenAccord.LOG.info("BA_CLIENT COMBAT_CLEAN mode={} phase={} confirmed={} natural={} discarded={} absent={} restored={} stopped={} owner={} fixed={}",
+                        requireDeath ? "verify" : "abort", phase, confirmed, natural,
+                        subject != null && !natural && subject.isRemoved(), subject == null || subject.isRemoved(),
+                        restored, BrokenAccord.battle == null && (battle == null || battle.closed), ownerValid, fixed);
+            }
         });
         return cleanup;
     }

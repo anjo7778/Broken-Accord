@@ -211,6 +211,28 @@ Keep locomotion, equipment alignment, TaCZ poses and death transitions independe
 of this schedule. It never controls entity visibility, base pose timing, hitboxes,
 server ticks or authoritative effects. No renderer or third-party hook is installed.
 
+## Short spectator activity counters
+
+The optional hosted diagnostic adds no methods to TargetingApi. Both the control
+and provider game JVMs use `-Dbrokenaccord.activity=true`. The existing server-thread
+`BrokenAccord.profileCounters(ServerLevel)` map supplies cumulative, nonnegative
+longs from one live match across all sectors.
+
+| Counter | Event counted by Main |
+| --- | --- |
+| `soldierDeaths` | A soldier death processed by Battle |
+| `soldierReplacements` | Successful replacement within one generation, excluding a new deployment |
+| `rifleShots` | Successful rifle shots from the existing weapons counter |
+| `spawnCollisionChecks` | Actual deployment collision checks |
+| `spawnEntityQueries` | Follow-up deployment entity queries |
+| `navigationRequests` | Actual navigation moveTo attempts from orders |
+
+Read these alongside the existing order, tick and sector counters. Keep each
+returned map immutable. Performance takes differences between observations at
+tick 200 and subsequent measured tick boundaries. A missing counter or unobserved
+work invalidates the activity comparison. The extension is isolated from normal
+gameplay and from the targeting API v1 fallback. See [the protocol](INTEGRATED.md#activity-pair).
+
 ## Requested M3 observer bridge in Main
 
 Main supplies this read-only method on `org.brokenaccord.BrokenAccord`. The

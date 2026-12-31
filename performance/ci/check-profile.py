@@ -117,6 +117,15 @@ elif output:
     check_fixture(data, labels)
 if output or automatic or pilot:
     check_battle(data, labels, workers)
+activity = os.getenv("BA_PROFILE_ACTIVITY", "false")
+if activity == "true":
+    if (not automatic or output or pilot or trial != "none" or os.getenv("BA_PROFILE_WORKERS")
+            or variant not in ("baseline", "targeting")):
+        sys.exit("Activity sampling requires an isolated short spectator trial")
+    from activity_evidence import check_activity
+    check_activity(data)
+elif activity != "false" or "activity" in data:
+    sys.exit("Unexpected activity sampling")
 if output:
     data["fixture"] = labels
     data["commit"] = os.environ["GITHUB_SHA"]

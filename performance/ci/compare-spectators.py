@@ -20,7 +20,10 @@ if pair and len(sys.argv) != 4:
 optimizer_pair = sys.argv[1:2] == ["--optimizer-pair"]
 if optimizer_pair and (len(sys.argv) != 5 or sys.argv[2] not in extras):
     sys.exit("Supply an isolated optimizer name, a plain baseline and its trial")
-if not pair and not optimizer_pair and len(sys.argv) != 5:
+activity_pair = sys.argv[1:2] == ["--activity-pair"]
+if activity_pair and len(sys.argv) != 4:
+    sys.exit("Supply isolated activity artifacts in order: baseline, targeting")
+if not pair and not activity_pair and not optimizer_pair and len(sys.argv) != 5:
     sys.exit("Supply four spectator artifact directories from this attempt")
 origin = {k: os.environ["GITHUB_" + k] for k in ("SHA", "RUN_ID", "RUN_ATTEMPT")}
 validator = Path(__file__).resolve().with_name("check-profile.py")
@@ -44,7 +47,10 @@ def read_sample(directory, candidates=None, *, trial="none", workers=""):
         sys.exit("Ranked pair requires targeting alone in both jobs")
     if optimizer_pair and variant != "baseline":
         sys.exit("Optimizer pair requires the baseline gameplay stack")
-    expected = dict(env, BA_OPTIONAL_OPTIMIZER=trial, BA_PROFILE_WORKERS=workers)
+    if activity_pair and variant != ("baseline" if candidates is None else "targeting"):
+        sys.exit("Activity pair requires baseline then targeting")
+    expected = dict(env, BA_OPTIONAL_OPTIMIZER=trial, BA_PROFILE_WORKERS=workers,
+                    BA_PROFILE_ACTIVITY="true" if activity_pair else "false")
     if candidates is not None:
         expected["BA_PROFILE_CANDIDATES"] = str(candidates)
     check = subprocess.run([sys.executable, "-B", validator, variant, trace],
@@ -131,6 +137,22 @@ def compare_ranked(single, ranked):
                 liveChecks={key: checks(row) for key, row in rows.items()},
                 timedEmptyTicks={key: timed_empty_ticks(row) for key, row in rows.items()},
                 rankedMinusSingle=differences, single=single, ranked=ranked)
+
+
+if activity_pair:
+    from activity_evidence import highlights
+    baseline = read_sample(Path(sys.argv[2]))
+    targeting = read_sample(Path(sys.argv[3]), 1)
+    settings = pair_conditions(baseline, targeting, "activity", common)
+    settings["particleSetting"] = baseline["activity"]["particleSetting"]
+    if targeting["activity"]["particleSetting"] != settings["particleSetting"]:
+        sys.exit("Cannot match activity pair: different particles")
+    result = dict(scope="hosted 8v8 activity observations only, no causal inference", origin=origin,
+                  conditions=settings, baseline=baseline, targeting=targeting,
+                  observations=dict(baseline=highlights(baseline), targeting=highlights(targeting)),
+                  targetingMinusBaseline=pacing_delta(baseline, targeting) | paired_trial(targeting, baseline)["delta"])
+    print(json.dumps(result, indent=2, allow_nan=False))
+    sys.exit(0)
 
 
 if worker_pair:

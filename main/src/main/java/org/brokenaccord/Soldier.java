@@ -53,6 +53,7 @@ final class Soldier extends Pillager {
         boolean moving = false;
         if (distanceToSqr(destination) > (cover ? 0.25 : 3.0)) {
             if (repath) getNavigation().stop();
+            if (battle.activity != null) battle.activity.navigationRequests++;
             moving = getNavigation().moveTo(destination.x, destination.y, destination.z, 1.05);
         } else getNavigation().stop();
         setTarget(enemy);

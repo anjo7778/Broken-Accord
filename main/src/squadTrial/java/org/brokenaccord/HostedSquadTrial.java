@@ -46,13 +46,25 @@ public final class HostedSquadTrial {
         }
     }
 
+    private static boolean loadout(BrokenAccord.RoundSummary summary, Battle battle) {
+        boolean rifle = Boolean.getBoolean("brokenaccord.expectCompat");
+        return battle.weapons.available() == rifle && battle.weapons.fallbacks == 0
+                && summary.arrowsFired() == battle.weapons.arrows && summary.rifleShots() == battle.weapons.shots
+                && (rifle ? summary.rifleShots() > 0 && summary.arrowsFired() == 0
+                          : summary.arrowsFired() > 0 && summary.rifleShots() == 0);
+    }
+
     @GameTest(template = "arena", batch = "brokenaccord.squads", timeoutTicks = 3180)
     public static void squadOrders(GameTestHelper helper) {
         int size = Integer.getInteger("brokenaccord.squadTrial", 0);
+        boolean rifle = Boolean.getBoolean("brokenaccord.expectCompat");
         helper.assertTrue((size == 2 || size == 8) && "true".equals(System.getenv("GITHUB_ACTIONS"))
                 && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT")) && "Linux".equals(System.getenv("RUNNER_OS"))
-                && !ModList.get().isLoaded("tacz") && !ModList.get().isLoaded("activeragdoll")
-                && !ModList.get().isLoaded("brokenaccord_performance"), "Expected hosted standalone trial");
+                && ModList.get().isLoaded("tacz") == rifle && ModList.get().isLoaded("activeragdoll") == rifle
+                && !ModList.get().isLoaded("brokenaccord_performance")
+                && (rifle ? "mods" : "standalone").equals(System.getenv("BA_SQUAD_LOADOUT"))
+                && (!rifle || size == 8 && "symmetric".equals(System.getenv("BA_SQUAD_LAYOUT"))),
+                "Unexpected hosted squad configuration");
         var level = helper.getLevel();
         helper.assertTrue(level.getServer().isSameThread() && BrokenAccord.battle == null, "Concurrent trial");
         var route = List.of(new Sector(feet(helper, 23, 9), Direction.EAST, 6),
@@ -81,6 +93,19 @@ public final class HostedSquadTrial {
         var control = new Battle(level, route, size, 30, 35);
         var baseline = new Trace(control, "control");
         BrokenAccord.battle = control;
+        // Identical wall-clock allowance in both active battles for the TaCZ operator.
+        // Skip the empty interval between the two scheduled checks.
+        if (rifle) {
+            long[] previous = { System.nanoTime() };
+            helper.onEachTick(() -> {
+                var current = BrokenAccord.battle;
+                if (current == null || current.closed) return;
+                long remaining = 50_000_000L - (System.nanoTime() - previous[0]);
+                if (remaining > 0) java.util.concurrent.locks.LockSupport.parkNanos(remaining);
+                previous[0] = System.nanoTime();
+            });
+        }
+        BrokenAccord.LOG.info("BA_SQUAD LOADOUT rifle={} paceMillis={} targeting=local", rifle, rifle ? 50 : 0);
         BrokenAccord.LOG.info("BA_SQUAD BASE bots={} match={} sectors=2 tickets=30 seconds=35", size, baseline.match);
         Runnable[] finish = new Runnable[1];
         helper.runAfterDelay(1500, () -> {
@@ -92,16 +117,17 @@ public final class HostedSquadTrial {
                     && summary.natoDeployed() == size && summary.edcDeployed() == size && baseline.seconds > 0
                     && summary.remainingArrows() == 0 && summary.remainingSoldiers() == 0 && control.arrows.isEmpty()
                     && summary.targetingFailures() == 0 && summary.soldierFallbacks() == 0 && summary.playerDeaths() == 0
-                    && summary.arrowsFired() > 0 && summary.rifleShots() == 0 && control.hits > 0
+                    && loadout(summary, control) && control.hits > 0
                     && control.ordersIssued == control.fallbackScans && control.providerTargets == 0,
                     "Control combat or cleanup failed");
             var area = new AABB(helper.absolutePos(new BlockPos(23, 1, 17))).inflate(40);
             helper.assertTrue(level.getEntitiesOfClass(Soldier.class, area, bot -> bot.battle == control && bot.isAlive())
                     .isEmpty(), "Control soldier leaked");
-            BrokenAccord.LOG.info("BA_SQUAD CONTROL bots={} match={} seconds={} peakPoints={} contestedSeconds={} natoReached={} edcReached={} orders={} scans={} arrows={} hits={} deaths={} replacements={} winner={} cleaned=true",
+            BrokenAccord.LOG.info("BA_SQUAD CONTROL bots={} match={} seconds={} peakPoints={} contestedSeconds={} natoReached={} edcReached={} orders={} scans={} arrows={} shots={} waits={} weaponFallbacks={} hits={} deaths={} replacements={} winner={} cleaned=true",
                     size, baseline.match, baseline.seconds, baseline.peak, control.contestedSeconds,
                     control.natoOnPoint, control.edcOnPoint, control.ordersIssued, control.fallbackScans,
-                    control.weapons.arrows, control.hits, control.deaths, control.replacements, control.round.winner());
+                    control.weapons.arrows, control.weapons.shots, control.weapons.waits, control.weapons.fallbacks,
+                    control.hits, control.deaths, control.replacements, control.round.winner());
             finish[0] = startSquads(helper, route, size);
         });
         helper.runAfterDelay(3000, () -> finish[0].run());
@@ -124,7 +150,9 @@ public final class HostedSquadTrial {
                     + " maxNanos=" + s.maxNanos() + " retained=" + s.retained() + " closed=" + s.closed()
                     + " natoReached=" + battle.natoOnPoint + " edcReached=" + battle.edcOnPoint
                     + " localTargets=" + battle.localTargets + " scans=" + battle.fallbackScans
-                    + " arrows=" + battle.weapons.arrows + " hits=" + battle.hits + " deaths=" + battle.deaths
+                    + " arrows=" + battle.weapons.arrows + " shots=" + battle.weapons.shots
+                    + " waits=" + battle.weapons.waits + " weaponFallbacks=" + battle.weapons.fallbacks
+                    + " hits=" + battle.hits + " deaths=" + battle.deaths
                     + " replacements=" + battle.replacements + " sector=" + (battle.round.index() + 1)
                     + " seconds=" + trace.seconds + " peakPoints=" + trace.peak + " contestedSeconds=" + battle.contestedSeconds
                     + " winner=" + battle.round.winner();
@@ -135,7 +163,7 @@ public final class HostedSquadTrial {
             helper.assertTrue(summary.matchId() == match && summary.winner().name().equals(battle.round.winner().name())
                     && summary.natoDeployed() == size && summary.edcDeployed() == size
                     && summary.targetingFailures() == 0 && summary.soldierFallbacks() == 0 && summary.playerDeaths() == 0
-                    && summary.arrowsFired() > 0 && summary.rifleShots() == 0 && summary.remainingSoldiers() == 0
+                    && loadout(summary, battle) && summary.remainingSoldiers() == 0
                     && summary.remainingArrows() == 0 && battle.arrows.isEmpty(), "Wrong squad summary or cleanup");
             var area = new AABB(helper.absolutePos(new BlockPos(23, 1, 17))).inflate(40);
             helper.assertTrue(level.getEntitiesOfClass(Soldier.class, area, bot -> bot.battle == battle && bot.isAlive())

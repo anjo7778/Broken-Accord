@@ -45,6 +45,9 @@ public final class HostedCombatObservation implements AutoCloseable {
     private static final long MS = 1_000_000;
     private record Identity(UUID uuid, int id) {}
     private record Death(int tick, long time, Vec3 center, String source, UUID projectile) {}
+    private record Rejection(int tick, int id, String type, float amount, String direct,
+                             boolean registered, boolean ownerMatch, boolean causeMatch,
+                             int age, int shots, int priorParts) {}
     private record Pixel(int x, int y) {}
     private record Frame(NativeImage image, long render, long read, long end, int tick,
                          Pixel pixel, String state, int nearby) {}
@@ -58,6 +61,7 @@ public final class HostedCombatObservation implements AutoCloseable {
     private volatile int tick;
     private volatile String limit;
     private volatile RuntimeException failure;
+    private volatile Rejection rejected;
     // Server only. A TaCZ hit can report multiple damage portions from one projectile.
     private Pillager target;
     private final IdentityHashMap<Projectile, Integer> shots = new IdentityHashMap<>();
@@ -151,20 +155,45 @@ public final class HostedCombatObservation implements AutoCloseable {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void damaged(LivingDamageEvent.Post event) {
-        if (!active || !server.isSameThread() || event.getEntity() != target || confirmed
+        if (!active || !server.isSameThread() || event.getEntity() != target || confirmed || rejected != null
                 || event.getNewDamage() <= 0) return;
         var source = event.getSource();
         var player = server.getPlayerList().getPlayer(owner);
         int now = server.getTickCount();
-        if (!(source.getDirectEntity() instanceof Projectile shot) || player == null
-                || source.getEntity() != player || shot.getOwner() != player || !shots.containsKey(shot)
-                || now - shots.get(shot) > 20) {
+        var direct = source.getDirectEntity();
+        Projectile shot = direct instanceof Projectile p ? p : null;
+        Integer joined = shots.get(shot);
+        int age = joined == null ? -1 : now - joined;
+        boolean ownerMatch = player != null && shot != null && shot.getOwner() == player;
+        boolean causeMatch = player != null && source.getEntity() == player;
+        String type = damageType(source);
+        if (shot == null || !ownerMatch || !causeMatch || joined == null || age < 0 || age > 20
+                || !Float.isFinite(event.getNewDamage())
+                || !(type.equals("tacz:bullet") || type.equals("tacz:bullet_ignore_armor"))) {
+            String kind = direct == null ? "none" : shot == null ? "non_projectile"
+                    : shot.getClass().getName().equals("com.tacz.guns.entity.EntityKineticBullet")
+                    ? "tacz_bullet" : "other_projectile";
+            rejected = new Rejection(now, target.getId(), type, event.getNewDamage(), kind, joined != null,
+                    ownerMatch, causeMatch, age, shots.size(), parts);
             stop("unmatched_damage");
             return;
         }
         lastImpact = shot.getUUID();
         impactTick = now;
         parts++;
+    }
+
+    private static String damageType(net.minecraft.world.damagesource.DamageSource source) {
+        String key = source.typeHolder().unwrapKey().map(k -> k.location().toString()).orElse("unknown");
+        return switch (key) {
+            case "tacz:bullet", "tacz:bullet_ignore_armor", "minecraft:generic", "minecraft:generic_kill",
+                    "minecraft:arrow", "minecraft:player_attack", "minecraft:mob_attack", "minecraft:fall",
+                    "minecraft:in_wall", "minecraft:magic", "minecraft:in_fire", "minecraft:on_fire",
+                    "minecraft:thorns", "minecraft:cramming", "unknown" -> key;
+            default -> key.startsWith("activeragdoll:") ? "activeragdoll_other"
+                    : key.startsWith("minecraft:") ? "minecraft_other"
+                    : key.startsWith("tacz:") ? "tacz_other" : "other";
+        };
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -176,7 +205,7 @@ public final class HostedCombatObservation implements AutoCloseable {
             return;
         }
         var source = event.getSource();
-        String type = source.typeHolder().unwrapKey().map(k -> k.location().toString()).orElse("unknown");
+        String type = damageType(source);
         var player = server.getPlayerList().getPlayer(owner);
         if (!armed || death != null || player == null || source.getEntity() != player
                 || !(source.getDirectEntity() instanceof Projectile bullet) || bullet.getOwner() != player
@@ -325,6 +354,13 @@ public final class HostedCombatObservation implements AutoCloseable {
 
     private void save() throws IOException {
         Death d = death;
+        Rejection r = rejected;
+        if (r != null) {
+            LOG.warn("BA_CLIENT COMBAT_REJECT tick={} id={} type={} amount={} direct={} registered={} "
+                            + "ownerMatch={} causeMatch={} age={} shots={} priorParts={}",
+                    r.tick, r.id, r.type, r.amount, r.direct, r.registered, r.ownerMatch, r.causeMatch,
+                    r.age, r.shots, r.priorParts);
+        }
         if (d != null) {
             LOG.info("BA_CLIENT COMBAT_OBS subject={} id={} role={} tick={} source={} projectile={} "
                             + "gun=tacz:m4a1 shots={} damageParts={} confirmed={}",

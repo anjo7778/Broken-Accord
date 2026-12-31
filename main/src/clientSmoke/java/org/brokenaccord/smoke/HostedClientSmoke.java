@@ -35,6 +35,7 @@ import org.brokenaccord.BrokenAccord;
 import org.brokenaccord.HostedIsolatedScene;
 import org.brokenaccord.HostedControlScene;
 import org.brokenaccord.HostedCombatScene;
+import org.brokenaccord.HostedPlayerCrossing;
 import org.brokenaccord.smoke.control.HostedCombatObservation;
 import org.brokenaccord.smoke.control.HostedRagdollControl;
 import org.brokenaccord.smoke.control.HostedRagdollStatus;
@@ -65,7 +66,7 @@ public final class HostedClientSmoke {
         SHOT_SCENE, GUNPLAY, PROJECTILE, RETIRE_SCENE, RELOAD, PAUSE_LANE, RESTORE_PLAYER, MENU,
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT,
-        ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END,
+        ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
@@ -101,6 +102,8 @@ public final class HostedClientSmoke {
     private static final boolean ISOLATED_MODE = "true".equals(System.getenv("BA_ISOLATED_SCENE"));
     private static final boolean CONTROL_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_RAGDOLL_CONTROL"));
     private static final boolean COMBAT_MODE = ISOLATED_MODE && System.getenv("BA_RAGDOLL_COMBAT") != null;
+    private static final boolean CROSSING_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_CROSSING"));
+    private static HostedPlayerCrossing crossing;
     private static final HostedCombatObservation COMBAT = new HostedCombatObservation();
     private static volatile HostedCombatScene combatScene;
     private static boolean firing;
@@ -157,11 +160,14 @@ public final class HostedClientSmoke {
             }
             advance(mc, run < ROLES.length ? ROLES[run] : Role.SPECTATE);
         } catch (Exception | LinkageError e) {
+            if (COMBAT_MODE) combatInput(mc, "beforeAbort");
             try {
                 GUNPLAY.abort(mc);
+                if (COMBAT_MODE) firing = false;
             } catch (RuntimeException | LinkageError cleanup) {
                 e.addSuppressed(cleanup);
             }
+            if (COMBAT_MODE) combatInput(mc, "afterAbort");
             try {
                 RELOAD.abort(mc);
             } catch (RuntimeException | LinkageError cleanup) {
@@ -212,9 +218,10 @@ public final class HostedClientSmoke {
                 LOG.warn("BA_CLIENT failure frame unavailable", frameError);
             }
             step = Step.DONE;
-            if (scene != null || controlScene != null || combatScene != null) {
+            if (scene != null || controlScene != null || combatScene != null || crossing != null) {
                 try {
-                    (combatScene != null ? combatScene.closeAsync() : controlScene != null ? controlScene.closeAsync() : scene.closeAsync()).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                    (crossing != null ? crossing.abort(mc) : combatScene != null ? combatScene.closeAsync(false)
+                            : controlScene != null ? controlScene.closeAsync() : scene.closeAsync()).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                             .whenComplete((unused, problem) -> mc.execute(() -> {
                                 if (problem != null) LOG.error("BA_CLIENT FAIL scene cleanup", problem);
                                 mc.stop();
@@ -226,6 +233,16 @@ public final class HostedClientSmoke {
             }
             mc.stop();
         }
+    }
+
+    private static boolean combatInput(Minecraft mc, String phase) {
+        var shoot = Arrays.stream(mc.options.keyMappings)
+                .filter(key -> "key.tacz.shoot.desc".equals(key.getName())).toList();
+        boolean attack = mc.options.keyAttack.isDown();
+        boolean down = shoot.stream().anyMatch(KeyMapping::isDown);
+        LOG.info("BA_CLIENT COMBAT_INPUT phase={} firing={} attack={} shoot={} bindings={} completeShots={}",
+                phase, firing, attack, down, shoot.size(), playerShots);
+        return !firing && !attack && !down && shoot.size() == 1;
     }
 
     private static void advance(Minecraft mc, Role role) throws IOException {
@@ -242,7 +259,8 @@ public final class HostedClientSmoke {
                         .filter(key -> "key.brokenaccord.battle_menu".equals(key.getName())).findFirst().orElseThrow();
                 if (ISOLATED_MODE) {
                     Path home = mc.gameDirectory.toPath().toRealPath();
-                    require(MODS && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                    require((CROSSING_MODE ? !CONTROL_MODE && !COMBAT_MODE : MODS)
+                            && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
                             && "Linux".equals(System.getenv("RUNNER_OS"))
                             && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
                             && home.getFileName().toString().startsWith("ba-client-isolated-")
@@ -495,6 +513,11 @@ public final class HostedClientSmoke {
                         && server.getWorldPath(LevelResource.ROOT).toRealPath().equals(
                                 mc.gameDirectory.toPath().toRealPath().resolve("saves/Broken Accord Demo")),
                         "Expected the private isolated demo");
+                if (CROSSING_MODE) {
+                    crossing = new HostedPlayerCrossing(mc);
+                    next(Step.CROSSING);
+                    return;
+                }
                 if (COMBAT_MODE) {
                     combatScene = new HostedCombatScene(mc);
                     next(Step.COMBAT_SETUP);
@@ -503,6 +526,15 @@ public final class HostedClientSmoke {
                 run = ROLES.length;
                 mc.player.connection.sendCommand("gamemode spectator");
                 next(Step.MODE);
+            }
+            case CROSSING -> {
+                require(Util.getMillis() - started < 50_000, "Crossing timeout");
+                if (crossing.tick(mc)) return;
+                require(!mc.options.keyUp.isDown() && !mc.options.keyAttack.isDown() && !BattleClient.pending()
+                        && !mc.player.isSpectator() && !mc.player.isCreative(), "Invalid crossing teardown");
+                LOG.info("BA_CLIENT CROSS END matches=2 released=true cleaned=true");
+                step = Step.DONE;
+                mc.stop();
             }
             case COMBAT_SETUP -> {
                 require(Util.getMillis() - started < 10_000, "Combat deployment timeout");
@@ -538,12 +570,12 @@ public final class HostedClientSmoke {
             }
             case COMBAT_END -> {
                 require(Util.getMillis() - started < 10_000, "Combat cleanup timeout");
-                var cleanup = combatScene.closeAsync();
+                var cleanup = combatScene.closeAsync(true);
                 if (!cleanup.isDone()) return;
                 cleanup.join();
                 if (!verifiedRound(mc, Role.NONE, 0)) return;
                 require(previousMatch == 1 && !mc.player.isSpectator() && mc.player.isAlive()
-                        && !mc.options.keyAttack.isDown() && !BattleClient.pending(), "Invalid combat teardown");
+                        && combatInput(mc, "verify") && !BattleClient.pending(), "Invalid combat teardown");
                 LOG.info("BA_CLIENT COMBAT_OBS END captured=true cleaned=true");
                 step = Step.DONE;
                 mc.stop();

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from activity_cases import ActivityCases
 
 if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("Hosted Actions only")
@@ -54,7 +55,7 @@ def stopped(variant):
     return row
 
 
-class ProfileEvidence(unittest.TestCase):
+class ProfileEvidence(ActivityCases, unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

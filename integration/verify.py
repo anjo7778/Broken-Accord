@@ -155,6 +155,7 @@ def inspect_jar(project):
                                          "org/brokenaccord/HostedIsolatedScene",
                                          "org/brokenaccord/HostedControlScene",
                                          "org/brokenaccord/HostedCombatScene",
+                                         "org/brokenaccord/HostedPlayerCrossing",
                                          "org/brokenaccord/HostedSquadTrial",
                                          "org/brokenaccord/HostedLaneTrial",
                                          "org/brokenaccord/HostedBotReload",
@@ -445,7 +446,8 @@ def heavy(log):
 
 
 def smoke_outputs(build):
-    scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene")
+    scenes = ("HostedShotScene", "HostedIsolatedScene", "HostedControlScene", "HostedCombatScene",
+              "HostedPlayerCrossing")
     package = Path("org/brokenaccord/smoke")
     for source_set in ("main", "test"):
         ordinary = build / "classes/java" / source_set / package

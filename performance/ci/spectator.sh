@@ -26,6 +26,13 @@ esac
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 export BA_PROFILE_CANDIDATES=${BA_PROFILE_CANDIDATES:-1}
 case "$BA_PROFILE_CANDIDATES" in 1|2|3) ;; *) exit 2 ;; esac
+export BA_PROFILE_ACTIVITY=${BA_PROFILE_ACTIVITY:-false}
+case "$BA_PROFILE_ACTIVITY" in
+    true) [[ ${2:-short} == short && ( "$variant" == baseline || "$variant" == targeting ) &&
+             "$BA_PROFILE_CANDIDATES" == 1 && -z ${BA_PROFILE_WORKERS:-} ]] ;;
+    false) ;;
+    *) exit 2 ;;
+esac
 if [[ -n ${BA_PROFILE_WORKERS:-} ]]; then
     [[ "$variant" == targeting && ${2:-short} == short && "$BA_PROFILE_CANDIDATES" == 1 ]]
     case "$BA_PROFILE_WORKERS" in 2|4) ;; *) exit 2 ;; esac
@@ -52,6 +59,12 @@ rc=0
     cd main
     # Runner-dependent ergonomic heap sizes can otherwise invalidate a matched group.
     export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Xmx3840m"
+    if [[ "$BA_PROFILE_ACTIVITY" == true ]]; then
+        export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dbrokenaccord.activity=true"
+        if [[ "$variant" == targeting ]]; then
+            export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dbrokenaccord.workers=2"
+        fi
+    fi
     if [[ "$variant" == targeting || "$variant" == both ]]; then
         export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dbrokenaccord.candidates=$BA_PROFILE_CANDIDATES"
     fi
