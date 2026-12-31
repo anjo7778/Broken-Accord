@@ -23,9 +23,11 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.ModList;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.client.event.RenderLivingEvent;
 import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import org.brokenaccord.client.RiflemanRenderer;
 import org.brokenaccord.locomotion.client.PillagerLocomotion.Outcome;
@@ -48,8 +50,8 @@ public final class HostedGait {
     private ServerPlayer player;
     private Soldier subject, ally;
     private Pillager control;
-    private int elapsed, dead;
-    private boolean returningFire;
+    private int elapsed, dead, discharges, deathEvents;
+    private boolean returningFire, casualtyVerified;
     private BlockPos point;
     private Vec3 from;
 
@@ -57,6 +59,8 @@ public final class HostedGait {
     private static final class Counts {
         int applied, restored, changed, sprint, crouch, vanilla, frames, bad, draws;
         int pre, post, canceled, present, movingApplied;
+        int beforeSetup, afterSetup, bypassed, armChanges;
+        final EnumMap<Outcome, Integer> outcomes = new EnumMap<>(Outcome.class);
         float sink;
         double travel;
         long first, last;
@@ -67,6 +71,14 @@ public final class HostedGait {
     private Shot frame;
     private final java.util.ArrayDeque<CompletableFuture<Void>> writes = new java.util.ArrayDeque<>();
     private int sequence;
+    private boolean reported;
+
+    public static boolean expectsRagdoll(boolean armed) {
+        String loadout = System.getenv("BA_GAIT_LOADOUT");
+        check(armed ? "mods".equals(loadout) || "rifle".equals(loadout) : "standalone".equals(loadout),
+                "gait loadout selector");
+        return "mods".equals(loadout);
+    }
 
     public HostedGait(Minecraft mc) {
         server = mc.getSingleplayerServer();
@@ -99,7 +111,7 @@ public final class HostedGait {
         command("ba start 1 30 120");
         battle = BrokenAccord.battle;
         check(battle != null && battle.squads == null && battle.lanes == null && battle.team(player) == null
-                && battle.weapons.available() == rifles && battle.weapons.ragdoll == rifles, "gait loadout");
+                && battle.weapons.available() == rifles && battle.weapons.ragdoll == expectsRagdoll(rifles), "gait loadout");
         var forward = battle.front().forward();
         var across = forward.getClockWise();
         point = battle.front().center().relative(across, -1);
@@ -113,6 +125,17 @@ public final class HostedGait {
         actor.getNavigation().stop();
         actor.setDeltaMovement(Vec3.ZERO);
         actor.moveTo(pos.x, pos.y, pos.z, forward.getOpposite().toYRot(), 0);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void casualty(LivingDeathEvent event) {
+        if (!server.isSameThread() || event.getEntity() != subject) return;
+        var source = event.getSource();
+        var direct = source.getDirectEntity();
+        boolean owned = direct instanceof net.minecraft.world.entity.projectile.Projectile p && p.getOwner() == ally;
+        BrokenAccord.LOG.info("BA_CLIENT GAIT SOURCE count={} age={} type={} attacker={} direct={} projectileOwner={} canceled={}",
+                ++deathEvents, elapsed, source.getMsgId(), source.getEntity() == ally,
+                direct == null ? "none" : direct.getClass().getSimpleName(), owned, event.isCanceled());
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -136,8 +159,9 @@ public final class HostedGait {
                     if (bot.side == Side.EDC) subject = bot; else ally = bot;
                 }
                 place(ally, -32);
-                BrokenAccord.LOG.info("BA_CLIENT GAIT START mods={} uuid={} id={} ally={} side=EDC", rifles,
-                        subject.getUUID(), subject.getId(), ally.getUUID());
+                BrokenAccord.LOG.info("BA_CLIENT GAIT START mods={} uuid={} id={} ally={} side=EDC ragdoll={}",
+                        ModList.get().isLoaded("tacz"), subject.getUUID(), subject.getId(), ally.getUUID(),
+                        ModList.get().isLoaded("activeragdoll"));
             }
             ally.getNavigation().stop();
             check(ally.isAlive() && battle.spawns == 2, "gait identities");
@@ -168,8 +192,14 @@ public final class HostedGait {
                 subject.setShiftKeyDown(false);
                 subject.setPose(Pose.STANDING);
                 place(subject, 10);
-                place(ally, -5);
+                place(ally, rifles ? -5 : 5);
                 subject.cooldown = 0;
+            }
+            int fired = battle.weapons.shots + battle.weapons.arrows;
+            if (fired != discharges || dead == 0 && !subject.isAlive()) {
+                discharges = fired;
+                BrokenAccord.LOG.info("BA_CLIENT GAIT EXCHANGE age={} fired={} range={} natoHealth={} edcHealth={} hits={}",
+                        age, fired, ally.distanceTo(subject), ally.getHealth(), subject.getHealth(), battle.hits);
             }
             if (subject.isAlive()) {
                 subject.getNavigation().stop();
@@ -189,14 +219,20 @@ public final class HostedGait {
                 return;
             }
             if (control == null) {
-                check(returningFire && battle.natoKills == 1 && battle.deaths == 1 && battle.hits > 0 && subject.isRemoved(),
-                        "gait casualty");
+                BrokenAccord.LOG.info("BA_CLIENT GAIT CASUALTY returning={} kills={} deaths={} hits={} removed={} events={} remainingHealth={}",
+                        returningFire, battle.natoKills, battle.deaths, battle.hits, subject.isRemoved(), deathEvents,
+                        subject.getHealth());
+                // Preserve the original tick-61 gate and collect the control and teardown evidence even on a mismatch.
+                casualtyVerified = returningFire && battle.natoKills == 1 && battle.deaths == 1
+                        && battle.hits > 0 && subject.isRemoved();
                 control = new Pillager(EntityType.PILLAGER, battle.level);
                 control.setCustomName(Component.literal("EDC"));
                 control.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.GOLDEN_HELMET));
                 control.setNoAi(true);
                 place(control, 10);
-                check(battle.level.addFreshEntity(control), "gait control");
+                boolean added = battle.level.addFreshEntity(control);
+                BrokenAccord.LOG.info("BA_CLIENT GAIT CONTROL added={} uuid={} id={}", added, control.getUUID(), control.getId());
+                check(added, "gait control");
             }
             shot = new Shot(Phase.VANILLA, dead - 60, control.getUUID(), control.getId(), 0);
             if (dead >= 110) {
@@ -207,14 +243,16 @@ public final class HostedGait {
                         && (rifles ? row.rifleShots() > 0 : row.arrowsFired() > 0), "gait teardown");
                 command("ba reset");
                 check(BrokenAccord.battle == null && BrokenAccord.lastRound(battle.level).isEmpty(), "gait reset");
-                BrokenAccord.LOG.info("BA_CLIENT GAIT STOP shots={} arrows={} kills=1 control={} cleaned=true",
-                        row.rifleShots(), row.arrowsFired(), control.getUUID());
+                BrokenAccord.LOG.info("BA_CLIENT GAIT STOP shots={} arrows={} kills={} control={} cleaned=true",
+                        row.rifleShots(), row.arrowsFired(), battle.natoKills, control.getUUID());
                 done = true;
             }
         } catch (Exception | LinkageError error) {
-            BrokenAccord.LOG.info("BA_CLIENT GAIT ABORT elapsed={} dead={} type={} shots={} arrows={} hits={}",
+            int line = Arrays.stream(error.getStackTrace()).filter(f -> HostedGait.class.getName().equals(f.getClassName()))
+                    .mapToInt(StackTraceElement::getLineNumber).findFirst().orElse(-1);
+            BrokenAccord.LOG.info("BA_CLIENT GAIT ABORT elapsed={} dead={} type={} shots={} arrows={} hits={} line={}",
                     elapsed, dead, error.getClass().getSimpleName(), battle == null ? 0 : battle.weapons.shots,
-                    battle == null ? 0 : battle.weapons.arrows, battle == null ? 0 : battle.hits);
+                    battle == null ? 0 : battle.weapons.arrows, battle == null ? 0 : battle.hits, line);
             failed = error;
         }
     }
@@ -263,12 +301,17 @@ public final class HostedGait {
                     c.bad++;
             }
             case BEFORE -> {
+                c.beforeSetup++;
                 active = c;
                 before = pose(root);
                 arms = pair(root, "arm");
             }
             case AFTER -> {
-                if (active != c || before == null || !Arrays.equals(arms, pair(root, "arm"))) {
+                c.afterSetup++;
+                c.outcomes.merge(result, 1, Integer::sum);
+                boolean armChange = active == c && !Arrays.equals(arms, pair(root, "arm"));
+                if (armChange) c.armChanges++;
+                if (active != c || before == null || armChange) {
                     c.bad++;
                     return;
                 }
@@ -289,7 +332,14 @@ public final class HostedGait {
             }
             case RESTORED -> {
                 c.draws++;
-                if (result == null) return; // A canceled renderer call never reached setupAnim.
+                if (result == null) {
+                    // A wrapped draw returned without invoking StrideModel.setupAnim. Cause unknown.
+                    if (++c.bypassed == 1)
+                        BrokenAccord.LOG.info("BA_CLIENT GAIT BYPASS phase={} age={} uuid={} item={} pose={} sprint={} crouch={} pre={} post={} canceled={}",
+                                s.phase, s.age, s.uuid, actor.getMainHandItem().getItem(), actor.getPose(),
+                                actor.isSprinting(), actor.isCrouching(), c.pre, c.post, c.canceled);
+                    return;
+                }
                 if (active != c || !Arrays.equals(before, pose(root))) c.bad++;
                 else if (result == Outcome.APPLIED) c.restored++;
                 active = null;
@@ -337,9 +387,23 @@ public final class HostedGait {
         NeoForge.EVENT_BUS.unregister(this);
     }
 
+    private void callbacks() {
+        if (reported) return;
+        reported = true;
+        for (var phase : Phase.values()) {
+            var c = counts.get(phase);
+            BrokenAccord.LOG.info("BA_CLIENT GAIT CALLBACKS phase={} pre={} post={} canceled={} draws={} bypassed={} before={} after={} armChanges={} applied={} restored={} notSoldier={} vanillaState={} unsupported={} bad={}",
+                    phase, c.pre, c.post, c.canceled, c.draws, c.bypassed, c.beforeSetup, c.afterSetup,
+                    c.armChanges, c.applied, c.restored, c.outcomes.getOrDefault(Outcome.NOT_SOLDIER, 0),
+                    c.outcomes.getOrDefault(Outcome.VANILLA_STATE, 0), c.outcomes.getOrDefault(Outcome.UNSUPPORTED_MODEL, 0),
+                    c.bad);
+        }
+    }
+
     public boolean finished(Minecraft mc) {
         if (failed != null) throw new IllegalStateException("Gait scene", failed);
         if (!done) return false;
+        callbacks();
         for (var write : writes) write.join();
         boolean valid = true;
         for (var phase : Phase.values()) {
@@ -358,12 +422,14 @@ public final class HostedGait {
             }
             if (phase == Phase.VANILLA) valid &= c.vanilla > 0 && c.applied == 0;
         }
+        check(casualtyVerified, "gait casualty");
         check(valid, "pose, identity or restore evidence");
         detach(mc);
         return true;
     }
 
     public CompletableFuture<Void> abort(Minecraft mc) {
+        callbacks();
         detach(mc);
         return server.submit(() -> {
             if (control != null) control.discard();

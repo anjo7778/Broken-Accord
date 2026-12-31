@@ -2,8 +2,9 @@
 # One fresh single-player client per loadout on GitHub Actions.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
-variant=${1:?expected standalone or mods}
-[[ "$variant" == standalone || "$variant" == mods ]]
+variant=${1:?expected standalone, rifle or mods}
+[[ "$variant" == standalone || "$variant" == rifle || "$variant" == mods ]]
+export BA_GAIT_LOADOUT="$variant"
 export BA_CLIENT_HOME BA_GAIT=true BA_ISOLATED_SCENE=true BA_RAGDOLL_CONTROL=false BA_LATE_OBSERVATION=false
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 unset BA_RAGDOLL_COMBAT BA_CROSSING BA_CAPACITY BA_CAPACITY_SEARCH BA_SQUAD_DEPLOY
@@ -13,10 +14,19 @@ mkdir -p "$PWD/evidence"
 mkdir "$out" "$BA_CLIENT_HOME/frames"
 args=(-PbaClientSmoke)
 mods=false
-if [[ "$variant" == mods ]]; then
+ragdoll=false
+if [[ "$variant" != standalone ]]; then
   mods=true
   bash ci/mods.sh
-  args+=("-PcompatDir=$RUNNER_TEMP/compat")
+  compat="$RUNNER_TEMP/compat"
+  if [[ "$variant" == rifle ]]; then
+    mkdir "$BA_CLIENT_HOME/only-tacz"
+    cp "$compat/tacz.jar" "$BA_CLIENT_HOME/only-tacz/"
+    compat="$BA_CLIENT_HOME/only-tacz"
+  else
+    ragdoll=true
+  fi
+  args+=("-PcompatDir=$compat")
 fi
 cat > "$BA_CLIENT_HOME/options.txt" <<'OPTIONS'
 version:3955
@@ -51,7 +61,9 @@ if ((rc != 0)) || grep -Eq '^BA_CLIENT (FAIL|DEATH|CROSS|COMBAT_OBS|CONTROL|ISOL
   exit 1
 fi
 grep -Fqx 'BA_GAIT_LAUNCH oom=0' "$out/steps.log"
-for marker in "START mods=$mods " 'OUTGOING age=' 'STOP shots=' "PASS mods=$mods cleaned=true"; do
+grep -Eq "^BA_CLIENT GAIT START mods=$mods .* side=EDC ragdoll=$ragdoll$" "$out/steps.log"
+grep -Fxq "BA_CLIENT GAIT PASS mods=$mods cleaned=true ragdoll=$ragdoll" "$out/steps.log"
+for marker in 'START ' 'OUTGOING age=' 'CASUALTY returning=true kills=1 deaths=1 ' 'CONTROL added=true ' 'STOP shots=' 'PASS '; do
   [[ $(grep -Fc "BA_CLIENT GAIT $marker" "$out/steps.log") == 1 ]]
 done
 for phase in WALK SPRINT CROUCH FIRE DEATH VANILLA; do

@@ -29,8 +29,13 @@ def review(folder):
     start, = records["START"]
     stop, = records["STOP"]
     passed, = records["PASS"]
-    require(folder.name in ("gait-mods", "gait-standalone"), "unknown variant")
-    require(start["mods"] == passed["mods"] == str(folder.name == "gait-mods").lower(), "wrong variant")
+    # Both armed profiles load TaCZ. Only the combined one may have the ragdoll mod.
+    profiles = {"gait-standalone": ("false", "false"), "gait-rifle": ("true", "false"),
+                "gait-mods": ("true", "true")}
+    require(folder.name in profiles, "unknown variant")
+    for marker in (start, passed):
+        require((marker.get("mods"), marker.get("ragdoll")) == profiles[folder.name],
+                "wrong or incomplete loaded mod set for " + folder.name)
     require(start["side"] == "EDC" and stop["kills"] == "1" and stop["cleaned"] == passed["cleaned"] == "true",
             "missing casualty or cleanup")
     actor, ally, control = UUID(start["uuid"]), UUID(start["ally"]), UUID(stop["control"])

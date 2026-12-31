@@ -16,7 +16,7 @@ class GaitEvidence(unittest.TestCase):
         self.folder.mkdir()
         self.log = self.folder / "steps.log"
         self.actor, ally, self.control = (UUID(int=i) for i in range(1, 4))
-        rows = [f"START mods=true uuid={self.actor} ally={ally} side=EDC"]
+        rows = [f"START mods=true uuid={self.actor} ally={ally} side=EDC ragdoll=true"]
         seq = 1000
         for phase in PHASES:
             moving = phase in PHASES[:3]
@@ -35,7 +35,7 @@ class GaitEvidence(unittest.TestCase):
             rows.append(f"RESULT phase={phase} frames={count} spanMs={(count-1)*33} bad=0 "
                         f"applied={applied} restored={applied} vanilla={int(phase == 'VANILLA')}")
             rows.append(f"TRACE phase={phase} present={count} movingApplied={applied} post={count}")
-        rows += [f"STOP kills=1 control={self.control} cleaned=true", "PASS mods=true cleaned=true"]
+        rows += [f"STOP kills=1 control={self.control} cleaned=true", "PASS mods=true cleaned=true ragdoll=true"]
         self.text = "".join("BA_CLIENT GAIT " + row + "\n" for row in rows)
         self.log.write_text(self.text)
 
@@ -43,6 +43,22 @@ class GaitEvidence(unittest.TestCase):
         frames = review(self.folder)
         self.assertEqual(str(self.control), frames["VANILLA"][0]["uuid"])
         self.assertEqual(len(frames["WALK"][0]["sha256"]), 64)
+
+    def test_isolated_profiles(self):
+        folder = self.folder
+        for variant, armed in (("rifle", "true"), ("standalone", "false")):
+            with self.subTest(variant=variant):
+                folder = folder.rename(folder.with_name("gait-" + variant))
+                log = folder / "steps.log"
+                expected = self.text.replace("ragdoll=true", "ragdoll=false").replace("mods=true", "mods=" + armed)
+                log.write_text(expected)
+                self.assertEqual(len(review(folder)["WALK"]), 6)
+                for invalid in (self.text, expected.replace(" ragdoll=false", "", 1),
+                                expected.replace("PASS mods=" + armed, "PASS mods=" + ("false" if armed == "true" else "true")),
+                                expected.replace("cleaned=true ragdoll=false", "cleaned=true ragdoll=true")):
+                    with self.assertRaisesRegex(ValueError, "loaded mod set"):
+                        log.write_text(invalid)
+                        review(folder)
 
     def test_stale_or_reordered(self):
         for old, new in (("gait-1001-", "gait-1000-"), ("elapsedMs=33", "elapsedMs=90"),

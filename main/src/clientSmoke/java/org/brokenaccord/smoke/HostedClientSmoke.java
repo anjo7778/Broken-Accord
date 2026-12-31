@@ -266,7 +266,8 @@ public final class HostedClientSmoke {
                 if (!visible(mc, "BattleTitleScreen")) return;
                 require(mc.gameDirectory.toPath().toRealPath().equals(Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath()),
                         "Refusing to use a world outside the isolated client home");
-                require(ModList.get().isLoaded("tacz") == MODS && ModList.get().isLoaded("activeragdoll") == MODS,
+                boolean expectedGore = GAIT_MODE ? HostedGait.expectsRagdoll(MODS) : MODS;
+                require(ModList.get().isLoaded("tacz") == MODS && ModList.get().isLoaded("activeragdoll") == expectedGore,
                         "Unexpected gameplay mods");
                 menu = Arrays.stream(mc.options.keyMappings)
                         .filter(key -> "key.brokenaccord.battle_menu".equals(key.getName())).findFirst().orElseThrow();
@@ -632,7 +633,8 @@ public final class HostedClientSmoke {
                 require(Util.getMillis() - started < 105_000, "Gait timeout");
                 if (!gait.finished(mc)) return;
                 gait = null;
-                LOG.info("BA_CLIENT GAIT PASS mods={} cleaned=true", MODS);
+                LOG.info("BA_CLIENT GAIT PASS mods={} cleaned=true ragdoll={}",
+                        ModList.get().isLoaded("tacz"), ModList.get().isLoaded("activeragdoll"));
                 step = Step.DONE;
                 mc.stop();
             }
