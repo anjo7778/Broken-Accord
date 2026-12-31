@@ -38,6 +38,7 @@ import org.brokenaccord.client.mapview.MapLayout;
 import org.brokenaccord.tacmap.LocalPlayer;
 import org.brokenaccord.tacmap.TacticalMap;
 import org.brokenaccord.smoke.accessibility.HostedMenuChecks;
+import org.brokenaccord.smoke.editor.HostedEditorChecks;
 import org.brokenaccord.smoke.gunplay.HostedGunplayChecks;
 import org.brokenaccord.smoke.player.HostedPlayerChecks;
 import org.brokenaccord.smoke.projectile.HostedProjectileChecks;
@@ -64,6 +65,7 @@ public final class HostedClientSmoke {
     private static final Role[] ROLES = { Role.NATO, Role.EDC, Role.SPECTATE };
     private static final boolean MODS = Boolean.getBoolean("brokenaccord.expectCompat");
     private static final HostedMenuChecks ACCESS = new HostedMenuChecks();
+    private static final HostedEditorChecks EDITOR = new HostedEditorChecks();
     private static final BattleMap MAP = new BattleMap();
     private static int mapDeployments, mapRespawns, mapStops;
     private static final HostedPlayerChecks PLAYER = new HostedPlayerChecks();
@@ -192,6 +194,7 @@ public final class HostedClientSmoke {
     }
 
     private static void advance(Minecraft mc, Role role) throws IOException {
+        if (!ISOLATED_MODE && run == 0 && EDITOR.tick(mc)) return;
         if (!ISOLATED_MODE && run == 0 && ACCESS.tick(mc, menu)) return;
         switch (step) {
             case TITLE -> {
@@ -213,7 +216,7 @@ public final class HostedClientSmoke {
                     try (var saves = Files.list(home.resolve("saves"))) {
                         require(saves.findAny().isEmpty(), "Expected no prior saves");
                     }
-                } else if (ACCESS.beginTitle(mc)) return;
+                } else if (EDITOR.beginTitle(mc) || ACCESS.beginTitle(mc)) return;
                 var conflicts = Arrays.stream(mc.options.keyMappings).filter(k -> k != menu && k.same(menu))
                         .map(KeyMapping::getName).toList();
                 LOG.info("BA_CLIENT binding={} conflicts={}", menu.getDefaultKey().getName(), conflicts);

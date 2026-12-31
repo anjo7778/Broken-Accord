@@ -35,11 +35,31 @@ public final class RegionalFront {
         return Detail.REGION;
     }
 
-    /** Stagger optional advice. Never postpone live damage, movement or target validation. */
+    /** Every-tick callers only. Never postpone live damage, movement or target validation. */
     public static boolean due(UUID squad, int tick, Detail detail, boolean urgent) {
+        return dueOnPass(squad, tick, 1, detail, urgent);
+    }
+
+    /** Call once per regularly spaced pass. Assign phases to passes the caller can actually visit. */
+    public static boolean dueOnPass(UUID squad, long tick, int step, Detail detail, boolean urgent) {
         if (urgent) return true;
         int period = switch (detail) { case LOCAL -> 5; case SQUAD -> 20; case REGION -> 200; };
-        return Math.floorMod(tick, period) == Math.floorMod(squad.hashCode(), period);
+        int phases = phases(step, period);
+        return Math.floorMod(Math.floorDiv(tick, step), phases) == Math.floorMod(squad.hashCode(), phases);
+    }
+
+    /** Stagger optional observations by stable side and slot, independent of casualties and enemy counts. */
+    public static boolean slotDue(int side, int slot, long tick, int step, int period) {
+        if ((side != 0 && side != 1) || slot < 0) throw new IllegalArgumentException("Side or slot");
+        int phases = phases(step, period);
+        long offset = (long) slot + side * (phases / 2);
+        return Math.floorMod(Math.floorDiv(tick, step), phases) == offset % phases;
+    }
+
+    private static int phases(int step, int period) {
+        if (step <= 0 || period <= 0 || period % step != 0)
+            throw new IllegalArgumentException("Refresh period must be a positive multiple of the pass interval");
+        return period / step;
     }
 
     public State register(UUID id, Region region, UUID objective, List<UUID> members, long supplies) {

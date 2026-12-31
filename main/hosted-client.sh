@@ -97,6 +97,14 @@ done
 echo "::group::Smoke frame previews for remote review"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java "${review[@]}"
 echo "::endgroup::"
+[[ $(grep -Fc 'BA_CLIENT EDITOR PASS pages=6 gui=320x240 resize=640x360 rejected=1 stale=1 late=1 duplicates=2 writes=0 returns=2' "$output/steps.log") == 1 ]] ||
+  { echo "::error::Missing or duplicate editor screen pass"; exit 1; }
+awk '
+  /BA_CLIENT EDITOR page=/ {pages++}
+  /BA_CLIENT EDITOR PASS / {editor=NR; passes++}
+  /BA_CLIENT ACCESS / && !access {access=NR}
+  END {exit !(passes==1 && pages==6 && editor>0 && editor<access)}
+' "$output/steps.log" || { echo "::error::Expected all six editor pages before accessibility checks"; exit 1; }
 grep -Fq 'BA_CLIENT ACCESS PASS cases=6 frames=24 cancellations=12 earlyWrites=0 natoEnter=1' "$output/steps.log" || exit 1
 grep -Fq 'BA_CLIENT ACCESS UNSUPPORTED 1280x720-g4 calculatedMax=3 separateCase=1920x1080-g4' "$output/steps.log" || exit 1
 layouts=()

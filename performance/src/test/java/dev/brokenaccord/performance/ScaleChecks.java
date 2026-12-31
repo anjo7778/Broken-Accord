@@ -12,6 +12,7 @@ final class ScaleChecks {
         prunedNeighborhoods();
         indexed();
         planning();
+        passCadence();
         regions();
         visuals();
         System.out.println("PASS indexed ranking, pressure, tactical paths, regional ownership and cosmetic budgets");
@@ -173,6 +174,53 @@ final class ScaleChecks {
                 require(engine.takePlan(key(1),tick,7).isEmpty(), "Advice replay after " + cause);
             }
         }
+    }
+
+    private static void passCadence() {
+        // Use both a regular battle clock and a nonzero phase crossing the int range.
+        for (long origin : new long[] {0L, Integer.MAX_VALUE - 2L}) {
+            for (int step : new int[] {1, 5}) {
+                for (int period : new int[] {5, 20, 200}) {
+                    var detail = period == 5 ? RegionalFront.Detail.LOCAL
+                            : period == 20 ? RegionalFront.Detail.SQUAD : RegionalFront.Detail.REGION;
+                    // Include negative UUID hashes and phases skipped by tick % period on a five-tick pass.
+                    for (int id = -201; id <= 201; id++) {
+                        UUID squad = new UUID(0, Integer.toUnsignedLong(id));
+                        int count = 0;
+                        for (long tick = origin; tick < origin + period; tick += step) {
+                            if (RegionalFront.dueOnPass(squad, tick, step, detail, false)) count++;
+                            if (origin == 0 && step == 1)
+                                require(RegionalFront.due(squad, (int) tick, detail, false)
+                                        == (tick == Math.floorMod(squad.hashCode(), period)), "Legacy phase");
+                        }
+                        require(count == 1, "Squad phase skipped or repeated");
+                        require(RegionalFront.dueOnPass(squad, origin, step, detail, true), "Urgent advice");
+                    }
+                }
+                for (int size : new int[] {8, 16, 32}) {
+                    int[] visits = new int[2 * size];
+                    for (long tick = origin; tick < origin + 10; tick += step) {
+                        int work = 0;
+                        for (int side = 0; side < 2; side++) {
+                            for (int slot = 0; slot < size; slot++) {
+                                if (!RegionalFront.slotDue(side, slot, tick, step, 10)) continue;
+                                visits[side * size + slot]++;
+                                work++;
+                            }
+                        }
+                        require(work <= (2 * size * step + 9) / 10, "Refreshes bunched on one pass");
+                    }
+                    for (int count : visits) require(count == 1, "Slot phase skipped or repeated");
+                }
+            }
+        }
+        try {
+            RegionalFront.slotDue(0, 0, 5, 3, 10);
+            throw new AssertionError("Accepted an unreachable refresh period");
+        } catch (IllegalArgumentException expected) {
+            // A caller must choose an exact period instead of silently stretching it.
+        }
+        System.out.println("PASS staggered squad and slot advice on one- and five-tick passes");
     }
 
     private static void regions() {

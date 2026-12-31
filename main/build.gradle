@@ -37,6 +37,7 @@ if (smoke || profile || mapPreview) {
 if (smoke) {
     sourceSets.main.java.srcDir 'src/clientSmoke/java'
     sourceSets.main.java.srcDir '../accessibility/src/clientSmoke/java'
+    sourceSets.main.java.srcDir '../editor-checks/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../player-checks/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../gunplay/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../projectile-checks/src/clientSmoke/java'
@@ -144,6 +145,7 @@ if (!smoke && !mapPreview) {
         dependsOn classes
         source fileTree('src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../accessibility/src/clientSmoke/java') { include '**/*.java' }
+        source fileTree('../editor-checks/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../player-checks/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../gunplay/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../projectile-checks/src/clientSmoke/java') { include '**/*.java' }

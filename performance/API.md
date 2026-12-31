@@ -130,6 +130,32 @@ alone do not describe bounds or deployment grids. Never generate advisory nodes 
 unloaded areas. Use the existing slot destination when advice or validation is absent.
 No dependency on a specialist package or new controller is required for V0.1.
 
+### Scheduling optional observations
+
+`dev.brokenaccord.performance.RegionalFront` exposes two pure helpers for experiments.
+Neither is a required part of the targeting bridge. Main owns the cadence and fallback.
+Use the same schedule with and without the performance jar when comparing targeting.
+
+```java
+static boolean dueOnPass(UUID squad, long tick, int step, RegionalFront.Detail detail, boolean urgent)
+static boolean slotDue(int side, int slot, long tick, int step, int period)
+```
+
+Call once per regularly spaced pass. Supply a monotonically increasing battle tick,
+the positive number of ticks between calls and a refresh period divisible by that step.
+For squads the period is 5, 20 or 200 ticks for LOCAL, SQUAD or REGION. Urgent squad
+advice is due immediately. The existing `due` method assumes a call every tick.
+When the caller only runs every fifth tick, use `dueOnPass` with step 5 instead.
+
+For individual observations use permanent side 0 or 1 and the nonnegative slot on
+that side. Never renumber survivors. Given `phases = period / step`, compare the
+pass number modulo phases with `(slot + side * (phases / 2)) % phases`. This
+permits an equivalent schedule in Main without any cross-mod dependency. Keep the
+actual sample turn counter separate and advance it only when taking a sample.
+Reset cached observations and the turn on redeployment or a change of scope.
+Never refresh an old timestamp when a pass is skipped. Validate movement, targets,
+the fire lane and damage on the simulation thread whenever the action occurs.
+
 ## Requested M3 observer bridge in Main
 
 Main supplies this read-only method on `org.brokenaccord.BrokenAccord`. The

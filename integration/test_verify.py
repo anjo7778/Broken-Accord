@@ -211,7 +211,7 @@ class EvidenceTests(unittest.TestCase):
             isolated.mkdir(parents=True)
             expected = ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedAdvance",
                         "HostedBootTrace", "FrameReview",
-                        "accessibility/HostedMenuChecks",
+                        "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                         "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                         "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
                         "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
@@ -406,6 +406,22 @@ class EvidenceTests(unittest.TestCase):
                                 for i in range(count))
                 path.write_text(f'<testsuite tests="{count}" failures="0" errors="0" skipped="0">{cases}</testsuite>')
             self.assertGreaterEqual(sum(verify.junit(directory).values()), 438)
+            fire = directory / "TEST-firelane.FireLaneGuardTest.xml"
+            original = fire.read_text()
+            # Six methods can share the same two labels. Preserve the class
+            # in diagnostics even when a synthetic XML suite has no event log.
+            labels = [f"[{i % 2 + 1}] sample" for i in range(12)] + [f"ordinary{i}()" for i in range(33)]
+            rows = [f"FireLaneGuardTest > method{i // 2}(int) > {label} PASSED"
+                    for i, label in enumerate(labels[:12])]
+            rows.extend(f"FireLaneGuardTest > {label} PASSED" for label in labels[12:])
+            cases = "".join(f'<testcase name="{label}" classname="org.brokenaccord.firelane.FireLaneGuardTest"/>'
+                            for label in labels)
+            fire.write_text(f'<testsuite tests="45" failures="0" errors="0" skipped="0">{cases}</testsuite>')
+            self.assertEqual(verify.junit(directory, "\n".join(rows))["org.brokenaccord.firelane.FireLaneGuardTest"], 45)
+            for events in ("", "\n".join(rows[1:]), "\n".join(rows + [rows[0]])):
+                with self.assertRaisesRegex(ValueError, r"firelane\.FireLaneGuardTest"):
+                    verify.junit(directory, events)
+            fire.write_text(original)
             for cls in ("pathrecovery.PathRecoveryTest", "editorpreview.EditorPreviewServiceTest",
                         "editorgateway.EditorSessionGatewayTest", "griddeployment.GridDeploymentTest",
                         "wavesampling.WaveSamplerTest",

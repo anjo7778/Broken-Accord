@@ -28,6 +28,25 @@ The full hosted `targetingBenchmark` compares an identical synchronous reference
 
 For gameplay use [the matched M3 procedure](INTEGRATED.md). Compare Main's whole-round `orders`, `fallbackScans`, `providerTargets` and `localTargets` only over matching windows. An invalidated proposal is a rejection before application. A rejected batch, an expired batch and an actual fallback scan are distinct events. No small-army multithreading claim follows from pool size. With this partition rule 8v8 or 16v16 generally uses one task. At 32v32 a participating player can bring the roster to 65 and make a second partition possible.
 
+### Cover sampling at 8v8
+
+Main's order loop runs every five ticks. Comparing a slot directly with the battle
+tick modulo ten would visit only two of ten phases. The [optional scheduling
+helpers](API.md#scheduling-optional-observations) use the pass interval so every
+slot gets one opportunity per period. With a ten-tick refresh and eight slots on
+each side, the following are calculated ceilings under CoverSampler's standard
+limits. Each scheduled soldier can request at most 768 probes and three path checks.
+
+| Caller | Refresh opportunities per busy pass | Probe ceiling | Path check ceiling |
+| --- | ---: | ---: | ---: |
+| Every tick | 2 | 1,536 | 6 |
+| Every five ticks | 8 | 6,144 | 24 |
+
+These are opportunities for optional work. Main has yet to connect the sampler
+or measure callback cost. Check actual probes, path calls and worst server tick
+at 8v8 before increasing size. Use only current, loaded terrain. Skip missing
+data without extending a claim or delaying an immediate safety check.
+
 ## First hosted comparison
 
 [Full synthetic job, 488848e](https://github.com/anjo7778/Broken-Accord/actions/runs/52915349498/job/163822401961) ran 30 warmups and 200 measured batches per configuration, each with 1,024 soldiers and range 32. Values below are p95 in milliseconds, rounded to three decimals. The synchronous reference runs on each input before submission. Owner time includes submission and drain calls. End-to-end time includes polling delays.

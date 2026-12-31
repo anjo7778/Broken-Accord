@@ -167,10 +167,13 @@ def fire_lane_cases(labels, log):
         if not event:
             continue
         key = (event[1], event[2] or event[1])
-        require(key not in cases, "Duplicate FireLaneGuardTest event")
+        require(key not in cases, "Duplicate firelane.FireLaneGuardTest event")
         cases.add(key)
-    require(Counter(labels) == Counter(label for _, label in cases),
-            "FireLaneGuardTest XML labels differ from method-qualified passes")
+    xml = Counter(labels)
+    passed = Counter(label for _, label in cases)
+    require(xml == passed, "firelane.FireLaneGuardTest XML labels differ from method-qualified passes "
+            f"(XML {len(labels)}, passes {len(cases)}, unmatched XML {sum((xml - passed).values())}, "
+            f"unmatched passes {sum((passed - xml).values())})")
     return cases
 
 
@@ -416,7 +419,7 @@ def smoke_outputs(build):
     outputs = {}
     for name in ("HostedClientSmoke", "HostedMidRoundQuit", "HostedDeployment", "HostedAdvance",
                  "HostedBootTrace", "FrameReview",
-                 "accessibility/HostedMenuChecks",
+                 "accessibility/HostedMenuChecks", "editor/HostedEditorChecks",
                  "player/HostedPlayerChecks", "gunplay/HostedGunplayChecks", "gunplay/TaczReader",
                  "gunplay/WeaponInput", "ragdoll/HostedRagdollChecks", "ragdoll/RagdollReview",
                  "projectile/HostedProjectileChecks", "reload/HostedReloadChecks", "reload/ReloadInput",
