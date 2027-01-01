@@ -123,7 +123,10 @@ final class BattleArt {
         b.pair(body, 3.4F, 17.4F, -1.8F, 5.7F, 18.3F, 1.45F, c.gear);
         b.box(body, -4.4F, 18, -2.4F, 4.4F, 28.4F, 2.4F, c.cloth);
         b.box(body, -3.2F, 28.2F, -1.9F, 3.2F, 29.4F, 1.9F, c.cloth);
-        b.box(body, -1.6F, 28.8F, -1.6F, 1.6F, 31, 1.6F, c.face);
+        // The scarf continues down into the collar. Squares are left out when their middle is buried, so this is one row
+        // high with its middle in the opening. It stays behind the collar's faces and inside the turned scarf.
+        if (nato) b.box(body, -2.95F, 29.05F, -1.85F, 2.95F, 30.05F, 1.85F, c.face);
+        else b.box(body, -1.6F, 28.8F, -1.6F, 1.6F, 31, 1.6F, c.face);
         if (nato) natoCarrier(b, body, c); else edcCarrier(b, body, c);
 
         Matrix4f head = head(nato);

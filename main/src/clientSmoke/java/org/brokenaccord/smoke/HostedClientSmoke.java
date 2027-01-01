@@ -272,6 +272,8 @@ public final class HostedClientSmoke {
 
     // Focused workflow only. Prove a real, previously saved Custom world survives all
     // five fresh Quick worlds. No synthetic profile can emit the ordinary smoke PASS.
+    private static final boolean TITLE_ONLY = "refs/heads/test/client-menus-collar-c2ce3fa-r43a".equals(System.getenv("GITHUB_REF"))
+            && "true".equals(System.getenv("BA_TITLE_ONLY"));
     private static final boolean QUICK_ONLY = "true".equals(System.getenv("BA_QUICK_ONLY"));
 
     private static void focused(Minecraft mc) throws IOException {
@@ -350,7 +352,7 @@ public final class HostedClientSmoke {
             focused(mc);
             return;
         }
-        if (!ISOLATED_MODE && run == 0 && EDITOR.tick(mc)) return;
+        if (!TITLE_ONLY && !ISOLATED_MODE && run == 0 && EDITOR.tick(mc)) return;
         if (!ISOLATED_MODE && run == 0 && ACCESS.tick(mc, menu)) return;
         if (deadline != null) deadline.requireHealthy();
         switch (step) {
@@ -377,7 +379,19 @@ public final class HostedClientSmoke {
                     try (var saves = Files.list(home.resolve("saves"))) {
                         require(saves.findAny().isEmpty(), "Expected no prior saves");
                     }
-                } else if (EDITOR.beginTitle(mc) || ACCESS.beginTitle(mc)) return;
+                } else if ((!TITLE_ONLY && EDITOR.beginTitle(mc)) || ACCESS.beginTitle(mc)) return;
+                if (TITLE_ONLY) {
+                    require(!ISOLATED_MODE && !QUICK_ONLY && run == 0 && mc.level == null && mc.player == null
+                            && mc.getSingleplayerServer() == null && !BattleClient.pending()
+                            && !org.brokenaccord.client.ui.BattleUi.reducedMotion()
+                            && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                            && "anjo7778/Broken-Accord".equals(System.getenv("GITHUB_REPOSITORY")),
+                            "Unexpected title comparison state");
+                    LOG.info("BA_CLIENT COLLAR PASS compat={} worlds=0 motionRestored=true ordinary=false", MODS);
+                    step = Step.DONE;
+                    mc.stop();
+                    return;
+                }
                 var conflicts = Arrays.stream(mc.options.keyMappings).filter(k -> k != menu && k.same(menu))
                         .map(KeyMapping::getName).toList();
                 LOG.info("BA_CLIENT binding={} conflicts={}", menu.getDefaultKey().getName(), conflicts);

@@ -8,7 +8,11 @@ if [[ "${GITHUB_REF:-}" == refs/heads/test/client-menu-v05-*-edc-quick1 ||
   exec bash main/hosted-quick-only.sh "$@"
 fi
 variant=${1:?expected standalone or mods}
-if [[ "$variant" == mods ]]; then export BA_LOADOUT_BOW=EDC; fi
+if [[ "${GITHUB_REF:-}" == refs/heads/test/client-menus-collar-c2ce3fa-r43a ]]; then
+  [[ "${GITHUB_REPOSITORY:-}" == anjo7778/Broken-Accord && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+  [[ "${GITHUB_EVENT_NAME:-}" == push && -z "${BA_QUICK_ONLY+x}" && -z "${BA_LOADOUT_BOW+x}" && -z "${BA_LOADOUT_RIFLE+x}" ]]
+  export BA_TITLE_ONLY=true
+elif [[ "$variant" == mods ]]; then export BA_LOADOUT_BOW=EDC; fi
 if [[ -n "${BA_LOADOUT_BOW+x}" ]]; then
   [[ "$variant" == mods && ( "$BA_LOADOUT_BOW" == NATO || "$BA_LOADOUT_BOW" == EDC ) ]] || exit 2
 fi
@@ -64,6 +68,27 @@ for row in rows:
     # The classifier's clock is specific to packaged jobs. Only the fixed tags apply here.
     print("BA_LAUNCH_ERROR hints=" + row.partition(" hints=")[2])
 PY
+if [[ "${GITHUB_REF:-}" == refs/heads/test/client-menus-collar-c2ce3fa-r43a ]]; then
+  [[ "$rc" == 0 && ${#frames[@]} == 31 && -s "$output/access-1280x720-g2-firsthome.png" ]]
+  [[ $(grep -Fc "BA_CLIENT COLLAR PASS compat=$compat worlds=0 motionRestored=true ordinary=false" "$output/steps.log") == 1 ]]
+  [[ $(grep -Fc 'BA_CLIENT FIRST_HOME width=1280 height=720 scale=2' "$output/steps.log") == 1 ]]
+  if grep -Eq 'BA_CLIENT (FAIL |PASS |EDITOR |QUICK |PLAYER |ACCESS begin=world)' "$output/steps.log"; then exit 1; fi
+  for size in 1280x720-g2 1280x720-g3 1920x1080-g4 1280x960-g2 1280x960-g3 1280x960-g4; do
+    [[ $(grep -Fc "BA_CLIENT ACCESS first=$size action=quick via=" "$output/steps.log") == 1 ]]
+    [[ $(grep -Fc "BA_CLIENT ACCESS direct=$size custom=enter,mouse return=back,escape" "$output/steps.log") == 1 ]]
+    [[ $(grep -Fc "BA_CLIENT ACCESS checked=title case=$size back=true escape=true" "$output/steps.log") == 1 ]]
+    [[ $(grep -Fc "BA_CLIENT ACCESS still case=$size intervalMs=" "$output/steps.log") == 1 ]]
+    for page in title still stillagain customfocus play; do
+      [[ -s "$output/access-$size-$page.png" ]]
+    done
+  done
+  if [[ -d "$BA_CLIENT_HOME/saves" ]]; then
+    [[ -z $(find "$BA_CLIENT_HOME/saves" -mindepth 1 -maxdepth 1 -print -quit) ]]
+  fi
+  (cd "$output" && sha256sum access-*.png > originals.sha256)
+  java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${frames[@]}"
+  exit 0
+fi
 if (( rc != 0 )) || ! grep -Fq "BA_CLIENT PASS compat=$compat roles=NATO,EDC,HUD stops=3" "$output/steps.log"; then
   # Keep partial evidence even when the initial Home, a model or a layout failed.
   layouts=("$output"/access-*.png)
