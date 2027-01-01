@@ -50,6 +50,83 @@ public final class RiflemanRenderer extends PillagerRenderer {
         names = probe;
     }
 
+    public interface LookProbe {
+        void texture(Pillager actor, ResourceLocation texture, boolean custom);
+        void reset(Pillager actor, boolean restored);
+    }
+
+    private static LookProbe looks;
+    public static void observeLooks(LookProbe probe) {
+        if (!SoldierRoster.SKINS || !Boolean.getBoolean("brokenaccord.clientSmoke"))
+            throw new IllegalStateException("No appearance observer");
+        looks = probe;
+    }
+
+    static final boolean HD1 = "hd1".equals(System.getProperty("brokenaccord.soldierDetail"));
+    static final boolean PAIRED = HD1 || "control".equals(System.getProperty("brokenaccord.soldierDetail"));
+
+    @FunctionalInterface
+    public interface DetailProbe {
+        /** Completed renderer calls only. Hosts count distinct live identities separately from additional passes. */
+        void completed(Pillager actor, SoldierRoster.Member member, SoldierDetail detail, boolean changed, double distanceSq,
+                       boolean live, Outcome gait, boolean riflePose, ResourceLocation texture);
+    }
+
+    private static DetailProbe probe;
+    private static int rendererGeneration;
+    private final int[] bakes = new int[3];
+
+    public static int[] detailBakes() {
+        var current = paired.get();
+        if (current == null) throw new IllegalStateException("No detail renderer");
+        return new int[]{rendererGeneration, current.bakes[0], current.bakes[1], current.bakes[2]};
+    }
+    private static java.lang.ref.WeakReference<RiflemanRenderer> paired = new java.lang.ref.WeakReference<>(null);
+    private final PillagerLocomotion.History history = PAIRED ? new PillagerLocomotion.History() : null;
+    private final EnumMap<Faction, StrideModel> distant = new EnumMap<>(Faction.class);
+    private final java.util.IdentityHashMap<Pillager, Selection> selected = new java.util.IdentityHashMap<>();
+
+    public static void observeDetail(DetailProbe next) {
+        if (!PAIRED || !Boolean.getBoolean("brokenaccord.clientSmoke")) throw new IllegalStateException("No paired trial");
+        probe = next;
+    }
+
+    public static int retainedDetail() {
+        var renderer = paired.get();
+        return renderer == null ? 0 : renderer.selected.size();
+    }
+
+    private static final class Selection {
+        final java.util.UUID uuid;
+        final SoldierRoster.Member identity;
+        SoldierDetail last;
+        double distanceSq;
+
+        Selection(Pillager actor, SoldierRoster.Member member) {
+            uuid = actor.getUUID();
+            identity = member;
+        }
+
+        boolean matches(Pillager actor, SoldierRoster.Member member) {
+            return member != null && uuid.equals(actor.getUUID()) && identity.id() == member.id()
+                    && identity.match() == member.match() && identity.generation() == member.generation()
+                    && identity.faction() == member.faction();
+        }
+    }
+
+    static void cleanDetail(net.neoforged.neoforge.client.event.ClientTickEvent.Post event) {
+        var renderer = paired.get();
+        if (renderer == null || renderer.selected.isEmpty()) return;
+        var mc = Minecraft.getInstance();
+        var local = mc.getSingleplayerServer();
+        if (mc.level == null || local == null) renderer.selected.clear();
+        else renderer.selected.entrySet().removeIf(e -> {
+            Pillager actor = e.getKey();
+            return actor.level() != mc.level || mc.level.getEntity(actor.getId()) != actor
+                    || !e.getValue().matches(actor, SoldierRoster.appearanceMember(local, actor));
+        });
+    }
+
     private static Probe observer;
     private final IllagerModel<Pillager> original;
     private final StrideModel gaitOnly;
@@ -64,11 +141,23 @@ public final class RiflemanRenderer extends PillagerRenderer {
         super(context);
         original = model;
         // Keep a distinct model so a non-soldier never inherits a modified part, even in a nested draw.
-        gaitOnly = SoldierRoster.SKINS || !SoldierRoster.ENABLED ? null : new StrideModel(context.bakeLayer(ModelLayers.PILLAGER), null);
-        if (SoldierRoster.SKINS) {
-            for (var look : SoldierLook.values())
-                models.put(look.faction(), new StrideModel(look.bake(context), look));
+        gaitOnly = SoldierRoster.SKINS || !SoldierRoster.ENABLED ? null
+                : new StrideModel(context.bakeLayer(ModelLayers.PILLAGER), null, null, history);
+        if (PAIRED) rendererGeneration++;
+        if (HD1) {
+            for (var look : org.brokenaccord.client.soldiers.hd1.SoldierLook.values()) {
+                models.put(look.faction(), new StrideModel(look.bake(context), look.texture(), SoldierDetail.NEAR, history));
+                bakes[SoldierDetail.NEAR.ordinal()]++;
+                distant.put(look.faction(), new StrideModel(look.bakeFar(context), look.texture(), SoldierDetail.FAR, history));
+                bakes[SoldierDetail.FAR.ordinal()]++;
+            }
+        } else if (SoldierRoster.SKINS) {
+            for (var look : SoldierLook.values()) {
+                models.put(look.faction(), new StrideModel(look.bake(context), look.texture(), SoldierDetail.CONTROL, history));
+                if (PAIRED) bakes[SoldierDetail.CONTROL.ordinal()]++;
+            }
         }
+        if (PAIRED) paired = new java.lang.ref.WeakReference<>(this);
     }
 
     /** Optional render-thread observations for the hosted client only. */
@@ -82,20 +171,34 @@ public final class RiflemanRenderer extends PillagerRenderer {
         return actor.level() == mc.level && SoldierRoster.contains(mc.getSingleplayerServer(), actor);
     }
 
-    private static Faction faction(Pillager actor) {
+    private static SoldierRoster.Member member(Pillager actor) {
         var mc = Minecraft.getInstance();
-        if (actor.level() != mc.level) return null;
-        return switch (SoldierRoster.appearance(mc.getSingleplayerServer(), actor)) {
+        return actor.level() == mc.level ? SoldierRoster.appearanceMember(mc.getSingleplayerServer(), actor) : null;
+    }
+
+    private StrideModel select(Pillager actor, SoldierRoster.Member member) {
+        if (!SoldierRoster.SKINS) return gaitOnly != null && owned(actor) ? gaitOnly : null;
+        if (member == null) return null;
+        Faction side = switch (member.faction()) {
             case NATO -> Faction.NATO;
             case EDC -> Faction.EDC;
             default -> null;
         };
-    }
-
-    private StrideModel selected(Pillager actor) {
-        if (!SoldierRoster.SKINS) return gaitOnly != null && owned(actor) ? gaitOnly : null;
-        Faction side = faction(actor);
-        return side == null ? null : models.get(side);
+        if (side == null) return null;
+        if (!PAIRED) return models.get(side);
+        Selection state = selected.get(actor);
+        if (state == null || !state.matches(actor, member)) {
+            state = new Selection(actor, member);
+            selected.put(actor, state);
+        }
+        state.distanceSq = entityRenderDispatcher.distanceToSqr(actor);
+        if (!Double.isFinite(state.distanceSq) || state.distanceSq < 0.0)
+            throw new IllegalStateException("Missing camera distance");
+        if (!HD1) return models.get(side);
+        // Preserve the final confirmed shape through the visible death. A body can also be first seen here.
+        var detail = (member.fallen() || !actor.isAlive()) && state.last != null
+                ? state.last : SoldierDetail.choose(state.last, state.distanceSq);
+        return detail == SoldierDetail.FAR ? distant.get(side) : models.get(side);
     }
 
     @Override protected void renderNameTag(Pillager actor, Component text, PoseStack poses,
@@ -141,15 +244,20 @@ public final class RiflemanRenderer extends PillagerRenderer {
 
     @Override public ResourceLocation getTextureLocation(Pillager actor) {
         // Supply a custom atlas only when the matching baked model is actually in use.
-        if (drawing == actor && model instanceof StrideModel active && active.look != null)
-            return active.look.texture();
-        return super.getTextureLocation(actor);
+        StrideModel stride = drawing == actor && model instanceof StrideModel active ? active : null;
+        boolean custom = stride != null && stride.texture != null;
+        if (custom) stride.textured = true;
+        ResourceLocation texture = custom ? stride.texture : super.getTextureLocation(actor);
+        if (looks != null) looks.texture(actor, texture, custom);
+        return texture;
     }
 
     @Override public void render(Pillager actor, float yaw, float partial, PoseStack poses,
                                  MultiBufferSource buffers, int light) {
         var previous = model;
-        var stride = previous == original && drawing == null ? selected(actor) : null;
+        boolean eligible = previous == original && drawing == null;
+        var member = eligible && SoldierRoster.SKINS ? member(actor) : null;
+        var stride = eligible ? select(actor, member) : null;
         if (stride == null) {
             if (previous instanceof StrideModel) model = original;
             try {
@@ -158,6 +266,7 @@ public final class RiflemanRenderer extends PillagerRenderer {
                         previous == original ? Outcome.NOT_SOLDIER : Outcome.UNSUPPORTED_MODEL, BattleUi.reducedMotion());
             } finally {
                 model = previous;
+                if (looks != null && previous == original) looks.reset(actor, model == original && drawing == null);
             }
             return;
         }
@@ -166,6 +275,7 @@ public final class RiflemanRenderer extends PillagerRenderer {
         stride.partial = partial;
         stride.outcome = null;
         stride.sampled = false;
+        stride.textured = false;
         stride.held = false;
         stride.observed = observer == null ? null : actor;
         try {
@@ -179,14 +289,24 @@ public final class RiflemanRenderer extends PillagerRenderer {
                 if (observer != null) observer.sample(actor, stride.root(), Stage.RESTORED, stride.outcome, stride.reduced);
             } finally {
                 stride.rifle.restore();
+                if (looks != null) looks.reset(actor, model == original && drawing == null);
                 if (observer != null && stride.sampled)
                     observer.weapon(actor, stride.root(), WeaponStage.RETURNED, stride.held);
             }
         }
+        if (PAIRED && member != null && stride.sampled && stride.textured && !actor.isInvisible() && !actor.isRemoved()) {
+            var state = selected.get(actor);
+            if (state == null || !state.matches(actor, member)) return;
+            boolean live = !member.fallen() && actor.isAlive() && actor.level().getEntity(actor.getId()) == actor;
+            boolean changed = live && state.last != null && state.last != stride.detail;
+            state.last = stride.detail;
+            if (probe != null) probe.completed(actor, member, stride.detail, changed, state.distanceSq,
+                    live, stride.outcome, stride.held, stride.texture);
+        }
     }
 
     private static final class StrideModel extends IllagerModel<Pillager> {
-        final PillagerLocomotion motion = new PillagerLocomotion(this, RiflemanRenderer::owned);
+        final PillagerLocomotion motion;
         final PillagerRiflePose rifle = new PillagerRiflePose();
         boolean sampled, held;
         Pillager observed;
@@ -194,11 +314,16 @@ public final class RiflemanRenderer extends PillagerRenderer {
         boolean reduced;
         Outcome outcome;
 
-        final SoldierLook look;
+        final ResourceLocation texture;
+        final SoldierDetail detail;
+        boolean textured;
 
-        StrideModel(ModelPart root, SoldierLook look) {
+        StrideModel(ModelPart root, ResourceLocation texture, SoldierDetail detail, PillagerLocomotion.History history) {
             super(root);
-            this.look = look;
+            this.texture = texture;
+            this.detail = detail;
+            motion = PAIRED ? new PillagerLocomotion(this, RiflemanRenderer::owned, history)
+                    : new PillagerLocomotion(this, RiflemanRenderer::owned);
         }
 
         @Override public void translateToHand(net.minecraft.world.entity.HumanoidArm side, PoseStack poses) {

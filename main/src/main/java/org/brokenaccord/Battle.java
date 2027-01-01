@@ -420,7 +420,7 @@ final class Battle {
             }
         }
         if (SoldierRoster.PUBLISH && BrokenAccord.battle == this)
-            SoldierRoster.update(matchId, level, spawns, actors, casualties, labelViewer());
+            SoldierRoster.update(matchId, generation, level, spawns, actors, casualties, labelViewer());
         // Record actual recovery even when terrain or failed spawns delay it past the deadline.
         if (lastAdvanceTick != 0 && rosterRestoredTick == 0 && natoAlive && edcAlive)
             rosterRestoredTick = ticks;

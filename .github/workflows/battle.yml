@@ -118,11 +118,71 @@ jobs:
       - name: Build and inspect the separate Trauma companion against this Main jar
         if: matrix.suite == 'main'
         run: python3 -B integration/trauma_build.py
+      - name: Check both soldier packages in the verified Main build
+        if: >-
+          matrix.suite == 'main' &&
+          github.repository == 'anjo7778/Broken-Accord' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/integration/next' &&
+          startsWith(github.event.head_commit.message, '[hd1-pair] ') &&
+          !contains(github.event.head_commit.message, '[capacity]') &&
+          !contains(github.event.head_commit.message, '[capacity-search]')
+        run: |
+          python3 -B integration/test_hd1_assets.py -v
+          python3 -B integration/hd1_assets.py
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: evidence-${{ matrix.suite }}-${{ github.run_attempt }}
           path: evidence/
+          retention-days: 14
+          if-no-files-found: error
+  hd1-pair:
+    needs: [reconcile, client]
+    if: >-
+      github.repository == 'anjo7778/Broken-Accord' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/integration/next' &&
+      startsWith(github.event.head_commit.message, '[hd1-pair] ') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-main-${{ github.run_attempt }}
+          path: main-receipt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check paired dependencies and fixed-pose readers
+        run: |
+          test -s main-receipt/hd1-assets.json
+          bash -n main/hosted-hd1.sh
+          python3 -B -m unittest -v integration.test_hd1_distance performance.ci.test_hd_timing
+          PYTHONPATH=.:integration-infra python3 -B -c 'import hd1_pair'
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Capture control then HD1 in separate private TaCZ clients
+        run: bash main/hosted-hd1.sh
+      - name: Reject mismatched copies and reconcile the original pair
+        env:
+          PYTHONPATH: .
+        run: |
+          python3 -B integration-infra/test_hd1_pair.py -v
+          python3 -B integration-infra/hd1_pair.py
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hd1-pair-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evidence/hd1-control/
+            evidence/hd1-hd1/
+            evidence/hd1-pair.json
           retention-days: 14
           if-no-files-found: error
   client:

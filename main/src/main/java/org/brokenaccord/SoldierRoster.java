@@ -23,33 +23,36 @@ public final class SoldierRoster {
     private static final NameDecision UNKNOWN = new NameDecision(BattleMenu.Role.NONE, BattleMenu.Role.NONE, false);
     // A dead slot retains only immutable presentation data until the next spawn attempt.
     record Fallen(UUID uuid, int id, Side side) {}
-    private record Member(int id, BattleMenu.Role faction) {}
-    private record Snapshot(long match, int spawns, WeakReference<MinecraftServer> server,
+    /** Immutable appearance metadata. A retired entry never authorizes gameplay. */
+    public record Member(int id, BattleMenu.Role faction, long match, int generation, boolean fallen) {}
+    private record Snapshot(long match, int generation, int spawns, WeakReference<MinecraftServer> server,
                             ResourceKey<Level> dimension, Map<UUID, Member> ids, Map<UUID, Member> fallen, Viewer viewer) {}
     private static volatile Snapshot current;
 
     private SoldierRoster() {}
 
     // Only Battle.roster calls this, before adding players. A replacement always increments spawns.
-    static void update(long match, ServerLevel level, int spawns, List<LivingEntity> live, List<Fallen> casualties,
+    static void update(long match, int generation, ServerLevel level, int spawns, List<LivingEntity> live, List<Fallen> casualties,
                        Viewer viewer) {
         Snapshot previous = current;
-        if (previous != null && previous.match == match && previous.spawns == spawns
+        if (previous != null && previous.match == match && previous.generation == generation
+                && previous.spawns == spawns && previous.server.refersTo(level.getServer())
+                && previous.dimension.equals(level.dimension())
                 && previous.ids.size() == live.size() && previous.fallen.size() == casualties.size()) {
             // The player can die, change roles or be replaced while every bot remains the same.
             if (!java.util.Objects.equals(previous.viewer, viewer))
-                current = new Snapshot(match, spawns, previous.server, previous.dimension, previous.ids, previous.fallen, viewer);
+                current = new Snapshot(match, generation, spawns, previous.server, previous.dimension, previous.ids, previous.fallen, viewer);
             return;
         }
         var ids = new HashMap<UUID, Member>();
         for (var actor : live) {
             if (!(actor instanceof Soldier bot)) continue;
-            ids.put(bot.getUUID(), new Member(bot.getId(), role(bot.side)));
+            ids.put(bot.getUUID(), new Member(bot.getId(), role(bot.side), match, generation, false));
         }
         var retired = new HashMap<UUID, Member>();
         for (var fallen : casualties)
-            retired.put(fallen.uuid, new Member(fallen.id, role(fallen.side)));
-        current = new Snapshot(match, spawns, new WeakReference<>(level.getServer()),
+            retired.put(fallen.uuid, new Member(fallen.id, role(fallen.side), match, generation, true));
+        current = new Snapshot(match, generation, spawns, new WeakReference<>(level.getServer()),
                 level.dimension(), Map.copyOf(ids), Map.copyOf(retired), viewer);
     }
 
@@ -70,7 +73,7 @@ public final class SoldierRoster {
         Snapshot row = current;
         if (row == null || row.match != match || !row.server.refersTo(level.getServer())
                 || !row.dimension.equals(level.dimension()) || java.util.Objects.equals(row.viewer, viewer)) return;
-        current = new Snapshot(row.match, row.spawns, row.server, row.dimension, row.ids, row.fallen, viewer);
+        current = new Snapshot(row.match, row.generation, row.spawns, row.server, row.dimension, row.ids, row.fallen, viewer);
     }
 
     /** Read viewer and live actor from the same publication. Never authorize gameplay from this result. */
@@ -111,11 +114,20 @@ public final class SoldierRoster {
     }
 
     private static BattleMenu.Role resolve(MinecraftServer local, Pillager actor, boolean includeFallen) {
+        Member member = lookup(local, actor, includeFallen);
+        return member == null ? BattleMenu.Role.NONE : member.faction;
+    }
+
+    public static Member appearanceMember(MinecraftServer local, Pillager actor) {
+        return SKINS ? lookup(local, actor, true) : null;
+    }
+
+    private static Member lookup(MinecraftServer local, Pillager actor, boolean includeFallen) {
         Snapshot snapshot = current;
         if (local == null || actor == null || snapshot == null || !snapshot.server.refersTo(local)
-                || !snapshot.dimension.equals(actor.level().dimension()) || actor.isRemoved()) return BattleMenu.Role.NONE;
+                || !snapshot.dimension.equals(actor.level().dimension()) || actor.isRemoved()) return null;
         Member member = snapshot.ids.get(actor.getUUID());
         if (member == null && includeFallen) member = snapshot.fallen.get(actor.getUUID());
-        return member != null && member.id == actor.getId() ? member.faction : BattleMenu.Role.NONE;
+        return member != null && member.id == actor.getId() ? member : null;
     }
 }

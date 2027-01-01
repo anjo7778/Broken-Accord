@@ -26,6 +26,22 @@ import org.brokenaccord.BattleMenu.Stage;
 public final class BattleUi {
     private BattleUi() {}
 
+    /** Only the two hosted detail profiles share a world seed. */
+    static long demoSeed() {
+        String variant = System.getProperty("brokenaccord.soldierDetail");
+        if (("control".equals(variant) || "hd1".equals(variant))
+                && variant.equals(System.getenv("BA_SOLDIER_DETAIL"))
+                && Boolean.getBoolean("brokenaccord.clientSmoke")
+                && "true".equals(System.getenv("GITHUB_ACTIONS"))
+                && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                && "Linux".equals(System.getenv("RUNNER_OS"))
+                && "true".equals(System.getenv("BA_ISOLATED_SCENE"))
+                && "true".equals(System.getenv("BA_GAIT"))
+                && "rifle".equals(System.getenv("BA_GAIT_LOADOUT"))
+                && "with-gait".equals(System.getenv("BA_SOLDIER_SKINS"))) return 2026123101L;
+        return net.minecraft.world.level.levelgen.WorldOptions.randomSeed();
+    }
+
     static final KeyMapping MENU_KEY = new KeyMapping("key.brokenaccord.battle_menu",
             InputConstants.KEY_B, KeyMapping.CATEGORY_MISC);
 

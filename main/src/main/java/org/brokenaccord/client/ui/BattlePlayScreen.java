@@ -74,7 +74,7 @@ public final class BattlePlayScreen extends BattleScreen {
                 rules, WorldDataConfiguration.DEFAULT);
         BattleUi.waitForWorld();
         mc.createWorldOpenFlows().createFreshLevel(folder, settings,
-                new WorldOptions(WorldOptions.randomSeed(), false, false),
+                new WorldOptions(BattleUi.demoSeed(), false, false),
                 registries -> registries.registryOrThrow(Registries.WORLD_PRESET)
                         .getHolderOrThrow(WorldPresets.FLAT).value().createWorldDimensions(),
                 this);

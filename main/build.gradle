@@ -220,6 +220,19 @@ neoForge {
                         throw new GradleException('Expected isolated gear comparison with the vanilla renderer')
                     systemProperty 'brokenaccord.fieldVanilla', 'true'
                 }
+                def detail = System.getenv('BA_SOLDIER_DETAIL')
+                if (detail != null) {
+                    if (!(detail in ['control', 'hd1']) || System.getenv('BA_SOLDIER_SKINS') != 'with-gait'
+                            || System.getenv('BA_GAIT') != 'true' || System.getenv('BA_GAIT_LOADOUT') != 'rifle'
+                            || System.getenv('BA_ISOLATED_SCENE') != 'true'
+                            || System.getenv('BA_PROVIDER_VIEWER') != null || System.getenv('BA_FIELD_GEAR') != null
+                            || System.getenv('BA_FIELD_RENDERER') != null || System.getenv('BA_TRAUMA_CASE') != null
+                            || System.getenv('BA_ENEMY_LABELS') != null || System.getenv('RUNNER_OS') != 'Linux'
+                            || System.getenv('RUNNER_ENVIRONMENT') != 'github-hosted' || System.getenv('GITHUB_ACTIONS') != 'true')
+                        throw new GradleException('Expected an isolated TaCZ appearance pair')
+                    systemProperty 'brokenaccord.skins', 'true'
+                    systemProperty 'brokenaccord.soldierDetail', detail
+                }
                 if (System.getenv('BA_GAIT') == 'true')
                     systemProperty 'brokenaccord.gait', 'true'
                 if (System.getenv('BA_ENEMY_LABELS') != null)

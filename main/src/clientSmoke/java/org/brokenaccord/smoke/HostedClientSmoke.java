@@ -71,7 +71,7 @@ public final class HostedClientSmoke {
         OPTIONS, MOTION_ON, HUD_OFF, HUD_ON, RESTORED, VANILLA_OPTIONS, SETTINGS_BACK, PAUSED_AGAIN, END, STOPPED,
         MODE, OBSERVER_SETUP, SHORT_CLOCK, OBSERVE, CONFIRM_CAMERA, CAMERA, ASCEND, FLIGHT, DEADLINE,
         MOVEMENT_SETUP, MOVEMENT,
-        ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING, GAIT, CAPACITY_LIMIT, DEPLOYMENT_SETUP, DEPLOYMENT_HUD, SQUAD_BATTLE, CAPACITY_BATTLE,
+        ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING, DETAIL, GAIT, CAPACITY_LIMIT, DEPLOYMENT_SETUP, DEPLOYMENT_HUD, SQUAD_BATTLE, CAPACITY_BATTLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
         PACING, PACING_STOP, MATCH_PAUSE, MATCH_PAUSE_STOP, LABEL_SETUP, LABEL_WATCH, LABELS,
@@ -119,6 +119,7 @@ public final class HostedClientSmoke {
     private static volatile boolean movementDeath;
     private static final boolean GAIT_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_GAIT"));
     private static HostedGait gait;
+    private static org.brokenaccord.HostedDetail detail;
     private static final boolean SQUAD_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_SQUAD_DEPLOY"));
     private static final boolean CAPACITY_MODE = ISOLATED_MODE && "true".equals(System.getenv("BA_CAPACITY"));
     private static HostedDeployment deployment;
@@ -270,10 +271,10 @@ public final class HostedClientSmoke {
             }
             step = Step.DONE;
             if (movement != null || deadline != null || scene != null || controlScene != null || combatScene != null
-                    || crossing != null || deployment != null || gait != null) {
+                    || crossing != null || deployment != null || detail != null || gait != null) {
                 try {
                     (movement != null ? movement.abort(mc) : deadline != null ? deadline.abort()
-                            : gait != null ? gait.abort(mc) : deployment != null ? deployment.abort() : crossing != null ? crossing.abort(mc)
+                            : detail != null ? detail.abort(mc) : gait != null ? gait.abort(mc) : deployment != null ? deployment.abort() : crossing != null ? crossing.abort(mc)
                             : combatScene != null ? combatScene.closeAsync(false)
                             : controlScene != null ? controlScene.closeAsync() : scene.closeAsync()).orTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
                             .whenComplete((unused, problem) -> mc.execute(() -> {
@@ -794,6 +795,12 @@ public final class HostedClientSmoke {
                         && server.getWorldPath(LevelResource.ROOT).toRealPath().equals(
                                 mc.gameDirectory.toPath().toRealPath().resolve("saves/Broken Accord Demo")),
                         "Expected the private isolated demo");
+                if (System.getenv("BA_SOLDIER_DETAIL") != null) {
+                    require(GAIT_MODE && MODS, "Expected isolated detail pair");
+                    detail = new org.brokenaccord.HostedDetail(mc);
+                    next(Step.DETAIL);
+                    return;
+                }
                 if (GAIT_MODE) {
                     gait = new HostedGait(mc);
                     next(Step.GAIT);
@@ -812,6 +819,12 @@ public final class HostedClientSmoke {
                 run = ROLES.length;
                 mc.player.connection.sendCommand("gamemode spectator");
                 next(Step.MODE);
+            }
+            case DETAIL -> {
+                if (!detail.finished(mc)) return;
+                detail = null;
+                step = Step.DONE;
+                mc.stop();
             }
             case GAIT -> {
                 require(Util.getMillis() - started < 105_000, "Gait timeout");
