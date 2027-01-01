@@ -185,6 +185,54 @@ jobs:
             evidence/bot-reload/observations.txt
           retention-days: 14
           if-no-files-found: error
+  greene-preview:
+    # Disposable city client. This preview does not establish gameplay readiness.
+    if: >-
+      github.repository == 'anjo7778/Broken-Accord' &&
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      startsWith(github.event.head_commit.message, '[greene-preview] ') &&
+      !contains(github.event.head_commit.message, '[map-preview]') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          bash -n maps/preview/hosted-greene.sh
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Create a private flat world and capture the twelve Greene Street views
+        run: bash maps/preview/hosted-greene.sh
+      - name: Match the completed capture to this attempt
+        run: |
+          cd evidence/greene
+          grep -Fxq "commit=$GITHUB_SHA run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT job=$GITHUB_JOB" steps.log
+          grep -Fxq 'GREENE_CAPTURE frames=12 review=pending' steps.log
+          originals=(walk-{0..11}.png)
+          images=(*.png)
+          [[ ${#images[@]} == 13 ]]
+          for file in "${originals[@]}" overview.png; do
+            [[ -s "$file" && ! -L "$file" ]]
+          done
+          sha256sum "${originals[@]}" overview.png | tee -a steps.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: greene-vanilla-${{ github.run_attempt }}
+          path: |
+            evidence/greene/steps.log
+            evidence/greene/*.png
+          retention-days: 14
+          if-no-files-found: error
   map-preview:
     # Synthetic V0.2 panel only. No world, compatibility jars or gameplay credit.
     if: >-
