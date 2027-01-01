@@ -92,6 +92,23 @@ class LabelChecks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trace(rifle.replace("tacz=true", "tacz=false").splitlines(), role, rifle_only=True)
 
+    def test_provider_trace(self):
+        for role in ("NATO", "EDC", "SPECTATE"):
+            gore = fixture(role)[0]
+            rifle = gore.replace("activeragdoll=true", "activeragdoll=false")
+            armed = rifle.replace("activeragdoll=false", "activeragdoll=false ragdollified=true")
+            trace(armed.splitlines(), role, provider=True)
+            for bad in (gore, rifle, armed.replace("activeragdoll=false", "activeragdoll=true"),
+                        armed.replace("ragdollified=true", "ragdollified=false"),
+                        armed.replace("ragdollified=true", "ragdollified=true ragdollified=true"),
+                        armed.replace("tacz=true", "tacz=false"), armed.replace("tacz=true ", ""),
+                        armed.replace("gait=false", "gait=true"), armed.replace("skins=false", "skins=true")):
+                with self.subTest(role=role), self.assertRaises(ValueError):
+                    trace(bad.splitlines(), role, provider=True)
+            for args in ({}, {"rifle_only": True}, {"provider": True, "rifle_only": True}):
+                with self.assertRaises(ValueError):
+                    trace(armed.splitlines(), role, **args)
+
     def test_reject_mixed_evidence(self):
         original, _ = fixture("NATO")
         for old, new in (("outcome=DEPTH_ONLY", "outcome=VANILLA"),
@@ -132,7 +149,10 @@ class LabelChecks(unittest.TestCase):
 
     def test_originals_and_attempt(self):
         body, names = fixture("SPECTATE")
-        env = dict(GITHUB_SHA="a"*40, GITHUB_RUN_ID="34", GITHUB_RUN_ATTEMPT="1")
+        body = body.replace("activeragdoll=true", "activeragdoll=false ragdollified=true")
+        env = dict(GITHUB_SHA="a"*40, GITHUB_RUN_ID="34", GITHUB_RUN_ATTEMPT="1",
+                   GITHUB_REF="refs/heads/test/client-hud-enemy-labels-cc9fe22-provider1",
+                   GITHUB_REPOSITORY="anjo7778/Broken-Accord", GITHUB_EVENT_NAME="push")
         with TemporaryDirectory() as temp:
             folder = Path(temp)
             originals = folder / "frames"
@@ -143,7 +163,12 @@ class LabelChecks(unittest.TestCase):
             (folder / "steps.log").write_text(
                 f"BA_LABEL_JOB role=SPECTATE sha={env['GITHUB_SHA']} run=34 attempt=1\n{body}\n"
                 "BA_LABEL_LAUNCH oom=0 errors=0\nBA_LABEL_EXIT role=SPECTATE code=0 frames=10\n")
-            self.assertEqual(len(review(folder, "SPECTATE", env)["frames"][0]["sha256"]), 64)
+            report = review(folder, "SPECTATE", env)
+            self.assertEqual(len(report["frames"][0]["sha256"]), 64)
+            self.assertEqual(report["profile"], "tacz-ragdollified")
+            for key in ("GITHUB_REF", "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME"):
+                with self.assertRaisesRegex(ValueError, "provider push"):
+                    review(folder, "SPECTATE", {**env, key: "unrelated"})
             with self.assertRaisesRegex(ValueError, "attempt"):
                 review(folder, "SPECTATE", {**env, "GITHUB_RUN_ATTEMPT": "2"})
             (originals / names[0]).rename(folder / "outside")

@@ -137,14 +137,20 @@ def actors(frame, role, owner, opponent, strict):
     return subjects
 
 
-def trace(lines, role, *, rifle_only=False):
+def trace(lines, role, *, rifle_only=False, provider=False):
+    require(not (provider and rifle_only), "mixed label profiles")
     events, frames = rows(lines, role)
     verified, count = tags(role, frames) or (None, 0)
     start, setup, restored, summary, observed, closed = (
         events[key][0] for key in ("START", "SETUP", "RESTORE", "SUMMARY", "OBSERVED", "CLOSED"))
     owner = str(UUID(start["owner"]))
+    if provider:
+        require(start == dict(role=role, owner=owner, gait="false", skins="false", tacz="true",
+                              activeragdoll="false", ragdollified="true"), "wrong provider inventory")
+    else:
+        require("ragdollified" not in start, "provider flag in legacy trace")
     require(start["gait"] == start["skins"] == "false" and start["tacz"] == "true"
-            and start["activeragdoll"] == ("false" if rifle_only else "true")
+            and start["activeragdoll"] == ("false" if rifle_only or provider else "true")
             and setup["match"] == setup["bots"] == "1" and setup["staged"] == "true"
             and setup["wall"] == restored["cells"] == "25" and restored["controlRemoved"] == "true",
             "setup or restoration")
@@ -196,9 +202,11 @@ def review(folder, role, env):
               f"attempt={env['GITHUB_RUN_ATTEMPT']}")
     require(lines and lines[0] == header and sum(line.startswith("BA_LABEL_JOB ") for line in lines) == 1,
             "wrong hosted attempt")
-    rifle_only = env.get("GITHUB_REF") == "refs/heads/test/client-hud-enemy-labels-82550fd-glyph1"
-    report = trace(lines, role, rifle_only=rifle_only)
-    report["profile"] = "tacz-only" if rifle_only else "tacz-gore"
+    require(env.get("GITHUB_REF") == "refs/heads/test/client-hud-enemy-labels-cc9fe22-provider1"
+            and env.get("GITHUB_EVENT_NAME") == "push"
+            and env.get("GITHUB_REPOSITORY") == "anjo7778/Broken-Accord", "wrong provider push")
+    report = trace(lines, role, provider=True)
+    report["profile"] = "tacz-ragdollified"
     require(sum(line.startswith("BA_CLIENT DEATH ") for line in lines) == int(role != "SPECTATE"),
             "player death count")
     require(lines[-2:] == ["BA_LABEL_LAUNCH oom=0 errors=0",

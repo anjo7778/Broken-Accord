@@ -290,7 +290,7 @@ public final class HostedClientSmoke {
     }
 
     private static boolean expectedRagdoll() {
-        if (LABEL_ROLE != null && "refs/heads/test/client-hud-enemy-labels-82550fd-glyph1".equals(System.getenv("GITHUB_REF"))) return false;
+        if (LABEL_ROLE != null && "refs/heads/test/client-hud-enemy-labels-cc9fe22-provider1".equals(System.getenv("GITHUB_REF"))) return false;
         return GAIT_MODE ? HostedGait.expectsRagdoll(MODS) : MODS;
     }
 
@@ -318,6 +318,9 @@ public final class HostedClientSmoke {
                             && PACING_ROLE == null && !MOVEMENT_MODE && !CONTROL_MODE && !COMBAT_MODE && !GAIT_MODE
                             && !CAPACITY_MODE && !SQUAD_MODE && !DEADLINE_MODE && !CROSSING_MODE
                             && "false".equals(System.getenv("BA_LATE_OBSERVATION"))
+                            && "refs/heads/test/client-hud-enemy-labels-cc9fe22-provider1".equals(System.getenv("GITHUB_REF"))
+                            && "push".equals(System.getenv("GITHUB_EVENT_NAME")) && System.getenv("BA_RAGDOLLIFIED") == null
+                            && ModList.get().isLoaded("ragdollified") && !ModList.get().isLoaded("activeragdoll")
                             && org.brokenaccord.SoldierRoster.LABELS && !org.brokenaccord.SoldierRoster.SKINS
                             && !org.brokenaccord.SoldierRoster.ENABLED, "Expected isolated enemy labels");
                 if (MATCH_PAUSE_ROLE != null) matchPauseProfile();

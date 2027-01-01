@@ -1,7 +1,7 @@
 name: Broken Accord hud trial
 on:
   push:
-    branches: [test/client-hud-enemy-labels-82550fd-glyph1]
+    branches: [test/client-hud-enemy-labels-cc9fe22-provider1]
 permissions:
   contents: read
 concurrency:
@@ -12,7 +12,7 @@ jobs:
     # Three independent clients. This optional comparison never grants visual acceptance.
     if: >-
       github.repository == 'anjo7778/Broken-Accord' &&
-      github.ref == 'refs/heads/test/client-hud-enemy-labels-82550fd-glyph1' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/test/client-hud-enemy-labels-cc9fe22-provider1' && github.event_name == 'push' &&
       startsWith(github.event.head_commit.message, '[enemy-labels] ') &&
       !contains(github.event.head_commit.message, '[capacity]') &&
       !contains(github.event.head_commit.message, '[capacity-search]') &&
@@ -39,12 +39,13 @@ jobs:
       - name: Check the label reader and launcher
         run: |
           bash -n main/hosted-enemy-labels.sh
+          bash -n provider-trial/fetch.sh
+          [[ $(git hash-object -- provider-trial/fetch.sh) == 7175cb5ccd26732bd1a4ff20e5ef384a627677d6 ]]
           python3 -B integration/test_enemy_labels.py -v
-      - name: Prepare software rendering and pinned TaCZ and Gore
+      - name: Prepare software rendering for the isolated provider comparison
         run: |
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
-          bash ci/mods.sh
       - name: Observe exposed and covered actors in a private 1v1
         id: exercise
         env:

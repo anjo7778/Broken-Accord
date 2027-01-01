@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Run from the repository root after ci/mods.sh, with one role per isolated hosted job.
+# Run from the repository root for the isolated provider comparison, with one role per isolated hosted job.
 set -euo pipefail
 [[ $# == 0 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
-[[ ${GITHUB_REPOSITORY:-} == anjo7778/Broken-Accord && ${GITHUB_REF:-} == refs/heads/test/client-hud-enemy-labels-82550fd-glyph1 ]]
+[[ ${GITHUB_REPOSITORY:-} == anjo7778/Broken-Accord && ${GITHUB_REF:-} == refs/heads/test/client-hud-enemy-labels-cc9fe22-provider1 ]]
 [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]]
 role=${BA_ENEMY_LABELS:?set NATO, EDC or SPECTATE}
 [[ "$role" == NATO || "$role" == EDC || "$role" == SPECTATE ]]
@@ -12,25 +12,22 @@ for selector in BA_RAGDOLL_COMBAT BA_RAGDOLLIFIED BA_SOLDIER_SKINS BA_GAIT BA_GA
   [[ -z ${!selector+x} ]] || { echo "::error::Unexpected $selector"; exit 1; }
 done
 shopt -s nullglob dotglob
-compat="${RUNNER_TEMP:?}/compat"
-[[ -d "$compat" && ! -L "$compat" ]]
-jars=("$compat"/*.jar)
-[[ ${#jars[@]} == 2 ]]
-for name in tacz.jar gore.jar; do
+[[ -d "${RUNNER_TEMP:?}" && $(realpath -e -- "$RUNNER_TEMP") == "$RUNNER_TEMP" ]]
+prior=("$RUNNER_TEMP"/ba-ragdollified.*)
+compat=$(bash provider-trial/fetch.sh)
+[[ "${compat%/*}" == "$RUNNER_TEMP" && ${compat##*/} =~ ^ba-ragdollified\.[a-zA-Z0-9]{8}$ ]]
+[[ -d "$compat" && ! -L "$compat" && $(realpath -e -- "$compat") == "$compat" ]]
+for old in "${prior[@]}"; do [[ "$compat" != "$old" ]]; done
+files=("$compat"/*)
+[[ ${#files[@]} == 4 ]]
+for name in tacz.jar ragdollified.jar version.json provider.toml; do
   [[ -f "$compat/$name" && ! -L "$compat/$name" ]]
 done
 (
   cd "$compat"
-  sha256sum -c <<'SUM'
-b7e1ce718ae38d62fa20d50708038265128350c1f9b363c21ca084613c8d6ce1  tacz.jar
-ff2a28746a1a7b3cf465671832a931de8d69ab775cafe37450107d10b4fad05f  gore.jar
-SUM
+  echo 'b7e1ce718ae38d62fa20d50708038265128350c1f9b363c21ca084613c8d6ce1  tacz.jar' | sha256sum -c -
+  echo '0b9ac416822eb4e6386f07220d94f69357168555813249b487dea995668bbb0d3af940c21d168bd6e65f6b2e433f5c9bbf2817d0d08819cc5e27c854b6066608  ragdollified.jar' | sha512sum -c -
 )
-# Diagnostic only. Verify both upstream downloads, stage only TaCZ for this launch.
-single=$(mktemp -d "$RUNNER_TEMP/ba-label-tacz-XXXXXXXX")
-cp -- "$compat/tacz.jar" "$single/tacz.jar"
-compat="$single"
-(cd "$compat" && echo 'b7e1ce718ae38d62fa20d50708038265128350c1f9b363c21ca084613c8d6ce1  tacz.jar' | sha256sum -c -)
 export BA_CLIENT_HOME BA_ISOLATED_SCENE=true BA_RAGDOLL_CONTROL=false BA_LATE_OBSERVATION=false
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 BA_CLIENT_HOME=$(mktemp -d "$RUNNER_TEMP/ba-client-isolated-XXXXXXXX")
@@ -76,7 +73,7 @@ done
 frames=("$out"/frames/*.png)
 printf 'BA_LABEL_EXIT role=%s code=%d frames=%d\n' "$role" "$rc" "${#frames[@]}" | tee -a "$out/steps.log"
 (( rc == 0 && ${#frames[@]} <= 180 ))
-[[ $(grep -Ec '^BA_CLIENT LABELS START .* gait=false skins=false tacz=true activeragdoll=false$' "$out/steps.log") -eq 1 ]]
+[[ $(grep -Ec '^BA_CLIENT LABELS START .* gait=false skins=false tacz=true activeragdoll=false ragdollified=true$' "$out/steps.log") -eq 1 ]]
 grep -Fxq 'BA_LABEL_LAUNCH oom=0 errors=0' "$out/steps.log"
 if grep -Eq '^BA_CLIENT (FAIL|PACING|MATCH_PAUSE|GAIT|CROSS|CONTROL|CAPACITY|SQUAD|MOVEMENT|COMBAT_OBS|ISOLATED) |^BA_CLIENT LABELS CLEANUP_FAILED' "$out/steps.log"; then
   exit 1
