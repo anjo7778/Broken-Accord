@@ -74,7 +74,7 @@ public final class HostedClientSmoke {
         ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING, GAIT, CAPACITY_LIMIT, DEPLOYMENT_SETUP, DEPLOYMENT_HUD, SQUAD_BATTLE, CAPACITY_BATTLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
-        PACING, PACING_STOP, MATCH_PAUSE, MATCH_PAUSE_STOP, LABEL_SETUP, LABEL_WATCH, LABELS,
+        PACING, PACING_STOP, MATCH_PAUSE, MATCH_PAUSE_STOP, LABEL_SETUP, LABEL_WATCH, LABELS, HOTBAR,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
         LOAD_AFTER_QUIT, CHECK_AFTER_QUIT, QUIT_CLEAN, FINAL_TITLE,
         OPEN_WALK, START_WALK, WALKING, WALK_SUMMARY, WALK_RESULT, WALK_RETURN, WALK_QUIT, WALK_TITLE, DONE
@@ -238,6 +238,10 @@ public final class HostedClientSmoke {
                     e.addSuppressed(cleanup);
                 }
             }
+            if (hotbar != null) {
+                try { hotbar.close(); }
+                catch (RuntimeException cleanup) { e.addSuppressed(cleanup); }
+            }
             if (labels != null) {
                 try { closeLabels(); }
                 catch (RuntimeException | LinkageError cleanup) { e.addSuppressed(cleanup); }
@@ -312,6 +316,14 @@ public final class HostedClientSmoke {
         if (deadline != null) deadline.requireHealthy();
         switch (step) {
             case TITLE -> {
+                if (HOTBAR_MODE)
+                    require(ISOLATED_MODE && run == 0 && LABEL_ROLE == null && MATCH_PAUSE_ROLE == null
+                            && PACING_ROLE == null && !MOVEMENT_MODE && !CONTROL_MODE && !COMBAT_MODE && !GAIT_MODE
+                            && !CAPACITY_MODE && !SQUAD_MODE && !DEADLINE_MODE && !CROSSING_MODE
+                            && "refs/heads/test/client-hud-hotbar-82550fd-hud1".equals(System.getenv("GITHUB_REF"))
+                            && "push".equals(System.getenv("GITHUB_EVENT_NAME"))
+                            && "anjo7778/Broken-Accord".equals(System.getenv("GITHUB_REPOSITORY")),
+                            "Unexpected hotbar profile");
                 if (LABEL_ROLE != null)
                     require(role != Role.NONE && ISOLATED_MODE && MODS && run == 0 && MATCH_PAUSE_ROLE == null
                             && PACING_ROLE == null && !MOVEMENT_MODE && !CONTROL_MODE && !COMBAT_MODE && !GAIT_MODE
@@ -341,7 +353,7 @@ public final class HostedClientSmoke {
                     require((DEADLINE_MODE ? MODS && !GAIT_MODE && !CONTROL_MODE && !COMBAT_MODE && !SQUAD_MODE && !CROSSING_MODE && !CAPACITY_MODE
                             : GAIT_MODE ? !CONTROL_MODE && !COMBAT_MODE && !SQUAD_MODE && !CROSSING_MODE && !CAPACITY_MODE
                             : CAPACITY_MODE ? !CONTROL_MODE && !COMBAT_MODE && !CROSSING_MODE && !SQUAD_MODE
-                            : CROSSING_MODE ? !CONTROL_MODE && !COMBAT_MODE : MODS || MATCH_PAUSE_ROLE != null)
+                            : CROSSING_MODE ? !CONTROL_MODE && !COMBAT_MODE : MODS || MATCH_PAUSE_ROLE != null || HOTBAR_MODE)
                             && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
                             && "Linux".equals(System.getenv("RUNNER_OS"))
                             && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
@@ -355,6 +367,8 @@ public final class HostedClientSmoke {
                 var conflicts = Arrays.stream(mc.options.keyMappings).filter(k -> k != menu && k.same(menu))
                         .map(KeyMapping::getName).toList();
                 LOG.info("BA_CLIENT binding={} conflicts={}", menu.getDefaultKey().getName(), conflicts);
+                if (HOTBAR_MODE) require(mc.getWindow().getWidth() == 1280 && mc.getWindow().getHeight() == 720
+                        && mc.getWindow().getGuiScale() == 2, "unexpected title layout");
                 press(mc, "Play Broken Accord", Step.PLAY);
             }
             case PLAY -> {
@@ -378,6 +392,11 @@ public final class HostedClientSmoke {
                         && view.ragdoll() == (expectedRagdoll() || ModList.get().isLoaded("ragdollified")),
                         "Unexpected setup " + view);
                 require(!mc.player.isCreative() && !mc.player.isSpectator(), "Expected Survival");
+                if (HOTBAR_MODE) {
+                    hotbar = new HostedHotbar(mc);
+                    next(Step.HOTBAR);
+                    return;
+                }
                 if (MOVEMENT_MODE) {
                     var server = mc.getSingleplayerServer();
                     require(server != null && server.isSingleplayer() && !server.isPublished()
@@ -523,6 +542,13 @@ public final class HostedClientSmoke {
                     return;
                 }
                 press(mc, role == Role.SPECTATE ? "Watch with HUD" : "Deploy", Step.ACTIVE);
+            }
+            case HOTBAR -> {
+                if (!hotbar.tick(mc)) return;
+                hotbar.close();
+                hotbar = null;
+                step = Step.DONE;
+                mc.stop();
             }
             case LABEL_SETUP -> {
                 if (visible(mc, "BattleSetupScreen") && paused(mc))
@@ -1487,6 +1513,8 @@ public final class HostedClientSmoke {
         }
     }
 
+    private static final boolean HOTBAR_MODE = "true".equals(System.getenv("BA_HOTBAR"));
+    private static HostedHotbar hotbar;
     private static final String LABEL_ROLE = System.getenv("BA_ENEMY_LABELS");
     private static volatile MinecraftServer labelServer;
     private static org.brokenaccord.HostedEnemyLabels labels;

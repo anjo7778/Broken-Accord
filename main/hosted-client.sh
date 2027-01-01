@@ -2,6 +2,9 @@
 # Run from the repository root, one disposable GitHub-hosted Ubuntu job per variant.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && -n "${RUNNER_TEMP:-}" ]]
+if [[ "${GITHUB_REF:-}" == refs/heads/test/client-hud-hotbar-82550fd-hud1 ]]; then
+  exec bash main/hosted-hotbar.sh "$@"
+fi
 variant=${1:?expected standalone or mods}
 args=()
 case "$variant" in

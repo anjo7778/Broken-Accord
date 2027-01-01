@@ -248,6 +248,9 @@ final class Battle {
         if ("deferred".equals(phase)) {
             traceRespawnId = player.getUUID();
             traceRespawnTick = level.getServer().getTickCount();
+            if ("true".equals(System.getenv("BA_HOTBAR")))
+                BrokenAccord.LOG.info("BA_CLIENT HOTBAR DEPLOY role={} viewer={} id={} match={} tick={} ns={} placed={}",
+                        side, player.getUUID(), player.getId(), matchId, traceRespawnTick, System.nanoTime(), outcome);
         }
     }
 
