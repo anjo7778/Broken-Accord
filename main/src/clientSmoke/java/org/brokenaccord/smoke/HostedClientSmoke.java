@@ -127,7 +127,11 @@ public final class HostedClientSmoke {
     private static final HostedLateObservation LATE = new HostedLateObservation();
     // Give the existing 12 s observation window room before a first-sector timeout.
     // Only the modded hosted spectator pair needs the extra time.
-    private static final Settings OBSERVER = new Settings(8, 30, MODS ? 15 : 10);
+    // The isolated EDC weapon comparison uses a less crowded spectator pair.
+    // Ordinary smoke, player fights and Quick Play retain their original sizes.
+    private static final boolean EDC_BOW_REPLAY = MODS && !ISOLATED_MODE
+            && "EDC".equals(System.getenv("BA_LOADOUT_BOW"));
+    private static final Settings OBSERVER = new Settings(EDC_BOW_REPLAY ? 4 : 8, 30, MODS ? 15 : 10);
     private static final Settings DUEL = new Settings(CONTROL_MODE || (COMBAT_MODE && !ROSTER_COMBAT) ? 0 : 1, 30, 30);
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
@@ -722,7 +726,9 @@ public final class HostedClientSmoke {
                 observerRoute = view.route();
                 if (DEADLINE_MODE) deadline = new HostedDeadline(mc, view, org.brokenaccord.client.ui.BattleUi::shownView);
                 var selected = DEADLINE_MODE ? HostedDeadline.SETTINGS : ISOLATED_MODE ? DUEL : OBSERVER;
-                if (ISOLATED_MODE) typeSetting(mc, "Bots per side", 8, selected.botsPerSide());
+                if (ISOLATED_MODE || EDC_BOW_REPLAY)
+                    typeSetting(mc, "Bots per side", 8, selected.botsPerSide());
+                if (EDC_BOW_REPLAY) LOG.info("BA_CLIENT EDC_BOW spectatorPair=4v4 quick=8v8");
                 typeSetting(mc, "Seconds per sector", 120, selected.secondsPerSector());
                 next(Step.SHORT_CLOCK);
             }
@@ -1221,11 +1227,12 @@ public final class HostedClientSmoke {
         }
         var row = summary.getNow(null);
         if (row == null) return false;
+        int expectedBots = ISOLATED_MODE ? DUEL.botsPerSide()
+                : step == Step.RESULT || step == Step.REPLAY_RESULT ? OBSERVER.botsPerSide() : 8;
         require(row.winner() == winner && row.playerDeaths() == expectedDeaths
                 && row.playerCombatDeaths() == expectedDeaths && row.matchId() > 0
                 && (previousMatch == 0 || row.matchId() == previousMatch + 1)
-                && row.natoDeployed() == (ISOLATED_MODE ? DUEL.botsPerSide() : 8)
-                && row.edcDeployed() == (ISOLATED_MODE ? DUEL.botsPerSide() : 8)
+                && row.natoDeployed() == expectedBots && row.edcDeployed() == expectedBots
                 && row.remainingSoldiers() == 0 && row.remainingArrows() == 0
                 && row.soldierFallbacks() == 0 && row.targetingFailures() == 0
                 && (!MODS || row.arrowsFired() == 0)
