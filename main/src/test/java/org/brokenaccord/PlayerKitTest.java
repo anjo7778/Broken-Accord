@@ -12,8 +12,10 @@ final class PlayerKitTest {
     @TempDir Path directory;
 
     @Test void defaultRiflesAndBowFallbackAreFactionBound() {
-        assertEquals(List.of(PlayerKit.M4A1, PlayerKit.BOW), PlayerKit.choices(Role.NATO, true));
-        assertEquals(List.of(PlayerKit.AK47, PlayerKit.BOW), PlayerKit.choices(Role.EDC, true));
+        assertEquals(List.of(PlayerKit.M4A1, PlayerKit.MK18, PlayerKit.HK416D, PlayerKit.BOW),
+                PlayerKit.choices(Role.NATO, true));
+        assertEquals(List.of(PlayerKit.AK47, PlayerKit.AK74M, PlayerKit.AK12, PlayerKit.BOW),
+                PlayerKit.choices(Role.EDC, true));
         for (var role : List.of(Role.NONE, Role.SPECTATE)) {
             assertTrue(PlayerKit.choices(role, true).isEmpty());
             assertNull(PlayerKit.resolve(role, PlayerKit.BOW, true));
@@ -25,6 +27,37 @@ final class PlayerKitTest {
         assertEquals(PlayerKit.BOW, fallback.nato());
         assertEquals(PlayerKit.BOW, fallback.edc());
         assertEquals(PlayerKit.AK47, crossed.available(true).edc());
+    }
+
+    @Test void rifleSelectionSurvivesRestartAndTemporaryStandaloneFallback() {
+        Path file = directory.resolve("weapons");
+        var store = new PlayerKitStore(file);
+        for (var role : List.of(Role.NATO, Role.EDC)) {
+            var other = role == Role.NATO ? Role.EDC : Role.NATO;
+            assertEquals(List.of(PlayerKit.BOW), PlayerKit.choices(role, false));
+            for (var pick : PlayerKit.choices(role, true)) {
+                PlayerKit unchanged = store.snapshot().get(other);
+                assertTrue(store.save(role, pick));
+                store = new PlayerKitStore(file);
+                assertEquals(unchanged, store.snapshot().get(other));
+                assertEquals(PlayerKit.BOW, store.snapshot().available(false).get(role));
+                assertEquals(pick, store.snapshot().available(true).get(role));
+                if (pick != PlayerKit.BOW) {
+                    assertFalse(store.save(other, pick));
+                    assertEquals(PlayerKit.resolve(other, null, true), PlayerKit.resolve(other, pick, true));
+                }
+            }
+        }
+    }
+
+    @Test void gunDeterminesRounds() {
+        assertEquals("556x45", PlayerKit.M4A1.ammoPath);
+        assertEquals("556x45", PlayerKit.MK18.ammoPath);
+        assertEquals("556x45", PlayerKit.HK416D.ammoPath);
+        assertEquals("762x39", PlayerKit.AK47.ammoPath);
+        assertEquals("545x39", PlayerKit.AK74M.ammoPath);
+        assertEquals("545x39", PlayerKit.AK12.ammoPath);
+        assertEquals("", PlayerKit.BOW.ammoPath);
     }
 
     @Test void saveIsExplicitAndIndependentAcrossRestart() throws Exception {

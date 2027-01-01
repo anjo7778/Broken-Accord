@@ -4,6 +4,7 @@ import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.neoforged.fml.ModList;
 import org.brokenaccord.BattleMenu.Role;
+import org.brokenaccord.PlayerGunPack;
 import org.brokenaccord.PlayerKit;
 import org.brokenaccord.PlayerKitStore;
 import org.brokenaccord.client.ui.BattleUi;
@@ -20,16 +21,21 @@ public final class PlayerLoadouts {
         return view.ready() && view.rifleKits();
     }
 
+    // Home can be open before a world's common pack is available. Check it again on deployment.
+    private static PlayerKit available(PlayerKit kit) {
+        return kit == null || Minecraft.getInstance().level == null ? kit : PlayerGunPack.effective(kit);
+    }
+
     public static PlayerKit saved(Role role) {
-        return PlayerKit.resolve(role, PlayerKitStore.local().snapshot().get(role), rifles());
+        return available(PlayerKit.resolve(role, PlayerKitStore.local().snapshot().get(role), rifles()));
     }
 
     public static PlayerKit defaults(Role role) {
-        return PlayerKit.resolve(role, null, rifles());
+        return available(PlayerKit.resolve(role, null, rifles()));
     }
 
     public static List<PlayerKit> choices(Role role) {
-        return PlayerKit.choices(role, rifles());
+        return PlayerKit.choices(role, rifles()).stream().filter(kit -> available(kit) == kit).toList();
     }
 
     public static boolean save(Role role, PlayerKit kit) {

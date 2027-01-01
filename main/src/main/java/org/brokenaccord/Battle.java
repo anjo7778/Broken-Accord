@@ -269,7 +269,7 @@ final class Battle {
         inventory.setChanged();
         player.containerMenu.broadcastChanges();
         rifleman.issued(id);
-        String weapon = kit.rifle() ? (side == Side.NATO ? "M4A1" : "AK-47") : "Bow";
+        String weapon = kit.issued().label();
         String location = slots.weapon() < 9 ? "hotbar slot " + (slots.weapon() + 1) : "your inventory";
         return new Supply(true, weapon + " in " + location + " with " + kit.supply().getCount()
                 + (kit.rifle() ? " spare rounds." : " arrows."));

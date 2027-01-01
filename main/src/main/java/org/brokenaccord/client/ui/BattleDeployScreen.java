@@ -11,7 +11,6 @@ import org.brokenaccord.BattleMenu.Settings;
 import org.brokenaccord.BattleMenu.Stage;
 import org.brokenaccord.BattleMenu.View;
 import org.brokenaccord.PlayerKit;
-import org.brokenaccord.equipment.Kit;
 
 /** Side choice and the single explicit confirmation that can start or join a battle. */
 public final class BattleDeployScreen extends BattleScreen {
@@ -92,11 +91,9 @@ public final class BattleDeployScreen extends BattleScreen {
     }
 
     private void figure(GuiGraphics g, float yaw, float pitch) {
-        BattleFigure.draw(g, kit(), BattlePreview.weapon(draft.role()), stageLeft, contentTop - 4, stageRight, contentBottom, yaw);
+        BattleFigure.draw(g, BattleLoadout.outfit(BattleLoadout.faction(draft.role())), BattlePreview.weapon(draft.role()),
+                stageLeft, contentTop - 4, stageRight, contentBottom, yaw);
     }
-
-    /** The saved gear of the chosen side, for the preview only. Read each time, so a change in the editor shows at once. */
-    private Kit kit() { return BattleLoadout.saved(BattleLoadout.faction(draft.role())); }
 
     private void inspect() {
         opened = Opened.WEAPON;
@@ -201,7 +198,6 @@ public final class BattleDeployScreen extends BattleScreen {
         if (!watching) {
             if (mine != PlayerKit.BOW)
                 text.append("\n").append(BattleTheme.text("deploy.fallback", "You get a bow if the rifle is unavailable."));
-            text.append("\n\n").append(BattleTheme.text("deploy.gear", "Gear preview: %s.", BattleLoadout.summary(kit())));
             text.append("\n").append(BattleTheme.text("deploy.cosmetic",
                     "The soldier's helmet, vest and pouches are appearance only."));
             if (BattlePreview.missing(draft.role())) text.append("\n").append(noModel());

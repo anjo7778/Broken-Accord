@@ -47,36 +47,50 @@ public final class Weapons {
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
     }
 
-    record Kit(ItemStack weapon, ItemStack supply, boolean rifle) {}
+    record Kit(ItemStack weapon, ItemStack supply, PlayerKit issued) {
+        boolean rifle() { return issued != PlayerKit.BOW; }
+    }
 
+    // Bots and the explicit /ba kit override keep their original faction defaults.
     Kit kit(Side side) {
         if (ready) {
             try {
-                Object g = gun.invoke(null);
-                gunId.invoke(g, id(side == Side.NATO ? "m4a1" : "ak47"));
-                mode.invoke(g, semi);
-                load.invoke(g, 29);
-                chamber.invoke(g, true);
-                Object a = ammo.invoke(null);
-                ammoId.invoke(a, id(side == Side.NATO ? "556x45" : "762x39"));
-                count.invoke(a, 30);
-                ItemStack rifle = (ItemStack)build.invoke(g, registries);
-                ItemStack ammoStack = (ItemStack)buildAmmo.invoke(a);
-                if (rifle.isEmpty() || ammoStack.isEmpty()) throw new IllegalStateException("Missing default gun pack");
-                return new Kit(rifle, ammoStack, true);
+                return buildRifle(side == Side.NATO ? PlayerKit.M4A1 : PlayerKit.AK47);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { disable(error); }
         }
         return bowKit();
     }
 
-    /** Separate from equip(Soldier). Never use client input as a gun or ammunition ID. */
+    private Kit buildRifle(PlayerKit choice) throws ReflectiveOperationException {
+        Object g = gun.invoke(null);
+        gunId.invoke(g, id(choice.gunPath));
+        mode.invoke(g, semi);
+        load.invoke(g, 29);
+        chamber.invoke(g, true);
+        Object a = ammo.invoke(null);
+        ammoId.invoke(a, id(choice.ammoPath));
+        count.invoke(a, 30);
+        ItemStack rifle = (ItemStack)build.invoke(g, registries);
+        ItemStack ammoStack = (ItemStack)buildAmmo.invoke(a);
+        if (rifle.isEmpty() || ammoStack.isEmpty()) throw new IllegalStateException("Missing gun or ammunition");
+        return new Kit(rifle, ammoStack, choice);
+    }
+
+    /** Never use client input as a gun or ammunition ID, or disable the bots for a missing player rifle. */
     Kit playerKit(Side side, PlayerKit requested) {
         BattleMenu.Role role = side == Side.NATO ? BattleMenu.Role.NATO : BattleMenu.Role.EDC;
-        return PlayerKit.resolve(role, requested, available()) == PlayerKit.BOW ? bowKit() : kit(side);
+        PlayerKit choice = PlayerKit.resolve(role, requested, available());
+        if (choice == PlayerKit.BOW || !PlayerGunPack.supports(choice)) return bowKit();
+        try {
+            return buildRifle(choice);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            BrokenAccord.LOG.warn("Could not build player weapon {}, using bow", choice, error);
+            return bowKit();
+        }
     }
 
     private static Kit bowKit() {
-        return new Kit(new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32), false);
+        return new Kit(new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32), PlayerKit.BOW);
     }
 
     /** Detached display only. Never borrow the active battle's builder, counters, or inventory. */

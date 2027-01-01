@@ -118,7 +118,9 @@ final class MenuController {
         var route = game.preview(p).stream().map(sector -> new Point(sector.center().getX(),
                 sector.center().getY(), sector.center().getZ(), sector.forward().getName(), sector.radius())).toList();
         boolean guns = active ? match.weapons.available() : ModList.get().isLoaded("tacz");
-        var choices = PlayerKitStore.local().snapshot().available(guns);
+        var requested = PlayerKitStore.local().snapshot().available(guns);
+        var choices = new PlayerKit.Selection(PlayerGunPack.effective(requested.nato()),
+                PlayerGunPack.effective(requested.edc()));
         return new View(revision, p.level().dimension().location().toString(), active ? Stage.ACTIVE : result == null ? Stage.SETUP : Stage.RESULT,
                 settings, route, role, choices.nato().description(), choices.edc().description(),
                 ModList.get().isLoaded("activeragdoll"), p.isSpectator(), free,

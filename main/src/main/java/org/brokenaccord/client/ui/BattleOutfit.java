@@ -81,8 +81,7 @@ final class BattleOutfit {
         b.box(body, -4.2F, 14.4F, -2.3F, 4.2F, 18, 2.3F, cloth);
         b.box(body, -4.4F, 18, -2.4F, 4.4F, 28.4F, 2.4F, cloth);
         b.box(body, -3.2F, 28.2F, -1.9F, 3.2F, 29.4F, 1.9F, cloth);
-        b.box(body, -1.6F, 28.8F, -1.6F, 1.6F, 31, 1.6F,
-                item(Slot.FACE).equals("edc_balaclava") ? solid(finish(Slot.FACE).primary) : BattleArt.SKIN);
+        neck(body);
         switch (item(Slot.UNIFORM)) {
             case "edc_uniform_smock" -> {
                 b.box(body, -4.75F, 12.6F, -2.8F, 4.75F, 17.4F, 2.8F, cloth);
@@ -90,11 +89,11 @@ final class BattleOutfit {
                 b.box(body, -2.7F, 26.8F, -4.6F, 2.7F, 30, -2.2F, cloth);
             }
             case "edc_uniform_field" -> {
-                b.box(body, -2.5F, 28.6F, -2.3F, 2.5F, 30.9F, 2.3F, cuff);
+                b.box(body, -2.78F, 28.6F, -2.3F, 2.78F, 30.9F, 2.3F, cuff);
                 b.box(body, -0.3F, 18.2F, 2.3F, 0.3F, 28.6F, 2.6F, cuff);
             }
-            case "nato_uniform_field" -> b.box(body, -2.3F, 28.6F, -2.1F, 2.3F, 29.9F, 2.1F, cuff);
-            default -> b.box(body, -2.1F, 28.6F, -2, 2.1F, 29.6F, 2, cuff);
+            case "nato_uniform_field" -> b.box(body, -2.85F, 28.6F, -2.1F, 2.85F, 29.9F, 2.1F, cuff);
+            default -> b.box(body, -2.85F, 28.6F, -2, 2.85F, 29.6F, 2, cuff);
         }
         belt(body, cuff);
         carrier(body);
@@ -114,6 +113,20 @@ final class BattleOutfit {
         arm(cloth, cuff, 1);
         arm(cloth, cuff, -1);
         return b.build();
+    }
+
+    /**
+     * Joins jacket and head without a gap. It starts inside the jacket and ends inside the head. It is square to the body,
+     * so it stays within the carrier straps, and narrow enough that the turned head still encloses its upper corners.
+     */
+    private void neck(Matrix4f body) {
+        switch (item(Slot.FACE)) {
+            // The loose end of the gaiter lies over the collar, inside the straps.
+            case "neck_gaiter" -> b.box(body, -2.95F, 28.2F, -2.55F, 2.95F, 30, 2.55F, solid(finish(Slot.FACE).secondary));
+            // The knit is tucked into the collar.
+            case "edc_balaclava" -> b.box(body, -2.97F, 28.2F, -1.8F, 2.97F, 30.8F, 1.8F, solid(finish(Slot.FACE).primary));
+            default -> b.box(body, -2.75F, 28.2F, -1.8F, 2.75F, 30.8F, 1.8F, BattleArt.SKIN);
+        }
     }
 
     private void leg(Paint cloth, Paint cuff, int side, float lean, float step) {
@@ -331,10 +344,7 @@ final class BattleOutfit {
         if (!wears(Slot.FACE)) return;
         Finish finish = finish(Slot.FACE);
         switch (item(Slot.FACE)) {
-            case "neck_gaiter" -> {
-                b.box(head, -3.35F, -0.9F, -3.25F, 3.35F, 2.3F, 3.35F, cloth(finish));
-                b.box(head, -2.6F, -1.7F, -2.4F, 2.6F, -0.6F, 2.5F, solid(finish.secondary));
-            }
+            case "neck_gaiter" -> b.box(head, -3.35F, -0.9F, -3.25F, 3.35F, 2.3F, 3.35F, cloth(finish));
             case "edc_balaclava" -> {
                 // Two pieces leave one opening across the eyes.
                 Paint knit = solid(finish.primary);

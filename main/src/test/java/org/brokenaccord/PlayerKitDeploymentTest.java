@@ -29,6 +29,26 @@ final class PlayerKitDeploymentTest {
         assertFalse(soldier.pending(player));
     }
 
+    @Test void savedRifleChangeRequiresFreshDeploymentAndNewLife() {
+        var id = UUID.randomUUID();
+        var initial = view(id, new PlayerKit.Selection(PlayerKit.MK18, PlayerKit.AK74M), true);
+        var changed = view(id, new PlayerKit.Selection(PlayerKit.HK416D, PlayerKit.AK12), true);
+        assertFalse(changed.matches(initial));
+        for (var role : List.of(Role.NATO, Role.EDC)) {
+            var life = new Rifleman();
+            var first = initial.playerKits().get(role);
+            var second = changed.playerKits().get(role);
+            life.enlist(id, first);
+            life.enlist(id, second);
+            assertEquals(first, life.selected(id));
+            life.issued(id);
+            long generation = life.beginRespawn(id, false, second);
+            assertTrue(life.finishRespawn(id, generation));
+            assertEquals(second, life.selected(id));
+            assertTrue(life.pending(id));
+        }
+    }
+
     @Test void staleTypedSelectionIsRejectedEvenWithMatchingText() {
         var id = UUID.randomUUID();
         var original = view(id, new PlayerKit.Selection(PlayerKit.M4A1, PlayerKit.AK47), true);

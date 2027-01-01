@@ -7,7 +7,16 @@ set -euo pipefail
 [[ $# == 1 && -z "${BA_LOADOUT_BOW+x}" && -z "${BA_LOADOUT_RIFLE+x}" ]]
 export BA_QUICK_ONLY=true
 variant=${1:?expected standalone or mods}
-if [[ "$variant" == mods ]]; then export BA_LOADOUT_BOW=EDC; fi
+if [[ "$variant" == mods ]]; then
+  case "$GITHUB_REF" in
+    *-rifle-mk18)   export BA_LOADOUT_RIFLE=MK18;   side=NATO; gun=tacz:mk18; rounds=tacz:556x45 ;;
+    *-rifle-hk416d) export BA_LOADOUT_RIFLE=HK416D; side=NATO; gun=tacz:hk416d; rounds=tacz:556x45 ;;
+    *-rifle-ak74m)  export BA_LOADOUT_RIFLE=AK74M;  side=EDC;  gun=tacz:ak74m; rounds=tacz:545x39 ;;
+    *-rifle-ak12)   export BA_LOADOUT_RIFLE=AK12;   side=EDC;  gun=tacz:ak12; rounds=tacz:545x39 ;;
+    *-edc-quick1)   export BA_LOADOUT_BOW=EDC ;;
+    *) exit 2 ;;
+  esac
+fi
 if [[ -n "${BA_LOADOUT_BOW+x}" ]]; then
   [[ "$variant" == mods && ( "$BA_LOADOUT_BOW" == NATO || "$BA_LOADOUT_BOW" == EDC ) ]] || exit 2
 fi
@@ -98,6 +107,18 @@ if [[ -n "${BA_LOADOUT_BOW:-}" ]]; then
   [[ $(grep -Ec "BA_CLIENT LOADOUT bow=$BA_LOADOUT_BOW cancel=true resetEscape=true staleRejected=true issued=bow arrows=32 natoM4=[1-8] edcAK=[1-8][[:space:]]*$" "$output/steps.log") == 1 ]] ||
     { echo "::error::Missing intentional bow with concurrent riflemen"; exit 1; }
   [[ $(grep -Fc "BA_CLIENT QUICK active=$BA_LOADOUT_BOW kit=bow " "$output/steps.log") == 1 ]]
+elif [[ -n "${BA_LOADOUT_RIFLE:-}" ]]; then
+  [[ $(grep -Ec "BA_CLIENT LOADOUT rifle=$BA_LOADOUT_RIFLE role=$side cancel=true resetEscape=true staleRejected=true issued=$gun magazine=29 chamber=1 reserve=$rounds count=30 client=true server=true natoM4=[1-8] edcAK=[1-8][[:space:]]*$" "$output/steps.log") == 1 ]] ||
+    { echo "::error::Missing selected rifle or matching automatic reserve"; exit 1; }
+  [[ $(grep -Fc "BA_CLIENT QUICK active=$side kit=$gun " "$output/steps.log") == 1 ]]
+  if [[ "$side" == NATO ]]; then
+    [[ $(grep -Fc "BA_CLIENT QUICK active=EDC kit=tacz:ak47 " "$output/steps.log") == 1 ]]
+  else
+    [[ $(grep -Fc "BA_CLIENT QUICK active=NATO kit=tacz:m4a1 " "$output/steps.log") == 1 ]]
+  fi
+fi
+if [[ "$variant" == mods ]]; then
+  [[ $(grep -Fc 'BA_CLIENT LOADOUT ' "$output/steps.log") == 1 ]]
   java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts \
     "$output/access-1280x720-g2-loadoutdraft.png" "$output/access-1280x720-g2-loadoutsaved.png"
   expected_frames=$((expected_frames + 2))
