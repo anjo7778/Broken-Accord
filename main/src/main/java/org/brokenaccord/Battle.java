@@ -559,8 +559,69 @@ final class Battle {
         }
     }
 
+    // The isolated spectator fixture always has one batch of eight interleaved pairs.
+    // Normal starts and sector redeployment still use roster() on the usual cadence.
+    private BattleOpening opening;
+    private SquadRuntime initialOrders;
+
+    void bind(BattleOpening attempt) {
+        opening = attempt;
+        if (preparing()) initialOrders = squads;
+    }
+
+    boolean preparing() { return opening != null && opening.waiting(); }
+
+    private void prepareSpectators() throws ReflectiveOperationException {
+        if (!opening.valid(this, following) || round.index() != 0 || generation != 1
+                || ticks != 0 || squads != initialOrders || ordersIssued != 0 || hits != 0 || weapons.shots != 0
+                || deaths != 0 || playerDeaths != 0 || !arrows.isEmpty() || round.winner() != null
+                || round.tickets() != 250 || round.seconds() != 300 || slots.size() != 16)
+            throw new IllegalStateException("Spectator deployment cancelled or changed");
+        if (spawns == 0) {
+            opening.terrainReady();
+            for (Slot slot : slots) {
+                spawn(slot);
+                Soldier bot = slot.soldier;
+                if (bot == null) throw new IllegalStateException("Missing initial soldier");
+                bot.setNoAi(true);
+                bot.setInvulnerable(true);
+            }
+            var nato = slots.get(0).soldier;
+            var edc = slots.get(1).soldier;
+            if (nato.side != Side.NATO || edc.side != Side.EDC)
+                throw new IllegalStateException("Missing faction representative");
+            opening.awaitView(spawns, nato, edc);
+            return;
+        }
+        if (spawns != slots.size() || natoDeployed != 8 || edcDeployed != 8 || replacements != 0)
+            throw new IllegalStateException("Initial roster changed");
+        for (Slot slot : slots) {
+            Soldier bot = slot.soldier;
+            if (bot == null || bot.battle != this || bot.side != slot.side || bot.level() != level
+                    || !bot.isAlive() || bot.isRemoved() || !bot.isNoAi() || !bot.isInvulnerable()
+                    || bot.getMainHandItem().isEmpty() || level.getEntity(bot.getUUID()) != bot
+                    || !level.hasChunkAt(bot.blockPosition()))
+                throw new IllegalStateException("Staged soldier changed");
+        }
+        if (!opening.ready()) return;
+        for (Slot slot : slots) {
+            slot.soldier.setInvulnerable(false);
+            slot.soldier.setNoAi(false);
+        }
+        initialOrders = null;
+    }
+
     void tick() {
         if (closed) return;
+        if (preparing()) {
+            try {
+                prepareSpectators();
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
+                BrokenAccord.LOG.warn("Aborting staged spectator deployment", failure);
+                close("Spectator preparation stopped");
+            }
+            return; // Even the successful release frame ends with tick zero.
+        }
         if (traceRespawnId != null && level.getServer().getTickCount() != traceRespawnTick) {
             ServerPlayer current = level.getServer().getPlayerList().getPlayer(traceRespawnId);
             traceRespawnId = null;
@@ -652,17 +713,32 @@ final class Battle {
                 + " hits=" + hits + " " + weapons.status() + " " + targeting.status();
     }
 
+    private void releaseResources() {
+        try {
+            if (squads != null) squads.close();
+        } finally {
+            try {
+                targeting.close();
+            } finally {
+                release();
+            }
+        }
+    }
+
     void close(String reason) {
         if (closed) return;
         closed = true;
         scoreObserver = null;
         shotProbe = null;
-        message(reason);
-        try {
-            if (squads != null) squads.close();
-        } finally {
-            targeting.close();
-            release();
+        BattleOpening session = opening;
+        try (session) {
+            initialOrders = null;
+            opening = null;
+            try {
+                message(reason);
+            } finally {
+                releaseResources();
+            }
         }
         BrokenAccord.LOG.info("Broken Accord ended [{}] {} {}", reason, status(), evidence());
         players.clear();

@@ -1383,6 +1383,100 @@ jobs:
           path: ranked.json
           retention-days: 14
           if-no-files-found: error
+  presentation-control:
+    if: >-
+      github.repository == 'anjo7778/Broken-Accord' &&
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      startsWith(github.event.head_commit.message, '[presentation-trace] ') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]') &&
+      !contains(github.event.head_commit.message, '[spectator-comparison]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ARM: control
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check sound limits and callback accounting
+        working-directory: performance
+        run: |
+          bash -n ci/presentation.sh
+          bash gradlew --no-daemon --max-workers=2 testClasses
+          java -cp build/classes/java/main:build/classes/java/test dev.brokenaccord.performance.BattleSoundChecks
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Observe the 60-second spectator trial and retain original frames
+        run: |
+          set -euo pipefail
+          bash performance/ci/presentation.sh "$ARM" trace
+          cd evidence/spectator-targeting
+          grep -Fxq "BA_SPECTATOR_VERIFIED $GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT targeting" validation.log
+          grep -Fxq "BA_PRESENTATION_VERIFIED $GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT arm=$ARM trace=true" presentation.log
+          originals=(live.png)
+          if [[ "$ARM" == loading || "$ARM" == combined ]]; then originals+=(opening.png); fi
+          images=(*.png)
+          [[ ${#images[@]} == ${#originals[@]} ]]
+          for file in "${originals[@]}"; do [[ -s "$file" && ! -L "$file" ]]; done
+          sha256sum "${originals[@]}" trace.log validation.log presentation.log > hashes.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: presentation-${{ env.ARM }}-trace-${{ github.run_attempt }}
+          path: evidence/spectator-targeting/
+          retention-days: 14
+          if-no-files-found: error
+  presentation-matrix:
+    needs: presentation-control
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [audio, loading, combined]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ARM: ${{ matrix.arm }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Observe the 60-second spectator trial and retain original frames
+        run: |
+          set -euo pipefail
+          bash performance/ci/presentation.sh "$ARM" trace
+          cd evidence/spectator-targeting
+          grep -Fxq "BA_SPECTATOR_VERIFIED $GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT targeting" validation.log
+          grep -Fxq "BA_PRESENTATION_VERIFIED $GITHUB_SHA $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT arm=$ARM trace=true" presentation.log
+          originals=(live.png)
+          if [[ "$ARM" == loading || "$ARM" == combined ]]; then originals+=(opening.png); fi
+          images=(*.png)
+          [[ ${#images[@]} == ${#originals[@]} ]]
+          for file in "${originals[@]}"; do [[ -s "$file" && ! -L "$file" ]]; done
+          sha256sum "${originals[@]}" trace.log validation.log presentation.log > hashes.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: presentation-${{ env.ARM }}-trace-${{ github.run_attempt }}
+          path: evidence/spectator-targeting/
+          retention-days: 14
+          if-no-files-found: error
   spectator:
     # Separate 60-second diagnostic. Never supplies an acceptance or M3 record.
     if: github.ref == 'refs/heads/integration/next' && github.event_name == 'push'

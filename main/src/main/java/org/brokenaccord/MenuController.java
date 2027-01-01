@@ -78,6 +78,10 @@ final class MenuController {
                 : active && match.rifleman.arriving(p.getUUID()) ? BattleMenu.RESPAWN_PENDING
                 : !active && p.level().getDifficulty() == Difficulty.PEACEFUL ? "Choose Easy, Normal or Hard to deploy soldiers."
                 : active && (match.closed || match.round.winner() != null) ? "The round is ending." : "";
+        if (active && match.preparing()) {
+            blocked = "Wait for deployment or stop the battle.";
+            disabled.put(Action.LEAVE, blocked);
+        }
         if (!blocked.isEmpty()) {
             for (Action action : List.of(Action.NATO, Action.EDC, Action.SPECTATE, Action.REDEPLOY, Action.SUPPLY))
                 disabled.put(action, blocked);

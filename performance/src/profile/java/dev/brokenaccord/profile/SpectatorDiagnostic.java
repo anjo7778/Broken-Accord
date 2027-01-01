@@ -29,7 +29,12 @@ final class SpectatorDiagnostic {
     private static final int SECTORS = 12;
     private final boolean approach = pilot();
     private static final String SAVE = "BA-spectator-diagnostic";
-    private enum Phase { TITLE, LOAD, SETUP, WARMUP, MEASURE, DONE, FAILED }
+    private enum Phase { TITLE, LOAD, SETUP, PREPARE, WARMUP, MEASURE, DRAIN, DONE, FAILED }
+    private final String arm = System.getenv("BA_PRESENTATION_ARM");
+    private java.util.function.Supplier<?> receipt;
+    private long commandAt, matchId, drainAt;
+    private boolean staged, stopObserved;
+    private int viewFrames, liveFrames;
     private volatile Phase phase = Phase.TITLE;
     private int warmup;
     private long warmupEnded;
@@ -43,6 +48,29 @@ final class SpectatorDiagnostic {
 
     SpectatorDiagnostic() {
         System.out.println("BA_SPECTATOR_INIT fixture=" + (approach ? "approach-8" : "spectator-8"));
+        if (arm != null && !approach && Boolean.getBoolean("brokenaccord.presentationTrace"))
+            net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
+                    net.neoforged.bus.api.EventPriority.LOWEST, this::capture);
+    }
+
+    // Trace jobs only. Stay outside the timed window. Wait through one transition
+    // frame so a server phase change in the middle of rendering cannot label it.
+    private void capture(net.neoforged.neoforge.client.event.RenderFrameEvent.Post event) {
+        Phase current = phase;
+        if (current != Phase.PREPARE && current != Phase.WARMUP) return;
+        String name;
+        if (current == Phase.PREPARE && "VIEW".equals(receipt.get()) && ++viewFrames == 2)
+            name = "opening";
+        else if (current == Phase.WARMUP && "LIVE".equals(receipt.get()) && ++liveFrames == 12)
+            name = "live";
+        else return;
+        var mc = Minecraft.getInstance();
+        try (var image = net.minecraft.client.Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+            image.writeToFile(mc.gameDirectory.toPath().resolve(name + ".png"));
+            System.out.printf("BA_SPECTATOR_FRAME arm=%s matchId=%d name=%s%n", arm, matchId, name);
+        } catch (java.io.IOException | RuntimeException failure) {
+            fail(failure);
+        }
     }
 
     // Capture the last reachable stage even if Minecraft never enters the world.
@@ -129,6 +157,16 @@ final class SpectatorDiagnostic {
                     if (client.screen == null && client.player != null && client.player.isSpectator()
                             && client.hasSingleplayerServer() && !client.isPaused()) phase = Phase.SETUP;
                 }
+                case DRAIN -> {
+                    if ("DRAINED".equals(receipt.get())) {
+                        System.out.println("BA_SPECTATOR_DRAIN arm=" + arm + " matchId=" + matchId);
+                        receipt = null;
+                        done();
+                        client.stop();
+                    } else if (System.nanoTime() - drainAt > 10_000_000_000L) {
+                        throw new DiagnosticFailure("No presentation teardown frame");
+                    }
+                }
                 case DONE, FAILED -> client.stop();
                 default -> { }
             }
@@ -140,7 +178,7 @@ final class SpectatorDiagnostic {
 
     // The logical server holds every live player reference and dispatches as the world owner.
     void server(ServerTickEvent.Post event) {
-        if (phase != Phase.SETUP && phase != Phase.WARMUP
+        if (phase != Phase.SETUP && phase != Phase.PREPARE && phase != Phase.WARMUP
                 && !(phase == Phase.MEASURE && event.getServer().getTickCount() % 20 == 0)) return;
         try {
             var server = event.getServer();
@@ -161,12 +199,20 @@ final class SpectatorDiagnostic {
                     player.teleportTo(level, 0.5, -60, z + 0.5, 0, 0);
                     run(player, "ba sector 6");
                 }
+                if (arm != null) commandAt = System.nanoTime();
                 run(player, approach ? "ba start 8 1000 600" : "ba start 8 250 300");
                 objectives = new ObjectiveReader();
-                gate = new RedeploymentTrace.Warmup(objectives.counters(level));
+                var initial = objectives.counters(level);
+                gate = new RedeploymentTrace.Warmup(initial);
                 observeFront(player);
                 if (lastSector != 1) throw new DiagnosticFailure("Expected first objective");
-                phase = Phase.WARMUP;
+                if (arm == null) phase = Phase.WARMUP;
+                else {
+                    attach(server, initial.get("matchId"));
+                    preparation(level, initial);
+                }
+            } else if (phase == Phase.PREPARE) {
+                preparation(level, objectives.counters(level));
             } else if (phase == Phase.MEASURE) {
                 observeFront(player);
             } else if (++warmup >= 199) {
@@ -192,6 +238,43 @@ final class SpectatorDiagnostic {
         } catch (Exception failure) {
             fail(failure);
         }
+    }
+
+    // Check the arm that Main actually opened. Never start, release or close it from the observer.
+    private void attach(MinecraftServer server, long id) throws ReflectiveOperationException {
+        if (approach || !Boolean.getBoolean("brokenaccord.activity"))
+            throw new DiagnosticFailure("Presentation needs spectator-8 and activity");
+        staged = switch (arm) {
+            case "loading", "combined" -> true;
+            case "control", "audio" -> false;
+            default -> throw new DiagnosticFailure("Unknown presentation arm");
+        };
+        boolean audio = "audio".equals(arm) || "combined".equals(arm);
+        var observe = Class.forName("dev.brokenaccord.performance.BattlePresentation")
+                .getMethod("observe", MinecraftServer.class, int.class, boolean.class, boolean.class);
+        receipt = (java.util.function.Supplier<?>) observe.invoke(null, server, 16, staged, audio);
+        matchId = id;
+    }
+
+    private void preparation(ServerLevel level, Map<String, Long> counters) {
+        if (counters.getOrDefault("matchId", -1L) != matchId || counters.getOrDefault("sector", -1L) != 1
+                || counters.getOrDefault("botsPerSide", -1L) != 8
+                || counters.getOrDefault("battleTick", -1L) != 0 || counters.getOrDefault("orders", -1L) != 0
+                || counters.getOrDefault("rifleShots", -1L) != 0 || counters.getOrDefault("soldierDeaths", -1L) != 0
+                || counters.getOrDefault("unprocessedDeaths", -1L) != 0)
+            throw new DiagnosticFailure("Invalid pre-combat counters");
+        String state = (String) receipt.get();
+        if (staged && ("TERRAIN".equals(state) || "DEPLOY".equals(state) || "VIEW".equals(state))) {
+            phase = Phase.PREPARE;
+            return;
+        }
+        if (!"LIVE".equals(state) || (staged && (phase != Phase.PREPARE
+                || counters.getOrDefault("liveSoldiers", -1L) != 16 || IntegratedProfile.soldiers(level) != 16)))
+            throw new DiagnosticFailure("Invalid release state " + state);
+        System.out.printf("BA_SPECTATOR_PREP arm=%s trace=%s matchId=%d startToLiveNanos=%d live=%d tick=0 orders=0 shots=0 deaths=0%n",
+                arm, Boolean.getBoolean("brokenaccord.presentationTrace"), matchId,
+                System.nanoTime() - commandAt, counters.get("liveSoldiers"));
+        phase = Phase.WARMUP;
     }
 
     // Two offset three-block openings per objective. Spawn rows at +/-13 and +/-15
@@ -290,16 +373,32 @@ final class SpectatorDiagnostic {
         if (player.serverLevel() != level || !player.isSpectator()
                 || !server.isSingleplayerOwner(player.getGameProfile()))
             throw new DiagnosticFailure("Unexpected stop owner");
+        if (receipt != null && !"LIVE".equals(receipt.get()))
+            throw new DiagnosticFailure("Presentation ended before stop");
         run(player, "ba stop");
+        if (receipt != null) {
+            var state = receipt.get();
+            if (!"CLOSED".equals(state) && !"DRAINED".equals(state))
+                throw new DiagnosticFailure("Presentation still active after stop");
+            stopObserved = true;
+        }
     }
 
     void finished(String reason) {
         if (phase != Phase.MEASURE) return;
-        if ("elapsed".equals(reason)) {
-            System.out.printf("BA_SPECTATOR_DONE bots=8 sectors=%d warmup=200 lastSector=%d end=elapsed%n",
-                    SECTORS, lastSector);
-            phase = Phase.DONE;
-        } else fail(new DiagnosticFailure(reason));
+        if (!"elapsed".equals(reason)) fail(new DiagnosticFailure(reason));
+        else if (receipt == null) done();
+        else if (!stopObserved) fail(new DiagnosticFailure("No matched presentation stop"));
+        else {
+            drainAt = System.nanoTime();
+            phase = Phase.DRAIN;
+        }
+    }
+
+    private void done() {
+        System.out.printf("BA_SPECTATOR_DONE bots=8 sectors=%d warmup=200 lastSector=%d end=elapsed%n",
+                SECTORS, lastSector);
+        phase = Phase.DONE;
     }
 
     private static final class DiagnosticFailure extends IllegalStateException {

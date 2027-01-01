@@ -96,6 +96,10 @@ public final class BrokenAccord {
         }
         if (battle == null) return;
         Side from = battle.team(actor), to = battle.team(victim);
+        if (battle.preparing() && (from != null || to != null)) {
+            event.setCanceled(true);
+            return;
+        }
         if (from != null && from == to && actor != victim) {
             event.setCanceled(true);
             if (battle.shotProbe != null && actor instanceof Soldier && victim instanceof Soldier)
@@ -200,6 +204,7 @@ public final class BrokenAccord {
                 .then(literal("supply").executes(c -> kit(c.getSource(), c.getSource().getPlayerOrException(), false)))
                 .then(literal("spectate").executes(c -> {
                     ServerPlayer p = c.getSource().getPlayerOrException();
+                    if (battle != null && battle.preparing()) return fail(c.getSource(), "Wait for deployment.");
                     if (battle == null || p.level() != battle.level)
                         return fail(c.getSource(), "Start a battle in this dimension first.");
                     if (!p.isSpectator()) return fail(c.getSource(), "Switch to /gamemode spectator first. For HUD only use /ba watch.");
@@ -208,7 +213,7 @@ public final class BrokenAccord {
                 }))
                 .then(literal("watch").executes(c -> {
                     ServerPlayer p = c.getSource().getPlayerOrException();
-                    if (battle == null || p.level() != battle.level || battle.team(p) != null)
+                    if (battle == null || p.level() != battle.level || battle.preparing() || battle.team(p) != null)
                         return fail(c.getSource(), "Leave any faction and stand in the battle dimension.");
                     battle.leave(p.getUUID());
                     battle.watchers.add(p.getUUID());
@@ -217,7 +222,8 @@ public final class BrokenAccord {
                 .then(literal("deploy").executes(c -> battle != null && battle.deploy(c.getSource().getPlayerOrException())
                         ? ok(c.getSource(), "Deployed.") : fail(c.getSource(), "Join first. Check the dimension and spawn terrain.")))
                 .then(literal("leave").executes(c -> {
-                    if (battle != null) battle.leave(c.getSource().getPlayerOrException().getUUID());
+                    if (battle != null && battle.preparing()) stop();
+                    else if (battle != null) battle.leave(c.getSource().getPlayerOrException().getUUID());
                     return ok(c.getSource(), "Left battle.");
                 }))
                 .then(literal("kit").requires(s -> s.hasPermission(2))
@@ -284,8 +290,27 @@ public final class BrokenAccord {
     }
 
     private int startCommand(CommandSourceStack source, ServerPlayer p, int bots, int tickets, int seconds) {
-        String problem = start(p, bots, tickets, seconds);
-        if (!problem.isEmpty()) return fail(source, problem);
+        if (battle != null) return fail(source, "Stop the current battle first.");
+        BattleOpening attempt;
+        try {
+            attempt = BattleOpening.begin(p, bots, tickets, seconds, plan);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            LOG.error("Could not open hosted spectator presentation", error);
+            return fail(source, "Unable to prepare the spectator trial.");
+        }
+        try {
+            String problem = start(p, bots, tickets, seconds);
+            if (!problem.isEmpty()) return fail(source, problem);
+            if (attempt != null) {
+                battle.bind(attempt);
+                attempt = null; // Battle.close now owns the session, including reset and server stop.
+            }
+        } catch (RuntimeException | LinkageError error) {
+            if (attempt != null && battle != null) stop();
+            throw error;
+        } finally {
+            if (attempt != null) attempt.close();
+        }
         return ok(source, "NATO attacks. " + battle.round.status());
     }
 
@@ -311,8 +336,14 @@ public final class BrokenAccord {
             }
         }
         Battle next = new Battle(level, route, bots, tickets, seconds);
-        if (squads)
-            next.squads = new org.brokenaccord.squadruntime.SquadRuntime(level);
+        if (squads) {
+            try {
+                next.squads = new org.brokenaccord.squadruntime.SquadRuntime(level);
+            } catch (RuntimeException | LinkageError error) {
+                next.close("Could not initialize orders");
+                throw error;
+            }
+        }
         if (plan.isEmpty()) plan.addAll(route);
         field = level;
         battle = next;
@@ -323,7 +354,7 @@ public final class BrokenAccord {
     }
 
     private int join(CommandSourceStack source, ServerPlayer p, Side team) {
-        if (battle == null || p.level() != battle.level || p.isSpectator() || p.isCreative() || !p.isAlive())
+        if (battle == null || battle.preparing() || p.level() != battle.level || p.isSpectator() || p.isCreative() || !p.isAlive())
             return fail(source, "Join in Survival or Adventure in the active dimension.");
         if (battle.team(p) != null) return fail(source, "Already enlisted. Use /ba deploy or /ba leave.");
         battle.leave(p.getUUID());
