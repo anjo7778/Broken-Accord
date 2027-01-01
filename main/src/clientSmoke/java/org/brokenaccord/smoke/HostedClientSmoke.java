@@ -230,6 +230,14 @@ public final class HostedClientSmoke {
             }
             if (step == Step.ASCEND) mc.options.keyJump.setDown(false);
             if (walk != null) mc.options.keyUp.setDown(false);
+            if (pauseActive != null) {
+                try {
+                    flushPauseActive();
+                } catch (Exception | LinkageError cleanup) {
+                    LOG.error("BA_CLIENT PAUSE_WRITE_FAIL tag=ACTIVE type={}", cleanup.getClass().getSimpleName());
+                    e.addSuppressed(cleanup);
+                }
+            }
             if (matchPause != null && !pauseClosed) {
                 try {
                     matchPause.close();
@@ -1442,6 +1450,19 @@ public final class HostedClientSmoke {
     private static CompletableFuture<Reply> pauseStop;
     private static CompletableFuture<Integer> pauseReleased;
     private static int pauseFrames;
+    private static NativeImage pauseActive;
+    private static Path pauseActivePath;
+
+    private static void flushPauseActive() throws IOException {
+        if (pauseActive == null) return;
+        Path destination = pauseActivePath;
+        try (NativeImage image = pauseActive) {
+            pauseActive = null;
+            pauseActivePath = null;
+            require(Files.notExists(destination, LinkOption.NOFOLLOW_LINKS), "Existing ACTIVE frame");
+            image.writeToFile(destination);
+        }
+    }
     private static final String[] PAUSE_TAGS = { "ACTIVE", "PAUSED", "RESUMED" };
 
     private static void matchPauseProfile() {
@@ -1481,6 +1502,7 @@ public final class HostedClientSmoke {
 
     private static void matchPauseObservation(Minecraft mc) throws IOException {
         pauseIdentity(mc);
+        if (pauseActive != null && mc.isPaused() && pauseServer.isPaused()) flushPauseActive();
         boolean running = matchPause.tick(mc);
         String tag = matchPause.takeFrame();
         if (tag != null) {
@@ -1496,16 +1518,28 @@ public final class HostedClientSmoke {
             String name = MATCH_PAUSE_ROLE + "-" + tag + ".png";
             Path path = mc.gameDirectory.toPath().resolve("frames").resolve(name);
             require(Files.notExists(path, LinkOption.NOFOLLOW_LINKS), "Existing pause frame");
-            try (var frame = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
-                require(frame.getWidth() == 1280 && frame.getHeight() == 720, "Incorrect pause dimensions");
-                frame.writeToFile(path);
+            boolean active = tag.equals("ACTIVE");
+            require(pauseActive == null, "Previous ACTIVE frame not flushed");
+            NativeImage image = Screenshot.takeScreenshot(mc.getMainRenderTarget());
+            try {
+                require(image.getWidth() == 1280 && image.getHeight() == 720, "Incorrect pause dimensions");
+                if (active) {
+                    pauseActivePath = path;
+                    pauseActive = image;
+                } else image.writeToFile(path);
+            } finally {
+                if (image != pauseActive) image.close();
             }
             pauseFrames++;
             LOG.info("BA_CLIENT MATCH_PAUSE FRAME role={} tag={} file={} screen={} paused={} serverPaused={}",
                     MATCH_PAUSE_ROLE, tag, name, menuOpen ? "PauseScreen" : "world", mc.isPaused(), server.isPaused());
+            if (active) {
+                require(running && pauseFrames == 1, "Invalid ACTIVE transition");
+                matchPause.activeCaptured(mc);
+            }
         }
         if (!running) {
-            require(pauseFrames == PAUSE_TAGS.length && !BattleClient.pending()
+            require(pauseActive == null && pauseFrames == PAUSE_TAGS.length && !BattleClient.pending()
                     && mc.screen == null && !mc.isPaused(), "Incomplete pause sequence");
             pauseStop = BattleClient.read();
             next(Step.MATCH_PAUSE_STOP);

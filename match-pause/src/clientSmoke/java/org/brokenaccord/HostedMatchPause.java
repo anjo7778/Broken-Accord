@@ -87,6 +87,8 @@ public final class HostedMatchPause {
     private PauseScreen menu;
     private int renders, samples, captures, neutralTicks, forwardDown, forwardUp;
     private long firstRead;
+    private long frameRequest, frameReady;
+    private int activeRender, activeTick;
     private CompletableFuture<Sample> read;
     private Render render;
     private String frame;
@@ -626,6 +628,8 @@ public final class HostedMatchPause {
         long released = now();
         if (action.equals("RESUME")) resumeRelease = released;
         log("KEY", "action=" + action + " synthetic=true pressUs=" + at / 1000 + " releaseUs=" + released / 1000
+                + (action.equals("OPEN") ? " frameRequestUs=" + frameRequest / 1000
+                        + " frameReadyUs=" + frameReady / 1000 : "")
                 + " client=" + position(input));
     }
 
@@ -672,8 +676,7 @@ public final class HostedMatchPause {
         }
     }
 
-    public boolean tick(Minecraft mc) {
-        if (phase == Phase.RUN && !mc.isPaused()) clientAfter();
+    private void checkClient(Minecraft mc) {
         if (failure != null) {
             if (phase == Phase.RUN)
                 log("PRE_CLIENT", "escape=" + position(atEscape) + " clientPre=" + position(clientPre)
@@ -687,20 +690,37 @@ public final class HostedMatchPause {
             check(mc.getOverlay() == null && !BattleClient.pending(), "overlay or action");
             neutral();
         }
+    }
+
+    /** Called synchronously after the driver retains ACTIVE pixels and logs FRAME, before PNG encoding. */
+    public void activeCaptured(Minecraft mc) {
+        long ready = now();
+        check(phase == Phase.OPEN && captures == 1 && frameReady == 0, "unexpected ACTIVE callback");
+        checkClient(mc);
+        check(world() && activeRender == renders && activeTick == local.tickCount
+                && mc.getCameraEntity() == local && mc.options.getCameraType().isFirstPerson()
+                && !mc.options.hideGui && !mc.getDebugOverlay().showDebugScreen(), "stale ACTIVE frame");
+        frameReady = ready;
+        tap("OPEN", GLFW.GLFW_KEY_ESCAPE);
+        check(mc.screen != null && mc.screen.getClass() == PauseScreen.class, "ordinary PauseScreen missing");
+        menu = (PauseScreen) mc.screen;
+        phase = Phase.ENTER;
+    }
+
+    public boolean tick(Minecraft mc) {
+        if (phase == Phase.RUN && !mc.isPaused()) clientAfter();
+        checkClient(mc);
         switch (phase) {
             case DEPLOY -> {
                 if (world() && mc.getOverlay() == null && !BattleClient.pending() && capture("ACTIVE")) {
                     neutral();
+                    activeRender = renders;
+                    activeTick = local.tickCount;
+                    frameRequest = now();
                     phase = Phase.OPEN;
                 }
             }
-            case OPEN -> {
-                check(captures == 1 && world(), "unexpected screen before Escape");
-                tap("OPEN", GLFW.GLFW_KEY_ESCAPE);
-                check(mc.screen != null && mc.screen.getClass() == PauseScreen.class, "ordinary PauseScreen missing");
-                menu = (PauseScreen) mc.screen;
-                phase = Phase.ENTER;
-            }
+            case OPEN -> throw new IllegalStateException("Missing same-tick ACTIVE callback");
             case ENTER -> {
                 check(mc.screen == menu, "pause screen replaced");
                 if (paused()) phase = Phase.HOLD;

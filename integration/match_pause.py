@@ -176,8 +176,17 @@ def trace(lines, profile, role):
     require(keys["first"] == keys["neutral"] == "true" and keys["forwardPress"] == keys["forwardRelease"] == "1",
             "input leaked")
     active, paused_hud, resumed = logs["HUD"]
-    require(int(combat["us"]) <= int(active["us"]) <= int(opened["pressUs"])
-            and int(opened["releaseUs"]) <= clocks[0] and int(forward["releaseUs"]) <= int(paused_hud["us"])
+    timing_keys = {"frameRequestUs", "frameReadyUs"}
+    require(timing_keys <= opened.keys() and timing_keys.isdisjoint(forward)
+            and timing_keys.isdisjoint(resume), "missing or misplaced ACTIVE callback")
+    request, ready = int(opened["frameRequestUs"]), int(opened["frameReadyUs"])
+    press = int(opened["pressUs"])
+    require(0 <= int(combat["us"]) <= int(active["us"]) <= request <= ready <= press
+            <= int(opened["releaseUs"]) <= clocks[0], "invalid ACTIVE capture timing")
+    # The first paused sample now follows PNG encoding. It is not the pause transition itself.
+    timing = dict(activeToOpenUs=press - int(active["us"]), requestToReadyUs=ready - request,
+                  openToFirstSampleUs=clocks[0] - press)
+    require(int(forward["releaseUs"]) <= int(paused_hud["us"])
             <= int(resume["pressUs"]) <= int(resume["releaseUs"]) <= int(keys["us"])
             and int(follow["us"]) <= int(resumed["us"]), "bad render or input timestamps")
     previous = 0
@@ -210,7 +219,7 @@ def trace(lines, profile, role):
     require(logs["STOP"][0] == dict(stage="SETUP", match="1") and int(end["neutralTicks"]) >= 2
             and end["complete"] == end["cleaned"] == end["summaryMatches"] == "true"
             and logs["CLOSED"][0] == dict(frames="3", inputsReleased="true"), "incomplete cleanup")
-    return dict(seed=seed, pauseUs=clocks[2] - clocks[0], order=before["order"],
+    return dict(seed=seed, pauseUs=clocks[2] - clocks[0], timing=timing, order=before["order"],
                 steps=logs["STEP"], stepPending=before["stepPending"], follow=follow, summary=summary, hud=logs["HUD"])
 
 
@@ -238,5 +247,6 @@ if __name__ == "__main__":
     folder = Path("evidence") / f"match-pause-{profile}-{role}"
     result = review(folder, profile, role)
     (folder / "index.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print("BA_MATCH_PAUSE_TIMING", profile, role, *(f"{k}={v}" for k, v in result["timing"].items()))
     print(f"BA_MATCH_PAUSE_INDEX profile={profile} role={role} pauseUs={result['pauseUs']} "
           f"ticks={result['follow']['ticks']} newShots={result['follow']['newShots']} frames=3")

@@ -34,7 +34,8 @@ def fixture(role="NATO", profile="standalone", input_late=False):
     emit("ROSTER", "nato=8 edc=8 tick=85")
     emit("COMBAT", snapshot(2000000, 0, 1))
     frame(0, 2000100)
-    emit("KEY", "action=OPEN synthetic=true pressUs=2000200 releaseUs=2000300")
+    emit("KEY", "action=OPEN synthetic=true pressUs=2000200 releaseUs=2000300 "
+         "frameRequestUs=2000120 frameReadyUs=2000180")
     actors = " ".join(f"{i+2}={'NATO' if i < 8 else 'EDC'},20.0,{i},64,0" for i in range(16))
     for i in range(3):
         emit("ACTORS", f"sample={i+1} {actors}")
@@ -72,6 +73,25 @@ class PauseChecks(unittest.TestCase):
                 for late in (True, False):
                     data = fixture(role, profile, late)
                     self.assertEqual(trace(data.splitlines(), profile, role)["pauseUs"], 3000000)
+
+    def test_active_callback_timing(self):
+        data = fixture()
+        result = trace(data.splitlines(), "standalone", "NATO")
+        self.assertEqual(result["timing"], dict(activeToOpenUs=100, requestToReadyUs=60,
+                                                openToFirstSampleUs=99800))
+        # Distinct callbacks can share one microsecond after truncation.
+        equal = data.replace("2000120", "2000200").replace("2000180", "2000200")
+        self.assertEqual(trace(equal.splitlines(), "standalone", "NATO")["timing"]["requestToReadyUs"], 0)
+        for old, new in ((" frameRequestUs=2000120", ""), (" frameReadyUs=2000180", ""),
+                         ("2000120", "2000099"), ("2000180", "2000119"), ("2000180", "2000201"),
+                         ("releaseUs=2000300", "releaseUs=2100001"),
+                         ("action=FORWARD", "action=FORWARD frameReadyUs=2000180"),
+                         ("action=RESUME", "action=RESUME frameRequestUs=2000120"),
+                         ("frameReadyUs=2000180", "frameReadyUs=2000180 frameReadyUs=2000180")):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, data)
+                with self.assertRaises(ValueError):
+                    trace(data.replace(old, new, 1).splitlines(), "standalone", "NATO")
 
     def test_client_before_server(self):
         escape = "5199999,46,1.5,65.0,-4.0,-0.125,-0.078,0.25,20.0,0.0,0.0"
