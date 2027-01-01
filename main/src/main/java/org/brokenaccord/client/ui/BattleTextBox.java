@@ -12,11 +12,17 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Mth;
 
-/** Wrapped text that scrolls by wheel or arrow keys, so small windows never lose a warning. */
+/** Wrapped text that scrolls by wheel or keys in whole rows, so small windows never lose or cut a warning. */
 final class BattleTextBox extends AbstractWidget {
     private static final int LINE_HEIGHT = 10;
+    /** Pixels a row needs, including descenders and fallback glyphs. */
+    private static final int GLYPHS = 9;
+    private static final int PADDING = 5;
     private List<FormattedCharSequence> lines = List.of();
-    private int scroll;
+    /** Index of the first row shown. */
+    private int first;
+    /** Wheel movement below one row, kept until it adds up. */
+    private double wheel;
 
     BattleTextBox(int x, int y, int width, int height) {
         super(x, y, width, height, Component.empty());
@@ -26,55 +32,100 @@ final class BattleTextBox extends AbstractWidget {
         if (value.equals(getMessage())) return;
         setMessage(value);
         lines = Minecraft.getInstance().font.split(value, getWidth() - 14);
-        scroll = Mth.clamp(scroll, 0, limit());
+        wheel = 0;
+        settle();
     }
 
-    private int limit() { return Math.max(0, lines.size() * LINE_HEIGHT + 8 - getHeight()); }
+    /** Complete rows that fit. Drawing, paging and the bottom limit all use this count. */
+    private int rows() {
+        int height = getHeight();
+        if (height < GLYPHS) return 0;
+        return Math.max(1, (height - PADDING) / LINE_HEIGHT);
+    }
+
+    private int limit() {
+        int rows = rows();
+        return rows == 0 ? 0 : Math.max(0, lines.size() - rows);
+    }
+
+    /** Pages also change the height, so the position is checked before every use. */
+    private void settle() { first = Mth.clamp(first, 0, limit()); }
 
     private boolean move(int amount) {
-        int next = Mth.clamp(scroll + amount, 0, limit());
-        if (next == scroll) return false;
-        scroll = next;
+        settle();
+        int next = Mth.clamp(first + amount, 0, limit());
+        if (next == first) return false;
+        first = next;
         return true;
     }
 
+    private boolean step(int amount) {
+        wheel = 0;
+        return move(amount);
+    }
+
+    /** One notch is two rows. Smaller steps add up, but never past an end or into the other direction. */
     @Override public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        return isMouseOver(mouseX, mouseY) && move((int) Math.round(-scrollY * LINE_HEIGHT * 2));
+        if (scrollY == 0 || !isMouseOver(mouseX, mouseY)) return false;
+        settle();
+        boolean down = scrollY < 0;
+        if (first == (down ? limit() : 0)) {
+            wheel = 0;
+            return false;
+        }
+        if (wheel != 0 && wheel > 0 != down) wheel = 0;
+        // A box with a single row moves one at a time, so no row is skipped.
+        wheel -= scrollY * Math.min(2, rows());
+        // The margin keeps ten steps of 0.1 equal to one notch.
+        int whole = (int) (wheel + (down ? 1.0E-6 : -1.0E-6));
+        if (whole != 0) {
+            wheel -= whole;
+            if (Math.abs(wheel) < 1.0E-5) wheel = 0;
+            move(whole);
+            if (first == (down ? limit() : 0)) wheel = 0;
+        }
+        return true;
     }
 
     /** At either end the key falls through to ordinary focus navigation. */
     @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
         return switch (key) {
-            case InputConstants.KEY_UP -> move(-LINE_HEIGHT);
-            case InputConstants.KEY_DOWN -> move(LINE_HEIGHT);
-            case InputConstants.KEY_PAGEUP -> move(-getHeight());
-            case InputConstants.KEY_PAGEDOWN -> move(getHeight());
+            case InputConstants.KEY_UP -> step(-1);
+            case InputConstants.KEY_DOWN -> step(1);
+            case InputConstants.KEY_PAGEUP -> step(-rows());
+            case InputConstants.KEY_PAGEDOWN -> step(rows());
             default -> false;
         };
     }
 
     @Override protected void renderWidget(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+        int height = getHeight();
+        if (height <= 0) return;
+        settle();
         var font = Minecraft.getInstance().font;
         int x = getX();
         int y = getY();
         int right = x + getWidth();
-        int bottom = y + getHeight();
+        int bottom = y + height;
         // Only as much backing as the text needs, so short pages leave the scene clear.
-        int used = Math.min(getHeight(), lines.size() * LINE_HEIGHT + 9);
+        int used = Math.min(height, lines.size() * LINE_HEIGHT + 9);
         if (!lines.isEmpty()) g.fill(x, y, right, y + used, BattleTheme.BACKING);
         if (isFocused()) g.renderOutline(x, y, getWidth(), used, BattleTheme.AMBER);
-        g.enableScissor(x + 1, y + 1, right - 1, bottom - 1);
-        for (int i = 0; i < lines.size(); i++) {
-            int lineY = y + 5 + i * LINE_HEIGHT - scroll;
-            if (lineY > y - LINE_HEIGHT && lineY < bottom)
-                g.drawString(font, lines.get(i), x + 5, lineY, BattleTheme.TEXT, false);
-        }
+        int rows = rows();
+        if (rows == 0) return;
+        // Very short boxes give up padding, then the border inset, before they give up their one row.
+        int textTop = y + Math.min(PADDING, (height - GLYPHS) / 2);
+        int inset = height < GLYPHS + 2 ? 0 : 1;
+        g.enableScissor(x + 1, y + inset, right - 1, bottom - inset);
+        int shown = Math.min(rows, lines.size() - first);
+        for (int i = 0; i < shown; i++)
+            g.drawString(font, lines.get(first + i), x + 5, textTop + i * LINE_HEIGHT, BattleTheme.TEXT, false);
         g.disableScissor();
         int limit = limit();
         if (limit > 0) {
-            int track = getHeight() - 4;
-            int thumb = Math.max(8, track * getHeight() / (getHeight() + limit));
-            int top = y + 2 + (track - thumb) * scroll / limit;
+            int track = height - 4;
+            int thumb = Math.max(Math.min(8, track), track * rows / lines.size());
+            int top = y + 2 + (track - thumb) * first / limit;
             g.fill(right - 4, top, right - 2, top + thumb, BattleTheme.MUTED);
         }
     }

@@ -46,7 +46,8 @@ public final class HostedMenuChecks {
         TERRAIN_LOAD, TERRAIN_SETUP, TERRAIN_DRAW, TERRAIN_DEPLOY, TERRAIN_EXIT, TERRAIN_RESTORE, TERRAIN_CLEAN, TERRAIN_DONE,
         POINTER_MOVE, POINTER_WAIT, POINTER_SETUP, POINTER_DEPLOY,
         POINTER_SCALE, POINTER_SLOT, POINTER_WATCH,
-        NEW, RESIZE, SCALE, LAYOUT, TITLE_FRAME, STILL, STILL_AGAIN, CUSTOM_FOCUS, CUSTOM, PLAY_FRAME, PLAY_ESC,
+        NEW, RESIZE, SCALE, LAYOUT, TITLE_FRAME, STILL, STILL_AGAIN, CUSTOM_FOCUS, CUSTOM, PLAY_FRAME,
+        PLAY_SCROLL, PLAY_DOWN, PLAY_UP, PLAY_PAGE, PLAY_WHEEL, PLAY_END, PLAY_TOP, PLAY_ESC,
         DEMO, SETUP_FRAME, DEPLOY, SHOW_WATCH, INSPECT_EDC, INSPECT_OTHER, RETURN_EDC,
         REST, TURN, TILT, DRAG, RESET, EDC_READY, NATO_READY,
         INSPECT_NATO, RETURN_NATO, FINAL_OPEN, FINAL_INSPECT, FINAL_RETURN, SETUP_BACK, WORLD_BACK,
@@ -257,6 +258,70 @@ public final class HostedMenuChecks {
                         && mc.screen.mouseClicked(custom.getX() + custom.getWidth() / 2.0,
                         custom.getY() + custom.getHeight() / 2.0, 0), "Custom Games click unhandled");
                 screen(mc, BattlePlayScreen.class);
+                next(Phase.PLAY_SCROLL);
+            }
+            case PLAY_SCROLL -> {
+                screen(mc, BattlePlayScreen.class);
+                require(mc.level == null && mc.getSingleplayerServer() == null, "world opened on Custom Game");
+                focusInstructions(mc);
+                var message = focused.getMessage().getString();
+                require(message.startsWith("Back up existing worlds first.")
+                        && message.endsWith("You can delete Broken Accord Demo from Minecraft Worlds when finished."),
+                        "missing warning or deletion instructions");
+                int lines = mc.font.split(focused.getMessage(), focused.getWidth() - 14).size();
+                require(lines > 0 && lines <= 96, "unexpected instruction length");
+                // The three formerly clipped layouts must have more lines than fit.
+                boolean narrow = s.height / s.scale <= 270;
+                overflow = scrollKey(mc, GLFW.GLFW_KEY_DOWN);
+                require(overflow || !narrow, "compact instructions did not scroll");
+                if (!overflow) {
+                    require(mc.screen.getFocused() == button(mc, "Back"), "Down did not leave a fitting box");
+                    focusInstructions(mc);
+                }
+                next(Phase.PLAY_DOWN);
+            }
+            case PLAY_DOWN -> {
+                scrollFrame(mc, "scrolldown");
+                if (overflow) require(scrollKey(mc, GLFW.GLFW_KEY_UP), "Up did not reverse Down");
+                next(Phase.PLAY_UP);
+            }
+            case PLAY_UP -> {
+                scrollFrame(mc, "scrollup");
+                require(scrollKey(mc, GLFW.GLFW_KEY_PAGE_DOWN) == overflow, "Page Down mismatch");
+                next(Phase.PLAY_PAGE);
+            }
+            case PLAY_PAGE -> {
+                scrollFrame(mc, "scrollpage");
+                require(scrollKey(mc, GLFW.GLFW_KEY_PAGE_UP) == overflow, "Page Up mismatch");
+                require(!scrollKey(mc, GLFW.GLFW_KEY_PAGE_UP), "page did not return to warning");
+                // Four fractional inputs must accumulate. The inverse wheel action must also be effective.
+                if (overflow) wheel(mc, -0.25, 4);
+                next(Phase.PLAY_WHEEL);
+            }
+            case PLAY_WHEEL -> {
+                scrollFrame(mc, "scrollwheel");
+                if (overflow) {
+                    require(wheel(mc, 1.0, 1), "fractional wheel did not move");
+                    require(!wheel(mc, 1.0, 1), "inverse wheel did not reach start");
+                    require(wheel(mc, -1.0, 1), "wheel did not advance");
+                }
+                pages(mc, GLFW.GLFW_KEY_PAGE_DOWN);
+                next(Phase.PLAY_END);
+            }
+            case PLAY_END -> {
+                scrollFrame(mc, "scrollend");
+                require(!scrollKey(mc, GLFW.GLFW_KEY_DOWN) && mc.screen.getFocused() == button(mc, "Back"),
+                        "focus trapped at bottom of Custom Game");
+                focusInstructions(mc);
+                require((pages(mc, GLFW.GLFW_KEY_PAGE_UP) > 0) == overflow, "lost scroll position on focus");
+                next(Phase.PLAY_TOP);
+            }
+            case PLAY_TOP -> {
+                scrollFrame(mc, "scrolltop");
+                require(!scrollKey(mc, GLFW.GLFW_KEY_UP)
+                        && mc.screen.getFocused() == button(mc, "Quick demo world"), "focus trapped at top");
+                LOG.info("BA_CLIENT ACCESS scroll={} overflow={} arrows=true pages=true wheel={} ends=true frames=6 world=false",
+                        s.id(), overflow, overflow ? "fractional" : "fits");
                 next(Phase.PLAY_ESC);
             }
             case PLAY_ESC -> {
@@ -579,6 +644,7 @@ public final class HostedMenuChecks {
     public void accepted() {
         require(phase == Phase.READY && enters == 4 && submissions == 1 && unexpected == null
                 && inspectedBeforeSubmit && firstHome && !BattleUi.reducedMotion()
+                && scrollFrames == 6 * SIZES.size()
                 && rotations == 4 * SIZES.size() && frames == 3 + 28 * SIZES.size() + 2 * LARGE_POSES + compactFrames, "missing evidence or confirmation");
         var stack = Minecraft.getInstance().player.getMainHandItem();
         String issued;
@@ -1258,6 +1324,57 @@ public final class HostedMenuChecks {
                 "weapon page changed the role or submitted a deployment");
     }
 
+    private int scrollFrames;
+    private boolean overflow;
+
+    private void focusInstructions(Minecraft mc) {
+        for (int i = 0; i < mc.screen.children().size(); i++) {
+            tab(mc);
+            if (mc.screen.getFocused() instanceof AbstractWidget box && isDetails(box) && box.isFocused()) {
+                focused = box;
+                return;
+            }
+        }
+        throw failure("cannot focus Custom Game instructions");
+    }
+
+    private boolean scrollKey(Minecraft mc, int key) {
+        var page = mc.screen;
+        require(page instanceof BattlePlayScreen && page.getFocused() == focused, "lost scrolling focus");
+        mc.setLastInputType(InputType.KEYBOARD_ARROW);
+        boolean consumed = page.keyPressed(key, 0, 0);
+        require(mc.screen == page && mc.level == null && mc.getSingleplayerServer() == null,
+                "key left Custom Game");
+        return consumed && page.getFocused() == focused;
+    }
+
+    private int pages(Minecraft mc, int key) {
+        int count = 0;
+        while (scrollKey(mc, key)) require(++count <= 96, "scroll did not reach boundary");
+        require(mc.screen.getFocused() == focused, "page key changed focus");
+        return count;
+    }
+
+    private boolean wheel(Minecraft mc, double delta, int count) {
+        mc.setLastInputType(InputType.MOUSE);
+        var page = mc.screen;
+        double x = focused.getX() + focused.getWidth() * 0.5;
+        double y = focused.getY() + focused.getHeight() * 0.5;
+        boolean moved = false;
+        for (int i = 0; i < count; i++) moved |= page.mouseScrolled(x, y, 0.0, delta);
+        require(mc.screen == page && page.getFocused() == focused && mc.level == null
+                && mc.getSingleplayerServer() == null, "wheel left Custom Game");
+        return moved;
+    }
+
+    private void scrollFrame(Minecraft mc, String name) throws IOException {
+        screen(mc, BattlePlayScreen.class);
+        require(mc.screen.getFocused() == focused && focused.isFocused() && isDetails(focused)
+                && mc.level == null && mc.getSingleplayerServer() == null, "lost instructions before capture");
+        capture(mc, SIZES.get(index), name);
+        scrollFrames++;
+    }
+
     private static boolean isDetails(AbstractWidget a) {
         return "BattleTextBox".equals(a.getClass().getSimpleName());
     }
@@ -1321,13 +1438,17 @@ public final class HostedMenuChecks {
     }
 
     private void save(Minecraft mc, Size s, String name) throws IOException {
+        capture(mc, s, name);
+        frames++;
+    }
+
+    private void capture(Minecraft mc, Size s, String name) throws IOException {
         Path path = mc.gameDirectory.toPath().resolve("frames").resolve("access-" + s.id() + "-" + name + ".png");
         require(java.nio.file.Files.notExists(path), "duplicate frame " + name);
         try (var image = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
             require(image.getWidth() == s.width && image.getHeight() == s.height, "wrong capture size");
             image.writeToFile(path);
         }
-        frames++;
     }
 
     private void next(Phase next) {

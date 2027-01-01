@@ -285,6 +285,24 @@ elif (( ${#casualty[@]} != 0 )) || grep -Fq 'BA_CLIENT RAGDOLL ' "$output/steps.
   echo "::error::Unexpected standalone ragdoll evidence"
   exit 1
 fi
+# Supplemental scroll views are separate from the original 251 ACCESS and 14 Quick captures.
+scroll=()
+for size in 1280x720-g2 1280x720-g3 1920x1080-g4 1280x960-g2 1280x960-g3 1280x960-g4; do
+  case "$size" in
+    1280x720-g3|1920x1080-g4|1280x960-g4) mode='overflow=true arrows=true pages=true wheel=fractional' ;;
+    *) mode='(overflow=true arrows=true pages=true wheel=fractional|overflow=false arrows=true pages=true wheel=fits)' ;;
+  esac
+  [[ $(grep -Ec "BA_CLIENT ACCESS scroll=$size $mode ends=true frames=6 world=false[[:space:]]*$" "$output/steps.log") == 1 ]] ||
+    { echo "::error::Missing Custom Game scroll check at $size"; exit 1; }
+  for step in down up page wheel end top; do
+    image="$output/access-$size-scroll$step.png"
+    [[ -s "$image" ]] || { echo "::error::Missing scroll frame $image"; exit 1; }
+    scroll+=("$image")
+  done
+done
+echo "::group::Custom Game scroll and focus return"
+java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${scroll[@]}"
+echo "::endgroup::"
 quick=()
 for size in 1280x720-g2 1280x720-g3 1920x1080-g4 1280x960-g2 1280x960-g3 1280x960-g4; do
   [[ $(grep -Fc "BA_CLIENT ACCESS first=$size action=quick via=" "$output/steps.log") == 1 ]] || exit 1
@@ -349,6 +367,6 @@ done
 echo "::group::Compact routes, both markers, spectator and slot focus"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${compact[@]}"
 echo "::endgroup::"
-if [[ "$variant" == mods ]]; then expected_frames=320; else expected_frames=310; fi
+if [[ "$variant" == mods ]]; then expected_frames=356; else expected_frames=346; fi
 [[ ${#frames[@]} == "$expected_frames" ]] || { echo "::error::Unexpected frame count for $variant"; exit 1; }
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"
