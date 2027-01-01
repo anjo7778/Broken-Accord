@@ -64,6 +64,19 @@ public final class BattleMenu {
         ServerPlayer player = server.getPlayerList().getPlayer(owner);
         if (player == null || !server.isSingleplayerOwner(player.getGameProfile()))
             return unavailable("Wait for your character to enter the world.");
-        return BrokenAccord.menu().handle(player, previous, action, settings);
+        var result = BrokenAccord.menu().handle(player, previous, action, settings);
+        if (action == Action.READ && result.accepted() && result.view().stage() == Stage.ACTIVE
+                && Boolean.getBoolean("brokenaccord.clientSmoke") && "true".equals(System.getenv("BA_HOTBAR"))
+                && (result.view().role() == Role.NATO || result.view().role() == Role.EDC)) {
+            var side = result.view().role();
+            var allies = player.serverLevel().getEntitiesOfClass(net.minecraft.world.entity.monster.Pillager.class,
+                    player.getBoundingBox().inflate(64), bot -> bot.isAlive() && bot.getClass() == Soldier.class
+                            && bot.getCustomName() != null && side.name().equals(bot.getCustomName().getString()));
+            var ids = allies.stream().map(bot -> bot.getId() + "/" + bot.getUUID() + "/" + bot.isAlliedTo(player))
+                    .collect(java.util.stream.Collectors.joining(","));
+            BrokenAccord.LOG.info("BA_CLIENT HOTBAR ALLIES tick={} role={} player={} viewer={} count={} ids={}",
+                    server.getTickCount(), side, player.getId(), player.getUUID(), allies.size(), ids.isEmpty() ? "-" : ids);
+        }
+        return result;
     }
 }

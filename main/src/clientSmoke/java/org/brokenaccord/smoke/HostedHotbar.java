@@ -48,7 +48,7 @@ final class HostedHotbar implements AutoCloseable {
         owner = mc.player.getUUID();
         save = server.getWorldPath(LevelResource.ROOT).toRealPath();
         var home = mc.gameDirectory.toPath().toRealPath();
-        require("refs/heads/test/client-hud-hotbar-82550fd-hud1".equals(System.getenv("GITHUB_REF"))
+        require("refs/heads/test/client-hud-hotbar-82550fd-hud2".equals(System.getenv("GITHUB_REF"))
                 && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
                 && server.isSingleplayer() && !server.isPublished() && server.getPlayerCount() == 1
                 && home.equals(Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath())

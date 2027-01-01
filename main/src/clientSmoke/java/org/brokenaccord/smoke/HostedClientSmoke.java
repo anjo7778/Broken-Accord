@@ -320,7 +320,7 @@ public final class HostedClientSmoke {
                     require(ISOLATED_MODE && run == 0 && LABEL_ROLE == null && MATCH_PAUSE_ROLE == null
                             && PACING_ROLE == null && !MOVEMENT_MODE && !CONTROL_MODE && !COMBAT_MODE && !GAIT_MODE
                             && !CAPACITY_MODE && !SQUAD_MODE && !DEADLINE_MODE && !CROSSING_MODE
-                            && "refs/heads/test/client-hud-hotbar-82550fd-hud1".equals(System.getenv("GITHUB_REF"))
+                            && "refs/heads/test/client-hud-hotbar-82550fd-hud2".equals(System.getenv("GITHUB_REF"))
                             && "push".equals(System.getenv("GITHUB_EVENT_NAME"))
                             && "anjo7778/Broken-Accord".equals(System.getenv("GITHUB_REPOSITORY")),
                             "Unexpected hotbar profile");

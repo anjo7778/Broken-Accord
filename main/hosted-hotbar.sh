@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && -n "${RUNNER_TEMP:-}" ]]
 [[ "${GITHUB_REPOSITORY:-}" == anjo7778/Broken-Accord && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
-[[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF:-}" == refs/heads/test/client-hud-hotbar-82550fd-hud1 ]]
+[[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF:-}" == refs/heads/test/client-hud-hotbar-82550fd-hud2 ]]
 [[ "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ && $# == 1 ]]
 for selector in BA_RAGDOLL_COMBAT BA_RAGDOLLIFIED BA_SOLDIER_SKINS BA_GAIT BA_PLAYER_PACING BA_MATCH_PAUSE \
     BA_PLAYER_MOVEMENT BA_SQUAD_DEPLOY BA_ENEMY_LABELS BA_CROSSING BA_DEADLINE_MODE BA_CAPACITY BA_QUICK_TRIAL; do
