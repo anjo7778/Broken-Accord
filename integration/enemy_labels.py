@@ -196,7 +196,7 @@ def review(folder, role, env):
               f"attempt={env['GITHUB_RUN_ATTEMPT']}")
     require(lines and lines[0] == header and sum(line.startswith("BA_LABEL_JOB ") for line in lines) == 1,
             "wrong hosted attempt")
-    rifle_only = env.get("GITHUB_REF") == "refs/heads/test/client-hud-enemy-labels-82550fd-rifle1"
+    rifle_only = env.get("GITHUB_REF") == "refs/heads/test/client-hud-enemy-labels-82550fd-glyph1"
     report = trace(lines, role, rifle_only=rifle_only)
     report["profile"] = "tacz-only" if rifle_only else "tacz-gore"
     require(sum(line.startswith("BA_CLIENT DEATH ") for line in lines) == int(role != "SPECTATE"),

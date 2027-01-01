@@ -2,7 +2,7 @@
 # Run from the repository root after ci/mods.sh, with one role per isolated hosted job.
 set -euo pipefail
 [[ $# == 0 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
-[[ ${GITHUB_REPOSITORY:-} == anjo7778/Broken-Accord && ${GITHUB_REF:-} == refs/heads/test/client-hud-enemy-labels-82550fd-rifle1 ]]
+[[ ${GITHUB_REPOSITORY:-} == anjo7778/Broken-Accord && ${GITHUB_REF:-} == refs/heads/test/client-hud-enemy-labels-82550fd-glyph1 ]]
 [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]]
 role=${BA_ENEMY_LABELS:?set NATO, EDC or SPECTATE}
 [[ "$role" == NATO || "$role" == EDC || "$role" == SPECTATE ]]

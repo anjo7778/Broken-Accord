@@ -165,16 +165,15 @@ public final class RiflemanRenderer extends PillagerRenderer {
         } else if (point == null || !ClientHooks.isNameplateInRenderDistance(actor, entityRenderDispatcher.distanceToSqr(actor))) {
             outcome = "SUPPRESSED";
         } else {
-            // One depth-tested pass, including the backdrop. Never emit the see-through text layer.
+            // Keep glyphs depth-tested without an overlapping background quad.
             poses.pushPose();
             try {
                 poses.translate(point.x, point.y + 0.5, point.z);
                 poses.mulPose(entityRenderDispatcher.cameraOrientation());
                 poses.scale(0.025F, -0.025F, 0.025F);
                 Font font = getFont();
-                int background = (int)(mc.options.getBackgroundOpacity(0.25F) * 255.0F) << 24;
                 font.drawInBatch(text, -font.width(text) / 2.0F, 0, 0xFFFFFFFF, false,
-                        poses.last().pose(), buffers, Font.DisplayMode.NORMAL, background, light);
+                        poses.last().pose(), buffers, Font.DisplayMode.NORMAL, 0, light);
             } finally {
                 poses.popPose();
             }

@@ -77,8 +77,8 @@ public final class HostedEnemyLabels implements AutoCloseable {
         var mods = ModList.get();
         boolean tacz = mods.isLoaded("tacz");
         boolean gore = mods.isLoaded("activeragdoll");
-        require("refs/heads/test/client-hud-enemy-labels-82550fd-rifle1".equals(System.getenv("GITHUB_REF"))
-                && "push".equals(System.getenv("GITHUB_EVENT_NAME")), "isolated rifle1 push only");
+        require("refs/heads/test/client-hud-enemy-labels-82550fd-glyph1".equals(System.getenv("GITHUB_REF"))
+                && "push".equals(System.getenv("GITHUB_EVENT_NAME")), "isolated glyph1 push only");
         require(tacz && !gore && !mods.isLoaded("ragdollified")
                 && !mods.isLoaded("entityculling") && !mods.isLoaded("brokenaccord_trauma")
                 && !mods.isLoaded("brokenaccord_performance"), "expected isolated TaCZ-only comparison");
