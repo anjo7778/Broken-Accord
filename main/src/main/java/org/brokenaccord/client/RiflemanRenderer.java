@@ -200,6 +200,9 @@ public final class RiflemanRenderer extends PillagerRenderer {
             var mc = Minecraft.getInstance();
             var player = mc.player;
             trace(actor, "ENTER", "viewer=" + (player == null ? -1 : player.getId())
+                    + " viewerWeapon=" + (player == null ? "-" : player.getMainHandItem().getItem())
+                    + " using=" + (player != null && player.isUsingItem())
+                    + " scoped=" + (player != null && player.isScoping())
                     + " viewerTeam=" + (player == null || player.getTeam() == null ? "-" : player.getTeam().getName())
                     + " team=" + (actor.getTeam() == null ? "-" : actor.getTeam().getName())
                     + " nameVisible=" + actor.isCustomNameVisible() + " custom=" + actor.hasCustomName()

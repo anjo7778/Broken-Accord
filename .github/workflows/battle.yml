@@ -1,7 +1,7 @@
 name: Broken Accord hud trial
 on:
   push:
-    branches: [test/client-hud-enemy-labels-82550fd-trace2]
+    branches: [test/client-hud-enemy-labels-82550fd-rifle1]
 permissions:
   contents: read
 concurrency:
@@ -12,7 +12,7 @@ jobs:
     # Three independent clients. This optional comparison never grants visual acceptance.
     if: >-
       github.repository == 'anjo7778/Broken-Accord' &&
-      github.ref == 'refs/heads/test/client-hud-enemy-labels-82550fd-trace2' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/test/client-hud-enemy-labels-82550fd-rifle1' && github.event_name == 'push' &&
       startsWith(github.event.head_commit.message, '[enemy-labels] ') &&
       !contains(github.event.head_commit.message, '[capacity]') &&
       !contains(github.event.head_commit.message, '[capacity-search]') &&

@@ -137,13 +137,14 @@ def actors(frame, role, owner, opponent, strict):
     return subjects
 
 
-def trace(lines, role):
+def trace(lines, role, *, rifle_only=False):
     events, frames = rows(lines, role)
     verified, count = tags(role, frames) or (None, 0)
     start, setup, restored, summary, observed, closed = (
         events[key][0] for key in ("START", "SETUP", "RESTORE", "SUMMARY", "OBSERVED", "CLOSED"))
     owner = str(UUID(start["owner"]))
-    require(start["gait"] == start["skins"] == "false" and start["tacz"] == start["activeragdoll"] == "true"
+    require(start["gait"] == start["skins"] == "false" and start["tacz"] == "true"
+            and start["activeragdoll"] == ("false" if rifle_only else "true")
             and setup["match"] == setup["bots"] == "1" and setup["staged"] == "true"
             and setup["wall"] == restored["cells"] == "25" and restored["controlRemoved"] == "true",
             "setup or restoration")
@@ -195,7 +196,9 @@ def review(folder, role, env):
               f"attempt={env['GITHUB_RUN_ATTEMPT']}")
     require(lines and lines[0] == header and sum(line.startswith("BA_LABEL_JOB ") for line in lines) == 1,
             "wrong hosted attempt")
-    report = trace(lines, role)
+    rifle_only = env.get("GITHUB_REF") == "refs/heads/test/client-hud-enemy-labels-82550fd-rifle1"
+    report = trace(lines, role, rifle_only=rifle_only)
+    report["profile"] = "tacz-only" if rifle_only else "tacz-gore"
     require(sum(line.startswith("BA_CLIENT DEATH ") for line in lines) == int(role != "SPECTATE"),
             "player death count")
     require(lines[-2:] == ["BA_LABEL_LAUNCH oom=0 errors=0",

@@ -80,6 +80,18 @@ class LabelChecks(unittest.TestCase):
             self.assertEqual(report["visualReview"], "pending")
             self.assertEqual(len(report["frames"]), 10 if role == "SPECTATE" else 24)
 
+    def test_rifle_profile(self):
+        for role in ("NATO", "EDC", "SPECTATE"):
+            both = fixture(role)[0]
+            rifle = both.replace("activeragdoll=true", "activeragdoll=false")
+            trace(rifle.splitlines(), role, rifle_only=True)
+            with self.assertRaises(ValueError):
+                trace(rifle.splitlines(), role)
+            with self.assertRaises(ValueError):
+                trace(both.splitlines(), role, rifle_only=True)
+            with self.assertRaises(ValueError):
+                trace(rifle.replace("tacz=true", "tacz=false").splitlines(), role, rifle_only=True)
+
     def test_reject_mixed_evidence(self):
         original, _ = fixture("NATO")
         for old, new in (("outcome=DEPTH_ONLY", "outcome=VANILLA"),

@@ -2,7 +2,7 @@
 # Run from the repository root after ci/mods.sh, with one role per isolated hosted job.
 set -euo pipefail
 [[ $# == 0 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
-[[ ${GITHUB_REPOSITORY:-} == anjo7778/Broken-Accord && ${GITHUB_REF:-} == refs/heads/test/client-hud-enemy-labels-82550fd-trace2 ]]
+[[ ${GITHUB_REPOSITORY:-} == anjo7778/Broken-Accord && ${GITHUB_REF:-} == refs/heads/test/client-hud-enemy-labels-82550fd-rifle1 ]]
 [[ ${GITHUB_EVENT_NAME:-} == push && ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]]
 role=${BA_ENEMY_LABELS:?set NATO, EDC or SPECTATE}
 [[ "$role" == NATO || "$role" == EDC || "$role" == SPECTATE ]]
@@ -26,6 +26,11 @@ b7e1ce718ae38d62fa20d50708038265128350c1f9b363c21ca084613c8d6ce1  tacz.jar
 ff2a28746a1a7b3cf465671832a931de8d69ab775cafe37450107d10b4fad05f  gore.jar
 SUM
 )
+# Diagnostic only. Verify both upstream downloads, stage only TaCZ for this launch.
+single=$(mktemp -d "$RUNNER_TEMP/ba-label-tacz-XXXXXXXX")
+cp -- "$compat/tacz.jar" "$single/tacz.jar"
+compat="$single"
+(cd "$compat" && echo 'b7e1ce718ae38d62fa20d50708038265128350c1f9b363c21ca084613c8d6ce1  tacz.jar' | sha256sum -c -)
 export BA_CLIENT_HOME BA_ISOLATED_SCENE=true BA_RAGDOLL_CONTROL=false BA_LATE_OBSERVATION=false
 export LIBGL_ALWAYS_SOFTWARE=1 ALSOFT_DRIVERS=null
 BA_CLIENT_HOME=$(mktemp -d "$RUNNER_TEMP/ba-client-isolated-XXXXXXXX")
@@ -71,6 +76,7 @@ done
 frames=("$out"/frames/*.png)
 printf 'BA_LABEL_EXIT role=%s code=%d frames=%d\n' "$role" "$rc" "${#frames[@]}" | tee -a "$out/steps.log"
 (( rc == 0 && ${#frames[@]} <= 180 ))
+[[ $(grep -Ec '^BA_CLIENT LABELS START .* gait=false skins=false tacz=true activeragdoll=false$' "$out/steps.log") -eq 1 ]]
 grep -Fxq 'BA_LABEL_LAUNCH oom=0 errors=0' "$out/steps.log"
 if grep -Eq '^BA_CLIENT (FAIL|PACING|MATCH_PAUSE|GAIT|CROSS|CONTROL|CAPACITY|SQUAD|MOVEMENT|COMBAT_OBS|ISOLATED) |^BA_CLIENT LABELS CLEANUP_FAILED' "$out/steps.log"; then
   exit 1

@@ -290,6 +290,7 @@ public final class HostedClientSmoke {
     }
 
     private static boolean expectedRagdoll() {
+        if (LABEL_ROLE != null && "refs/heads/test/client-hud-enemy-labels-82550fd-rifle1".equals(System.getenv("GITHUB_REF"))) return false;
         return GAIT_MODE ? HostedGait.expectsRagdoll(MODS) : MODS;
     }
 

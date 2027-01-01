@@ -75,9 +75,13 @@ public final class HostedEnemyLabels implements AutoCloseable {
                 && initial.isSpectator() == (role == Role.SPECTATE) && !initial.isCreative()
                 && server != null && server.isSingleplayer() && !server.isPublished(), "hosted demo only");
         var mods = ModList.get();
-        require(mods.isLoaded("tacz") && mods.isLoaded("activeragdoll") && !mods.isLoaded("ragdollified")
+        boolean tacz = mods.isLoaded("tacz");
+        boolean gore = mods.isLoaded("activeragdoll");
+        require("refs/heads/test/client-hud-enemy-labels-82550fd-rifle1".equals(System.getenv("GITHUB_REF"))
+                && "push".equals(System.getenv("GITHUB_EVENT_NAME")), "isolated rifle1 push only");
+        require(tacz && !gore && !mods.isLoaded("ragdollified")
                 && !mods.isLoaded("entityculling") && !mods.isLoaded("brokenaccord_trauma")
-                && !mods.isLoaded("brokenaccord_performance"), "expected original TaCZ and Gore comparison");
+                && !mods.isLoaded("brokenaccord_performance"), "expected isolated TaCZ-only comparison");
         var home = Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath();
         frames = home.resolve("frames");
         require(home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
@@ -88,7 +92,8 @@ public final class HostedEnemyLabels implements AutoCloseable {
         owner = initial.getUUID();
         scene = new LabelScene(server, owner, role);
         NeoForge.EVENT_BUS.register(this);
-        BrokenAccord.LOG.info("BA_CLIENT LABELS START role={} owner={} gait=false skins=false tacz=true activeragdoll=true", role, owner);
+        BrokenAccord.LOG.info("BA_CLIENT LABELS START role={} owner={} gait=false skins=false tacz={} activeragdoll={}",
+                role, owner, tacz, gore);
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
