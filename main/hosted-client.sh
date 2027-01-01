@@ -4,7 +4,7 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && -n "${RUNNER_TEMP:-}" ]]
 # Isolated Quick evidence only. All other branches keep the ordinary smoke path.
 if [[ "${GITHUB_REF:-}" == refs/heads/test/client-menu-v05-*-edc-quick1 ||
-      "${GITHUB_REF:-}" == refs/heads/test/client-menu-v05-*-rifle-* ]]; then
+      "${GITHUB_REF:-}" == refs/heads/test/client-menus-v05-c2ce3fa-rifle-ak12 ]]; then
   exec bash main/hosted-quick-only.sh "$@"
 fi
 variant=${1:?expected standalone or mods}
