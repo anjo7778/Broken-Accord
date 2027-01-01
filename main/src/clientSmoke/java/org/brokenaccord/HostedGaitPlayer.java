@@ -50,6 +50,7 @@ public final class HostedGaitPlayer {
     private final Side side, victimSide;
     private final Method gun, gunId;
     private final Path directory;
+    private final org.brokenaccord.smoke.trauma.HostedTrauma trauma;
     private volatile Sample latest;
     private volatile boolean armed, observedEnd, done;
     private volatile Throwable failure;
@@ -152,8 +153,14 @@ public final class HostedGaitPlayer {
         Class<?> api = Class.forName("com.tacz.guns.api.item.IGun");
         gun = api.getMethod("getIGunOrNull", ItemStack.class);
         gunId = api.getMethod("getGunId", ItemStack.class);
-        NeoForge.EVENT_BUS.register(this);
-        if (inspect) RiflemanRenderer.observe(appearance);
+        trauma = HostedGait.traumaField() ? new org.brokenaccord.smoke.trauma.HostedTrauma(server) : null;
+        try {
+            NeoForge.EVENT_BUS.register(this);
+            if (inspect) RiflemanRenderer.observe(appearance);
+        } catch (RuntimeException | Error error) {
+            if (trauma != null) trauma.close();
+            throw error;
+        }
     }
 
     private static String rifle(Side faction) {
@@ -187,8 +194,8 @@ public final class HostedGaitPlayer {
         match = battle.profileCounters().get("matchId");
         check(match > 0 && battle.round.tickets() == 30 && battle.team(player) == side
                 && rifle(side).equals(item(player.getMainHandItem())), "provider deployment");
-        BrokenAccord.LOG.info("BA_CLIENT FIELD START viewer={} victim={} match={} owner={} kit={} tickets=30 x={} y={} z={} tacz=true ragdollified=true gore=false trauma=false performance=false",
-                side, victimSide, match, owner, rifle(side), deployed.x, deployed.y, deployed.z);
+        BrokenAccord.LOG.info("BA_CLIENT FIELD START viewer={} victim={} match={} owner={} kit={} tickets=30 x={} y={} z={} tacz=true ragdollified=true gore=false trauma={} performance=false",
+                side, victimSide, match, owner, rifle(side), deployed.x, deployed.y, deployed.z, trauma != null);
     }
 
     private Soldier find(Side team) {
@@ -227,6 +234,7 @@ public final class HostedGaitPlayer {
         stage(ally, line.add(across.scale(-13)), across);
         check(subject.distanceToSqr(ally) == 225 && subject.distanceToSqr(player) > 225
                 && player.hasLineOfSight(subject) && ally.hasLineOfSight(subject), "provider lane");
+        if (trauma != null) trauma.lane(match, subject, ally);
         BrokenAccord.LOG.info("BA_CLIENT FIELD LANE victim={} id={} item={} ally={} allyId={} allyItem={} distance=15 tick={}",
                 subject.getUUID(), subject.getId(), rifle(victimSide), ally.getUUID(), ally.getId(),
                 rifle(side), server.getTickCount());
@@ -445,6 +453,7 @@ public final class HostedGaitPlayer {
                     original != null, live, allyActor != null && allyActor.isAlive(),
                     s.replacement == null ? "none" : s.replacement.uuid, s.replacement == null ? -1 : s.replacement.id,
                     replacementLive, freshItem);
+            if (trauma != null) trauma.frame(renders, name, time);
             if (armedFrames >= 12) armed = true;
             if (s.dead >= WATCH_TICKS) {
                 check(liveFrames >= 2 && absentFrames >= 2 && replacementFrames >= 2 && replacementLive,
@@ -461,16 +470,27 @@ public final class HostedGaitPlayer {
     private void close() {
         if (detached) return;
         detached = true;
-        NeoForge.EVENT_BUS.unregister(this);
-        if (inspect) RiflemanRenderer.observe(null);
-        for (var write : writes) write.handle((unused, error) -> null).join();
+        try {
+            NeoForge.EVENT_BUS.unregister(this);
+            if (inspect) RiflemanRenderer.observe(null);
+        } finally {
+            try {
+                if (trauma != null) trauma.close();
+            } finally {
+                for (var write : writes) write.handle((unused, error) -> null).join();
+            }
+        }
     }
 
     boolean finished() {
         if (failure != null) throw new IllegalStateException("Provider field scene", failure);
         if (!done) return false;
-        for (var write : writes) write.join();
-        close();
+        try {
+            for (var write : writes) write.join();
+            if (trauma != null) trauma.finish(count);
+        } finally {
+            close();
+        }
         BrokenAccord.LOG.info("BA_CLIENT FIELD PASS viewer={} frames={} armed={} live={} absent={} replacement={} cleaned=true expiry=review",
                 side, count, armedFrames, liveFrames, absentFrames, replacementFrames);
         return true;

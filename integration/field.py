@@ -11,6 +11,15 @@ from verify import hosted, require
 
 
 def read(lines, viewer):
+    return _read_profile(lines, viewer, trauma=False)
+
+
+def read_trauma(lines, viewer):
+    return _read_profile(lines, viewer, trauma=True)
+
+
+def _read_profile(lines, viewer, *, trauma):
+    require(viewer in ("NATO", "EDC"), "invalid viewer")
     kits = {"NATO": "tacz:m4a1", "EDC": "tacz:ak47"}
     victim = "EDC" if viewer == "NATO" else "NATO"
     frames, events = [], {}
@@ -31,7 +40,8 @@ def read(lines, viewer):
     require(int(match) > 0 and all(r["match"] == match for r in (death, credit, fresh, stop))
             and start["viewer"] == passed["viewer"] == viewer and start["victim"] == fresh["side"] == victim
             and start["tickets"] == "30" and start["tacz"] == start["ragdollified"] == "true"
-            and start["gore"] == start["trauma"] == start["performance"] == "false", "wrong profile")
+            and start["gore"] == start["performance"] == "false"
+            and start["trauma"] == str(trauma).lower(), "wrong profile")
     require(len({UUID(x) for x in (start["owner"], lane["victim"], lane["ally"], fresh["uuid"])}) == 4
             and len({int(x) for x in (lane["id"], lane["allyId"], fresh["id"])}) == 3
             and lane["item"] == fresh["item"] == kits[victim] and lane["allyItem"] == start["kit"] == kits[viewer]
@@ -82,12 +92,7 @@ def read(lines, viewer):
     return events, frames
 
 
-if __name__ == "__main__":
-    hosted()
-    viewer = sys.argv[1]
-    require(viewer in ("NATO", "EDC"), "invalid viewer")
-    folder = Path("evidence/field-" + viewer)
-    events, frames = read((folder / "steps.log").read_text().splitlines(), viewer)
+def index_originals(folder, frames):
     require({p.name for p in folder.glob("*.png")} == {f["file"] for f in frames}, "original inventory")
     for frame in frames:
         path = folder / frame["file"]
@@ -97,6 +102,15 @@ if __name__ == "__main__":
                     "wrong resolution")
             stream.seek(0)
             frame["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+if __name__ == "__main__":
+    hosted()
+    viewer = sys.argv[1]
+    require(viewer in ("NATO", "EDC"), "invalid viewer")
+    folder = Path("evidence/field-" + viewer)
+    events, frames = read((folder / "steps.log").read_text().splitlines(), viewer)
+    index_originals(folder, frames)
     report = {key: os.environ[key] for key in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
     report.update(events=events, frames=frames, visualReview="pending", expiry="unverified")
     (folder / "review.json").write_text(json.dumps(report, indent=2) + "\n")

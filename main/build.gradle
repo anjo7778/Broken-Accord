@@ -15,6 +15,26 @@ def smoke = providers.gradleProperty('baClientSmoke').isPresent()
 def profile = providers.gradleProperty('baProfile').isPresent()
 def mapPreview = providers.gradleProperty('baMapPreview').isPresent()
 def compatDir = providers.gradleProperty('compatDir')
+def traumaField = providers.gradleProperty('baTraumaField').isPresent()
+if (traumaField) {
+    if (!smoke || !compatDir.isPresent() || System.getenv('GITHUB_ACTIONS') != 'true' ||
+            System.getenv('RUNNER_ENVIRONMENT') != 'github-hosted' || System.getenv('RUNNER_OS') != 'Linux' ||
+            System.getenv('BA_GAIT') != 'true' || System.getenv('BA_GAIT_LOADOUT') != 'ragdollified' ||
+            System.getenv('BA_RAGDOLLIFIED') != 'true' || System.getenv('BA_TRAUMA_TRACE') != 'true' ||
+            !(System.getenv('BA_PROVIDER_VIEWER') in ['NATO', 'EDC']) ||
+            !(System.getenv('BA_TRAUMA_CASE') in ['off', 'on'])) {
+        throw new GradleException('Trauma requires the isolated first-person comparison')
+    }
+    def companion = file('../trauma/build/libs/brokenaccord_trauma-0.1.0.jar')
+    def providersDir = file(compatDir.get()).canonicalFile
+    if (!companion.isFile() || companion.toPath().toAbsolutePath().normalize() != companion.canonicalFile.toPath() ||
+            companion.canonicalFile.toPath().startsWith(providersDir.toPath()) ||
+            !new File(providersDir, 'ragdollified.jar').isFile() || !new File(providersDir, 'tacz.jar').isFile() ||
+            new File(providersDir, 'gore.jar').exists()) {
+        throw new GradleException('Expected a separately built Trauma jar and the two pinned providers')
+    }
+    dependencies { runtimeOnly files(companion) }
+}
 if ((smoke && profile) || (mapPreview && (smoke || profile || compatDir.isPresent()))) {
     throw new GradleException('Use separate jobs for baClientSmoke, baProfile and the standalone baMapPreview')
 }
@@ -36,6 +56,7 @@ if (smoke || profile || mapPreview) {
 }
 if (smoke) {
     sourceSets.main.java.srcDir 'src/clientSmoke/java'
+    sourceSets.main.java.srcDir '../trauma/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../accessibility/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../editor-checks/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../player-checks/src/clientSmoke/java'
@@ -184,6 +205,7 @@ neoForge {
             }
             if (smoke) {
                 systemProperty 'brokenaccord.clientSmoke', 'true'
+                if (traumaField) systemProperty 'brokenaccord.traumaField', 'true'
                 if (deadline) systemProperty 'brokenaccord.sectorDeadline', 'true'
                 if (System.getenv('BA_SQUAD_DEPLOY') == 'true')
                     systemProperty 'brokenaccord.squadOrders', 'true'
@@ -270,6 +292,7 @@ if (!smoke && !mapPreview) {
     def compileClientSmoke = tasks.register('compileClientSmoke', JavaCompile) {
         dependsOn classes
         source fileTree('src/clientSmoke/java') { include '**/*.java' }
+        source fileTree('../trauma/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../accessibility/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../editor-checks/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../player-checks/src/clientSmoke/java') { include '**/*.java' }

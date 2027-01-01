@@ -110,13 +110,26 @@ public final class HostedGait {
     private int sequence;
     private boolean reported;
 
+    static boolean traumaField() {
+        return Boolean.getBoolean("brokenaccord.traumaField");
+    }
+
     public static boolean expectsRagdoll(boolean armed) {
         String loadout = System.getenv("BA_GAIT_LOADOUT");
         var mods = ModList.get();
+        boolean trauma = traumaField();
+        if (trauma) {
+            String variant = System.getenv("BA_TRAUMA_CASE");
+            String viewer = System.getenv("BA_PROVIDER_VIEWER");
+            check(PROVIDER && ("on".equals(variant) || "off".equals(variant))
+                    && ("NATO".equals(viewer) || "EDC".equals(viewer)) && !SUBJECT.name().equals(viewer)
+                    && "true".equals(System.getenv("BA_TRAUMA_TRACE"))
+                    && "true".equals(System.getenv("BA_RAGDOLLIFIED")), "trauma first-person profile");
+        }
         if (PROVIDER) {
             check(armed && SUBJECT.name().equals(System.getenv("BA_GAIT_SUBJECT"))
                     && mods.isLoaded("tacz") && mods.isLoaded("ragdollified")
-                    && !mods.isLoaded("activeragdoll") && !mods.isLoaded("brokenaccord_trauma")
+                    && !mods.isLoaded("activeragdoll") && mods.isLoaded("brokenaccord_trauma") == trauma
                     && !mods.isLoaded("brokenaccord_performance"), "gait provider isolation");
             return false; // The legacy menu flag reports Gore Ragdoll only.
         }

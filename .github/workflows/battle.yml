@@ -635,6 +635,75 @@ jobs:
             evidence/match-pause-${{ matrix.profile }}-${{ matrix.role }}/index.json
           retention-days: 14
           if-no-files-found: error
+  trauma-client:
+    needs: [reconcile, client]
+    if: >-
+      github.repository == 'anjo7778/Broken-Accord' &&
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      startsWith(github.event.head_commit.message, '[trauma-client] ') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]') &&
+      !contains(github.event.head_commit.message, '[provider-player]') &&
+      !contains(github.event.head_commit.message, '[provider-package]') &&
+      !contains(github.event.head_commit.message, '[packaged-soak]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        viewer: [NATO, EDC]
+        setting: ['off', 'on']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-main-${{ github.run_attempt }}
+          path: records/main
+      - name: Check field and effect readers
+        run: |
+          bash -n main/hosted-trauma-player.sh
+          python3 -B integration/test_field.py -v
+          python3 -B integration/test_trauma_trace.py -v
+      - name: Rebuild the ordinary jar and separate companion
+        timeout-minutes: 12
+        run: |
+          (cd main && bash gradlew --no-daemon --max-workers=2 -PbaWorkers=2 --console=plain jar)
+          bash main/gradlew --no-daemon --max-workers=2 --console=plain -p trauma \
+            "-PmainJar=$PWD/main/build/libs/brokenaccord-0.1.0.jar" clean build
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Observe one isolated first-person field
+        id: field
+        env:
+          BA_RAGDOLLIFIED: 'true'
+        run: |
+          [[ ! -v BA_FIELD_GEAR && ! -v BA_FIELD_RENDERER ]]
+          bash main/hosted-trauma-player.sh "${{ matrix.viewer }}" "${{ matrix.setting }}" records/main/trauma-build.json
+      - name: Report bounded startup diagnostics
+        if: failure() && steps.field.outcome == 'failure'
+        run: python3 -B integration/client_failure.py
+      - name: Match observer events to the original frames and build report
+        run: python3 -B integration/trauma_field.py "${{ matrix.viewer }}" "${{ matrix.setting }}" records/main/trauma-build.json
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trauma-${{ matrix.viewer }}-${{ matrix.setting }}-${{ github.run_attempt }}
+          path: |
+            evidence/trauma-${{ matrix.viewer }}-${{ matrix.setting }}/profile.log
+            evidence/trauma-${{ matrix.viewer }}-${{ matrix.setting }}/initial.toml
+            evidence/trauma-${{ matrix.viewer }}-${{ matrix.setting }}/final.toml
+            evidence/trauma-${{ matrix.viewer }}-${{ matrix.setting }}/steps.log
+            evidence/trauma-${{ matrix.viewer }}-${{ matrix.setting }}/field-*.png
+            evidence/trauma-${{ matrix.viewer }}-${{ matrix.setting }}/review.json
+          retention-days: 14
+          if-no-files-found: error
   provider-player:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
