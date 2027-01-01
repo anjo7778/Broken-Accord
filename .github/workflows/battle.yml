@@ -1523,6 +1523,68 @@ jobs:
                   raise SystemExit(f'{suite}: incomplete')
               print(suite, 'verified')
           PY
+  provider-package:
+    # Private proof only. Keep the inspected gameplay jar and provider jars on this runner.
+    needs: [reconcile, client]
+    if: >-
+      github.repository == 'anjo7778/Broken-Accord' &&
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      startsWith(github.event.head_commit.message, '[provider-package] ') &&
+      !contains(github.event.head_commit.message, '[provider-player]') &&
+      !contains(github.event.head_commit.message, '[player-demo]') &&
+      !contains(github.event.head_commit.message, '[packaged-soak]') &&
+      !contains(github.event.head_commit.message, '[packaged-preflight]') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check packaged evidence reader and launcher
+        run: |
+          bash -n integration/hosted-provider-package.sh
+          python3 -B -m unittest -v integration.test_player_demo integration.test_provider_package
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-main-${{ github.run_attempt }}
+          path: records/evidence-main-${{ github.run_attempt }}
+      - name: Reproduce the first-party gameplay jar from this reconciled attempt
+        timeout-minutes: 10
+        run: |
+          mkdir "$RUNNER_TEMP/packaged-jars"
+          (cd main && bash gradlew --no-daemon --max-workers=2 -PbaWorkers=2 --console=plain jar)
+          cp main/build/libs/brokenaccord-0.1.0.jar "$RUNNER_TEMP/packaged-jars/"
+          (cd "$RUNNER_TEMP/packaged-jars" && sha256sum brokenaccord-0.1.0.jar)
+      - name: Prepare virtual display and software OpenGL
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Observe the 8v8 Quick demo in ordinary NATO view with TaCZ and Ragdollified
+        env:
+          BA_RAGDOLLIFIED: 'true'
+          BA_SOAK_VARIANT: ragdollified
+          BA_SCALE: full
+          BA_SOAK_PREFLIGHT: '0'
+          BA_PLAYER_DEMO: '1'
+        run: bash integration/hosted-provider-package.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: provider-package-${{ github.run_attempt }}
+          path: |
+            evidence/provider-package/steps.log
+            evidence/provider-package/exit.log
+            evidence/provider-package/frames/*.png
+            evidence/provider-package/review.json
+          retention-days: 14
+          if-no-files-found: error
   player-demo:
     # Keep the inspected jar on this runner. Only the observer and evidence are instrumented.
     needs: [reconcile, client]

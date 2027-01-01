@@ -21,8 +21,14 @@ if (home.parentFile != file(System.getenv('RUNNER_TEMP')).canonicalFile ||
 }
 
 sourceSets.main.java.srcDir '../src/soak/java'
-if (providers.gradleProperty('baPlayerDemo').isPresent()) {
-    if (System.getenv('BA_PLAYER_DEMO') != '1' || System.getenv('BA_SOAK_VARIANT') != 'mods'
+def demo = providers.gradleProperty('baPlayerDemo').isPresent()
+def provider = System.getenv('BA_SOAK_VARIANT') == 'ragdollified'
+if (provider != (System.getenv('BA_RAGDOLLIFIED') == 'true') || provider && !demo)
+    throw new GradleException('Ragdollified requires the separate full player trial')
+if (provider && (stage.listFiles()*.name as Set) != ([playable.name, 'tacz.jar', 'ragdollified.jar'] as Set))
+    throw new GradleException('Expected isolated Ragdollified input set')
+if (demo) {
+    if (System.getenv('BA_PLAYER_DEMO') != '1' || !(System.getenv('BA_SOAK_VARIANT') in ['mods', 'ragdollified'])
             || System.getenv('BA_SCALE') != 'full' || System.getenv('BA_SOAK_PREFLIGHT') == '1') {
         throw new GradleException('Expected the isolated player demo profile')
     }

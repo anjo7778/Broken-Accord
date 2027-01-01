@@ -34,6 +34,7 @@ import org.brokenaccord.BrokenAccord;
 @Mod(value = "ba_packaged_observer", dist = Dist.CLIENT)
 public final class PackagedPlayer {
     private enum Phase { TITLE, PLAY, SETUP, EFFECTS, DEPLOY, LIVE, CLEAN, EXIT, DONE }
+    private final boolean provider = "ragdollified".equals(System.getenv("BA_SOAK_VARIANT"));
     private final AtomicBoolean failed = new AtomicBoolean();
     private final PlayerFrames frames = new PlayerFrames();
     private volatile Phase phase = Phase.TITLE;
@@ -92,7 +93,8 @@ public final class PackagedPlayer {
         switch (current) {
             case TITLE -> {
                 if (!screen(mc, "BattleTitleScreen")) return;
-                check("1".equals(System.getenv("BA_PLAYER_DEMO")) && "mods".equals(System.getenv("BA_SOAK_VARIANT")));
+                check("1".equals(System.getenv("BA_PLAYER_DEMO"))
+                        && (provider || "mods".equals(System.getenv("BA_SOAK_VARIANT"))));
                 evidence = new PackagedEvidence(mc);
                 frames.start(evidence.home.resolve("frames"));
                 click(mc, "Play Broken Accord", Phase.PLAY, null);
@@ -106,8 +108,10 @@ public final class PackagedPlayer {
                 server = mc.getSingleplayerServer();
                 check(server != null);
                 effects("before");
-                mc.player.connection.sendCommand("ragdoll gore off");
-                System.out.println("BA_PLAYER_COMMAND requested=gore-off");
+                if (!provider) {
+                    mc.player.connection.sendCommand("ragdoll gore off");
+                    System.out.println("BA_PLAYER_COMMAND requested=gore-off");
+                }
                 phase = Phase.EFFECTS;
             }
             case EFFECTS -> {
@@ -156,6 +160,14 @@ public final class PackagedPlayer {
     }
 
     private void effects(String stage) throws Exception {
+        if (provider) {
+            var mods = net.neoforged.fml.ModList.get();
+            check(mods.isLoaded("ragdollified") && mods.isLoaded("tacz") && !mods.isLoaded("activeragdoll")
+                    && !mods.isLoaded("brokenaccord_performance") && !mods.isLoaded("brokenaccord_trauma"));
+            System.out.println("BA_PLAYER_PROVIDER stage=" + stage
+                    + " ragdollified=true tacz=true gore=false trauma=false performance=false");
+            return;
+        }
         var path = evidence.home.resolve("config/activeragdoll.properties");
         var flags = new Properties();
         if (Files.isRegularFile(path) && !Files.isSymbolicLink(path)) {
@@ -246,7 +258,8 @@ public final class PackagedPlayer {
                 && level.getChunkSource().getGenerator() instanceof FlatLevelSource);
         View view = live();
         check(view.settings().equals(new Settings(8, 30, 120)) && view.route().size() == 2
-                && view.ragdoll() && !view.spectatorCamera() && view.objective().sector() == 1);
+                // This menu bit identifies Gore, independently of a different loaded physics provider.
+                && view.ragdoll() == !provider && !view.spectatorCamera() && view.objective().sector() == 1);
         check(gun(player.getMainHandItem()).equals("tacz:m4a1"));
         int nato = 0, edc = 0;
         for (var entity : level.getAllEntities()) {
@@ -261,7 +274,8 @@ public final class PackagedPlayer {
         }
         check(nato == 8 && edc == 8);
         System.out.println("BA_PLAYER_START match=" + match + " quickDemo=true survival=true role=NATO gun=tacz:m4a1"
-                + " natoM4=8 edcAK=8 ai=true tickets=30 seconds=120 sectors=2 ragdollLoaded=true");
+                + " natoM4=8 edcAK=8 ai=true tickets=30 seconds=120 sectors=2 "
+                + (provider ? "provider=ragdollified" : "ragdollLoaded=true"));
     }
 
     private static String gun(ItemStack item) throws ReflectiveOperationException {
@@ -275,7 +289,7 @@ public final class PackagedPlayer {
     }
 
     private void death(LivingDeathEvent event) {
-        if (phase != Phase.LIVE || failed.get() || !server.isSameThread()) return;
+        if (phase != Phase.LIVE || failed.get() || !server.isSameThread() || event.isCanceled()) return;
         var victim = event.getEntity();
         var source = event.getSource();
         var actor = source.getEntity();

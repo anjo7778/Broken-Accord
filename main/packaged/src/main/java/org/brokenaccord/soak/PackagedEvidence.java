@@ -19,7 +19,7 @@ final class PackagedEvidence {
     private static final String PERFORMANCE = "brokenaccord-performance-1.0.0.jar";
     private static final Map<String, String> FILES = Map.of(
             "brokenaccord", MAIN, "brokenaccord_performance", PERFORMANCE,
-            "tacz", "tacz.jar", "activeragdoll", "gore.jar");
+            "tacz", "tacz.jar", "activeragdoll", "gore.jar", "ragdollified", "ragdollified.jar");
     private final Map<String, Object> identity = new LinkedHashMap<>();
     final Path home;
     final Settings settings;
@@ -51,12 +51,18 @@ final class PackagedEvidence {
             case "tiny" -> 2;
             default -> throw new IllegalArgumentException("Unknown scale");
         };
-        settings = new Settings(bots, 100, 90);
         String variant = System.getenv("BA_SOAK_VARIANT");
+        boolean field = "ragdollified".equals(variant);
+        require(field == "true".equals(System.getenv("BA_RAGDOLLIFIED")), "Unexpected provider selector");
+        if (field) require(bots == 8 && "1".equals(System.getenv("BA_PLAYER_DEMO"))
+                && !"1".equals(System.getenv("BA_SOAK_PREFLIGHT"))
+                && !ModList.get().isLoaded("brokenaccord_trauma"), "Wrong player trial");
+        settings = field ? new Settings(8, 30, 120) : new Settings(bots, 100, 90);
         Set<String> expected = switch (variant) {
             case "standalone" -> Set.of(MAIN);
             case "rifle" -> Set.of(MAIN, "tacz.jar");
             case "mods" -> Set.of(MAIN, "tacz.jar", "gore.jar");
+            case "ragdollified" -> Set.of(MAIN, "tacz.jar", "ragdollified.jar");
             case "rifle-performance" -> Set.of(MAIN, "tacz.jar", PERFORMANCE);
             case "combined" -> Set.of(MAIN, "tacz.jar", "gore.jar", PERFORMANCE);
             default -> throw new IllegalArgumentException("Unknown variant");
