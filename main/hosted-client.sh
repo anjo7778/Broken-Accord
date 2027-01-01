@@ -2,6 +2,10 @@
 # Run from the repository root, one disposable GitHub-hosted Ubuntu job per variant.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && -n "${RUNNER_TEMP:-}" ]]
+# Isolated Quick evidence only. All other branches keep the ordinary smoke path.
+if [[ "${GITHUB_REF:-}" == refs/heads/test/client-menu-v05-*-edc-quick1 ]]; then
+  exec bash main/hosted-quick-only.sh "$@"
+fi
 variant=${1:?expected standalone or mods}
 if [[ "$variant" == mods ]]; then export BA_LOADOUT_BOW=EDC; fi
 if [[ -n "${BA_LOADOUT_BOW+x}" ]]; then

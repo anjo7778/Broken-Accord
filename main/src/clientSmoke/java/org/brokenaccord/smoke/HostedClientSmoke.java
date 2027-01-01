@@ -270,7 +270,86 @@ public final class HostedClientSmoke {
         return !firing && !attack && !down && shoot.size() == 1;
     }
 
+    // Focused workflow only. Prove a real, previously saved Custom world survives all
+    // five fresh Quick worlds. No synthetic profile can emit the ordinary smoke PASS.
+    private static final boolean QUICK_ONLY = "true".equals(System.getenv("BA_QUICK_ONLY"));
+
+    private static void focused(Minecraft mc) throws IOException {
+        switch (step) {
+            case TITLE -> {
+                if (!visible(mc, "BattleTitleScreen")) return;
+                Path home = mc.gameDirectory.toPath().toRealPath();
+                require(!ISOLATED_MODE && "true".equals(System.getenv("BA_QUICK_TRIAL"))
+                        && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
+                        && "Linux".equals(System.getenv("RUNNER_OS"))
+                        && "anjo7778/Broken-Accord".equals(System.getenv("GITHUB_REPOSITORY"))
+                        && System.getenv("GITHUB_REF").startsWith("refs/heads/test/client-menu-v05-")
+                        && home.equals(Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath())
+                        && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
+                        && home.getFileName().toString().startsWith("ba-client-quick-")
+                        && home.resolve("saves").equals(mc.getLevelSource().getBaseDir().toRealPath())
+                        && mc.level == null && mc.getSingleplayerServer() == null
+                        && ModList.get().isLoaded("tacz") == MODS && ModList.get().isLoaded("activeragdoll") == MODS,
+                        "Expected a private Quick comparison");
+                try (var saves = Files.list(home.resolve("saves"))) {
+                    require(saves.findAny().isEmpty(), "Refusing existing saves");
+                }
+                menu = Arrays.stream(mc.options.keyMappings)
+                        .filter(k -> "key.brokenaccord.battle_menu".equals(k.getName())).findFirst().orElseThrow();
+                press(mc, "Custom Games", Step.PLAY);
+            }
+            case PLAY -> {
+                if (visible(mc, "BattlePlayScreen")) press(mc, "Quick demo world", Step.SETUP);
+            }
+            case SETUP -> {
+                if (!visible(mc, "BattleSetupScreen") || !paused(mc)) return;
+                View view = read();
+                if (view == null) return;
+                exiting = mc.getSingleplayerServer();
+                demo = exiting.getWorldPath(LevelResource.ROOT).toRealPath();
+                require(view.stage() == Stage.SETUP && view.role() == Role.NONE && view.route().size() == 2
+                        && view.settings().equals(Settings.DEFAULT) && view.ragdoll() == MODS
+                        && !org.brokenaccord.client.ui.BattleUi.quickPlay() && !BattleClient.pending()
+                        && !exiting.isPublished() && exiting.isSingleplayer()
+                        && "Broken Accord Demo".equals(exiting.getWorldData().getLevelName())
+                        && demo.getParent().equals(mc.gameDirectory.toPath().toRealPath().resolve("saves")),
+                        "Wrong prior Custom world");
+                mc.setScreen(null);
+                next(Step.WALK_RETURN);
+            }
+            case WALK_RETURN -> {
+                if (!visible(mc, "") || mc.isPaused() || mc.player == null || BattleClient.pending()) return;
+                mc.pauseGame(false);
+                next(Step.WALK_QUIT);
+            }
+            case WALK_QUIT -> {
+                if (!visible(mc, "PauseScreen", 200) || !paused(mc)) return;
+                require(exiting == mc.getSingleplayerServer(), "Prior Custom owner changed");
+                press(mc, Component.translatable("menu.returnToMenu").getString(), Step.WALK_TITLE);
+            }
+            case WALK_TITLE -> {
+                if (!visible(mc, "BattleTitleScreen") || !exiting.isStopped()) return;
+                require(mc.level == null && mc.player == null && mc.getSingleplayerServer() == null
+                        && !BattleClient.pending() && Files.isRegularFile(demo.resolve("level.dat"), LinkOption.NOFOLLOW_LINKS),
+                        "Missing prior Custom save or still connected");
+                LOG.info("BA_CLIENT QUICK_ONLY custom=1 deployment=none stopped=true");
+                next(Step.QUICK);
+            }
+            case QUICK -> {
+                if (!QUICK.tick(mc, menu, MODS)) return;
+                LOG.info("BA_CLIENT QUICK_ONLY PASS compat={} ordinary=false", MODS);
+                step = Step.DONE;
+                mc.stop();
+            }
+            default -> throw new IllegalStateException("Unexpected focused step " + step);
+        }
+    }
+
     private static void advance(Minecraft mc, Role role) throws IOException {
+        if (QUICK_ONLY) {
+            focused(mc);
+            return;
+        }
         if (!ISOLATED_MODE && run == 0 && EDITOR.tick(mc)) return;
         if (!ISOLATED_MODE && run == 0 && ACCESS.tick(mc, menu)) return;
         if (deadline != null) deadline.requireHealthy();
@@ -1332,8 +1411,8 @@ public final class HostedClientSmoke {
             if (child instanceof AbstractButton button && label.equals(button.getMessage().getString())) chosen = button;
         }
         if (chosen == null || chosen.getTooltip() != null || !chosen.active || !chosen.visible) return;
-        if (step != Step.QUIT_ACTIVE && step != Step.QUIT_CLEAN && step != Step.WALK_QUIT) capture(mc);
-        if (!ISOLATED_MODE && run == 0 && (step == Step.TITLE || step == Step.PLAY || step == Step.SETUP || step == Step.CONFIRM)) {
+        if (!QUICK_ONLY && step != Step.QUIT_ACTIVE && step != Step.QUIT_CLEAN && step != Step.WALK_QUIT) capture(mc);
+        if (!QUICK_ONLY && !ISOLATED_MODE && run == 0 && (step == Step.TITLE || step == Step.PLAY || step == Step.SETUP || step == Step.CONFIRM)) {
             ACCESS.enter(mc, chosen);
         } else {
             require(mc.screen.mouseClicked(chosen.getX() + chosen.getWidth() / 2.0,
