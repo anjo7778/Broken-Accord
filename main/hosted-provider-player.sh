@@ -3,6 +3,7 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${RUNNER_OS:-} == Linux ]]
 [[ ${BA_RAGDOLLIFIED:-} == true ]]
+[[ ! -v BA_FIELD_GEAR || "$BA_FIELD_GEAR" == observe ]]
 viewer=${1:?expected NATO or EDC}
 case "$viewer" in
   NATO) subject=EDC ;;
@@ -61,6 +62,12 @@ for marker in START LANE OUTGOING DEATH CREDIT RETURN STOP PASS; do
   [[ $(grep -Fc "BA_CLIENT FIELD $marker " "$out/steps.log") == 1 ]]
 done
 grep -Fq "BA_CLIENT FIELD START viewer=$viewer victim=$subject " "$out/steps.log"
+if [[ ${BA_FIELD_GEAR:-} == observe ]]; then
+  [[ $(grep -c '^BA_CLIENT GEAR DEATH ' "$out/steps.log") == 1 ]]
+  grep -Eq '^BA_CLIENT GEAR FRAME .*present=true live=true .*pre=[1-9]' "$out/steps.log"
+  grep -Eq '^BA_CLIENT GEAR FRAME .*present=true live=false ' "$out/steps.log"
+  grep -Eq '^BA_CLIENT GEAR FRAME .*present=false live=false ' "$out/steps.log"
+fi
 grep -Fq 'direct=EntityKineticBullet ' "$out/steps.log"
 grep -Fq 'ownerMatch=true canceled=false owned=true events=1' "$out/steps.log"
 grep -Fq "BA_CLIENT FIELD PASS viewer=$viewer frames=${#frames[@]} " "$out/steps.log"

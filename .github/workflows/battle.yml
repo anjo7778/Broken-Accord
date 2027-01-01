@@ -638,7 +638,8 @@ jobs:
   provider-player:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
-      contains(github.event.head_commit.message, '[provider-player]') &&
+      (contains(github.event.head_commit.message, '[provider-player]') ||
+       startsWith(github.event.head_commit.message, '[field-gear] ')) &&
       !contains(github.event.head_commit.message, '[capacity]') &&
       !contains(github.event.head_commit.message, '[capacity-search]')
     runs-on: ubuntu-latest
@@ -661,6 +662,12 @@ jobs:
           bash -n main/hosted-provider-player.sh
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+      - name: Check field readers and enable the equipment observer
+        if: startsWith(github.event.head_commit.message, '[field-gear] ')
+        run: |
+          python3 -B integration/test_field.py -v
+          python3 -B integration/test_field_gear.py -v
+          echo 'BA_FIELD_GEAR=observe' >> "$GITHUB_ENV"
       - name: Observe credited death and replacement in Survival
         id: field
         env:
@@ -671,6 +678,9 @@ jobs:
         run: python3 -B integration/client_failure.py
       - name: Index every original and reconcile the two identities
         run: python3 -B integration/field.py "${{ matrix.viewer }}"
+      - name: Match inventory and renderer events to the field originals
+        if: startsWith(github.event.head_commit.message, '[field-gear] ')
+        run: python3 -B integration/field_gear.py "${{ matrix.viewer }}"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -679,6 +689,7 @@ jobs:
             evidence/field-${{ matrix.viewer }}/steps.log
             evidence/field-${{ matrix.viewer }}/field-*.png
             evidence/field-${{ matrix.viewer }}/review.json
+            evidence/field-${{ matrix.viewer }}/gear.json
           retention-days: 14
           if-no-files-found: error
   gait:

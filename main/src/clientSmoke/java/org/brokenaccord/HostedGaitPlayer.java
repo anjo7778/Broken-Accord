@@ -8,6 +8,10 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.model.geom.ModelPart;
+import net.neoforged.neoforge.client.event.RenderLivingEvent;
+import org.brokenaccord.client.RiflemanRenderer;
+import org.brokenaccord.locomotion.client.PillagerLocomotion.Outcome;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -64,6 +68,76 @@ public final class HostedGaitPlayer {
     private Sample frame;
     private int renders, count, first, armedFrames, liveFrames, absentFrames, replacementFrames;
     private boolean detached;
+    private final boolean inspect = "observe".equals(System.getenv("BA_FIELD_GEAR"));
+    private final Appearance appearance = new Appearance();
+
+    private static String head(Pillager actor) {
+        ItemStack stack = actor.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.HEAD);
+        return stack.isEmpty() ? "none" : net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
+    }
+
+    private final class Appearance implements RiflemanRenderer.Probe {
+        int pre, post, canceled, vanilla, setup, posed, restored, hands;
+        String renderer;
+        float headY, torsoY, headPitch, torsoPitch;
+
+        void reset() {
+            pre = post = canceled = vanilla = setup = posed = restored = hands = 0;
+            renderer = "none";
+            headY = torsoY = headPitch = torsoPitch = Float.NaN;
+        }
+
+        boolean tracked(net.minecraft.world.entity.Entity actor) {
+            return inspect && frame != null && actor.getId() == frame.subject.id
+                    && actor.getUUID().equals(frame.subject.uuid) && actor.level() == mc.level;
+        }
+
+        @Override public void sample(Pillager actor, ModelPart root, RiflemanRenderer.Stage stage,
+                                     Outcome gait, boolean reduced) {
+            if (!tracked(actor)) return;
+            if (stage == RiflemanRenderer.Stage.VANILLA) vanilla++;
+            if (stage == RiflemanRenderer.Stage.RESTORED) restored++;
+            if (stage != RiflemanRenderer.Stage.AFTER && stage != RiflemanRenderer.Stage.VANILLA) return;
+            if (stage == RiflemanRenderer.Stage.AFTER) setup++;
+            if (!root.hasChild("head") || !root.hasChild("body")) return;
+            var head = root.getChild("head");
+            var body = root.getChild("body");
+            headY = head.y;
+            torsoY = body.y;
+            headPitch = head.xRot;
+            torsoPitch = body.xRot;
+        }
+
+        @Override public void weapon(Pillager actor, ModelPart root, RiflemanRenderer.WeaponStage stage, boolean applied) {
+            if (tracked(actor) && applied && stage == RiflemanRenderer.WeaponStage.DRAW) posed++;
+        }
+
+        @Override public void hand(Pillager actor, ModelPart root, org.joml.Matrix4fc transform) {
+            if (tracked(actor)) hands++;
+        }
+
+        void record(Sample sample, String file, Pillager victim) throws ReflectiveOperationException {
+            if (sample.dead > 35) return;
+            BrokenAccord.LOG.info("BA_CLIENT GEAR FRAME file={} tick={} match={} uuid={} id={} present={} live={} deathTime={} head={} weapon={} renderer={} pre={} canceled={} post={} vanilla={} setup={} posed={} restored={} hands={} headY={} torsoY={} headPitch={} torsoPitch={}",
+                    file, sample.tick, sample.match, sample.subject.uuid, sample.subject.id, victim != null,
+                    victim != null && victim.isAlive(), victim == null ? -1 : victim.deathTime,
+                    victim == null ? "absent" : head(victim), victim == null ? "absent" : item(victim.getMainHandItem()),
+                    renderer, pre, canceled, post, vanilla, setup, posed, restored, hands, headY, torsoY, headPitch, torsoPitch);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public void pre(RenderLivingEvent.Pre<?, ?> event) {
+        if (!appearance.tracked(event.getEntity())) return;
+        appearance.pre++;
+        if (event.isCanceled()) appearance.canceled++;
+        appearance.renderer = event.getRenderer().getClass().getName();
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void post(RenderLivingEvent.Post<?, ?> event) {
+        if (appearance.tracked(event.getEntity())) appearance.post++;
+    }
 
     HostedGaitPlayer(Minecraft mc, MinecraftServer server, Side victimSide) throws ReflectiveOperationException {
         this.mc = mc;
@@ -79,6 +153,7 @@ public final class HostedGaitPlayer {
         gun = api.getMethod("getIGunOrNull", ItemStack.class);
         gunId = api.getMethod("getGunId", ItemStack.class);
         NeoForge.EVENT_BUS.register(this);
+        if (inspect) RiflemanRenderer.observe(appearance);
     }
 
     private static String rifle(Side faction) {
@@ -167,6 +242,14 @@ public final class HostedGaitPlayer {
         owned = ownerMatch && src.getEntity() == ally && "EntityKineticBullet".equals(kind)
                 && !event.isCanceled();
         deathTick = server.getTickCount();
+        if (inspect) {
+            try {
+                BrokenAccord.LOG.info("BA_CLIENT GEAR DEATH match={} tick={} uuid={} id={} head={} weapon={}",
+                        match, deathTick, subject.getUUID(), subject.getId(), head(subject), item(subject.getMainHandItem()));
+            } catch (ReflectiveOperationException ex) {
+                failure = ex;
+            }
+        }
         BrokenAccord.LOG.info("BA_CLIENT FIELD DEATH match={} tick={} victim={} attacker={} direct={} id={} ownerMatch={} canceled={} owned={} events={}",
                 match, deathTick, subject.getUUID(), src.getEntity() == ally ? ally.getUUID() : "other",
                 kind, direct == null ? -1 : direct.getId(), ownerMatch, event.isCanceled(), owned, ++events);
@@ -299,6 +382,7 @@ public final class HostedGaitPlayer {
     public void before(RenderFrameEvent.Pre event) {
         renders++;
         frame = latest;
+        if (inspect) appearance.reset();
     }
 
     private boolean cameraReady() {
@@ -346,6 +430,7 @@ public final class HostedGaitPlayer {
             Vec3 pos = camera.getPosition();
             long time = System.nanoTime();
             String name = String.format(Locale.ROOT, "field-%04d.png", ++count);
+            if (inspect) appearance.record(s, name, original);
             if (writes.size() >= 4) writes.removeFirst().join();
             var image = Screenshot.takeScreenshot(mc.getMainRenderTarget());
             writes.addLast(CompletableFuture.runAsync(() -> {
@@ -377,6 +462,7 @@ public final class HostedGaitPlayer {
         if (detached) return;
         detached = true;
         NeoForge.EVENT_BUS.unregister(this);
+        if (inspect) RiflemanRenderer.observe(null);
         for (var write : writes) write.handle((unused, error) -> null).join();
     }
 
