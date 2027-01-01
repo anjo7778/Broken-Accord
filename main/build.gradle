@@ -187,6 +187,16 @@ neoForge {
                 if (deadline) systemProperty 'brokenaccord.sectorDeadline', 'true'
                 if (System.getenv('BA_SQUAD_DEPLOY') == 'true')
                     systemProperty 'brokenaccord.squadOrders', 'true'
+                if (System.getenv('BA_FIELD_RENDERER') != null) {
+                    if (System.getenv('BA_FIELD_RENDERER') != 'vanilla' || System.getenv('BA_GAIT') != 'true'
+                            || System.getenv('BA_FIELD_GEAR') != 'observe' || System.getenv('BA_RAGDOLLIFIED') != 'true'
+                            || System.getenv('BA_GAIT_LOADOUT') != 'ragdollified'
+                            || !(System.getenv('BA_PROVIDER_VIEWER') in ['NATO', 'EDC'])
+                            || System.getenv('BA_ENEMY_LABELS') != null || System.getenv('BA_SOLDIER_SKINS') != null
+                            || System.getenv('BA_TRAUMA_CASE') != null)
+                        throw new GradleException('Expected isolated gear comparison with the vanilla renderer')
+                    systemProperty 'brokenaccord.fieldVanilla', 'true'
+                }
                 if (System.getenv('BA_GAIT') == 'true')
                     systemProperty 'brokenaccord.gait', 'true'
                 systemProperty 'brokenaccord.gunplaySmoke', 'true'

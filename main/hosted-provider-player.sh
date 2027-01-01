@@ -67,6 +67,13 @@ if [[ ${BA_FIELD_GEAR:-} == observe ]]; then
   grep -Eq '^BA_CLIENT GEAR FRAME .*present=true live=true .*pre=[1-9]' "$out/steps.log"
   grep -Eq '^BA_CLIENT GEAR FRAME .*present=true live=false ' "$out/steps.log"
   grep -Eq '^BA_CLIENT GEAR FRAME .*present=false live=false ' "$out/steps.log"
+  if [[ ${BA_FIELD_RENDERER:-} == vanilla ]]; then
+    grep -Eq '^BA_CLIENT GEAR FRAME .*live=true .*renderer=net\.minecraft\.client\.renderer\.entity\.PillagerRenderer pre=[1-9].*post=[1-9]' "$out/steps.log"
+    if grep -Eq '^BA_CLIENT GEAR FRAME .*(RiflemanRenderer| (vanilla|setup|posed|restored|hands)=[1-9])' "$out/steps.log"; then
+      echo "::error::Unexpected custom renderer in field control"
+      exit 1
+    fi
+  fi
 fi
 grep -Fq 'direct=EntityKineticBullet ' "$out/steps.log"
 grep -Fq 'ownerMatch=true canceled=false owned=true events=1' "$out/steps.log"

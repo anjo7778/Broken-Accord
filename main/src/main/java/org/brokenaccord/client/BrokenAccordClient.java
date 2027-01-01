@@ -11,6 +11,8 @@ import org.brokenaccord.client.ui.BattleUi;
 public final class BrokenAccordClient {
     public BrokenAccordClient(IEventBus modBus) {
         BattleUi.install(modBus);
-        if (SoldierRoster.ENABLED) modBus.addListener(RiflemanRenderer::register);
+        boolean vanillaControl = Boolean.getBoolean("brokenaccord.clientSmoke")
+                && Boolean.getBoolean("brokenaccord.fieldVanilla");
+        if (SoldierRoster.ENABLED && !vanillaControl) modBus.addListener(RiflemanRenderer::register);
     }
 }

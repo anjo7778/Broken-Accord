@@ -2,7 +2,7 @@
 import unittest
 
 from field import read
-from field_gear import join
+from field_gear import PILLAGER, join
 from test_field import trace
 from verify import hosted
 
@@ -29,6 +29,28 @@ def fixture(viewer):
 
 
 class Gear(unittest.TestCase):
+    def test_vanilla_identity_and_no_custom_callbacks(self):
+        for viewer in ("NATO", "EDC"):
+            rows, report = fixture(viewer)
+            with self.assertRaises(ValueError):
+                join(rows, report, vanilla=True)
+            pure = []
+            for row in rows:
+                row = row.replace("renderer=Rifleman", "renderer=" + PILLAGER)
+                for key in ("setup", "posed", "restored", "hands"):
+                    row = row.replace(key + "=1", key + "=0")
+                for key in ("headY", "torsoY", "headPitch", "torsoPitch"):
+                    row = row.replace(key + "=0", key + "=NaN")
+                pure.append(row)
+            self.assertTrue(join(pure, report, vanilla=True)["vanillaControl"])
+            for key in ("vanilla", "setup", "posed", "restored", "hands", "renderer"):
+                changed = pure.copy()
+                old, new = (PILLAGER, "other.PillagerRenderer") if key == "renderer" else (key + "=0", key + "=1")
+                self.assertIn(old, changed[1])
+                changed[1] = changed[1].replace(old, new)
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "unexpected custom renderer"):
+                    join(changed, report, vanilla=True)
+
     def test_both_views(self):
         for viewer in ("NATO", "EDC"):
             rows, report = fixture(viewer)

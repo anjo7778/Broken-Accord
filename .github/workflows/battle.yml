@@ -668,6 +668,9 @@ jobs:
           python3 -B integration/test_field.py -v
           python3 -B integration/test_field_gear.py -v
           echo 'BA_FIELD_GEAR=observe' >> "$GITHUB_ENV"
+      - name: Select the vanilla Pillager renderer for the paired equipment control
+        if: startsWith(github.event.head_commit.message, '[field-gear] [vanilla] ')
+        run: echo 'BA_FIELD_RENDERER=vanilla' >> "$GITHUB_ENV"
       - name: Observe credited death and replacement in Survival
         id: field
         env:

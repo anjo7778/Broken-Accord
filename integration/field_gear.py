@@ -8,7 +8,10 @@ import sys
 from verify import hosted, require
 
 
-def join(lines, report):
+PILLAGER = "net.minecraft.client.renderer.entity.PillagerRenderer"
+
+
+def join(lines, report, *, vanilla=False):
     deaths, samples = [], []
     for line in lines:
         if not line.startswith("BA_CLIENT GEAR "):
@@ -34,6 +37,10 @@ def join(lines, report):
         counts = {k: int(row[k]) for k in keys}
         require(min(counts.values()) >= 0 and counts["canceled"] + counts["post"] <= counts["pre"]
                 and (row["renderer"] != "none") == bool(counts["pre"]), "inconsistent render callbacks")
+        if vanilla:
+            require(row["renderer"] == (PILLAGER if counts["pre"] else "none")
+                    and not any(counts[k] for k in ("vanilla", "setup", "posed", "restored", "hands")),
+                    "unexpected custom renderer in vanilla control")
         angles = [float(row[k]) for k in ("headY", "torsoY", "headPitch", "torsoPitch")]
         require(all(math.isfinite(v) for v in angles) if counts["setup"] + counts["vanilla"]
                 else all(math.isnan(v) for v in angles), "invalid model sample")
@@ -52,7 +59,8 @@ def join(lines, report):
         if not changes or changes[-1]["state"] != state:
             changes.append(dict(file=row["file"], dead=frame["dead"], state=state))
     require(seen == {"absent", "dead", "armed"}, "missing equipment transition")
-    return dict(server=server, observations=samples, changes=changes, providerPose="unobserved", visualReview="pending")
+    return dict(server=server, observations=samples, changes=changes, vanillaControl=vanilla,
+                providerPose="unobserved", visualReview="pending")
 
 
 if __name__ == "__main__":
@@ -64,6 +72,9 @@ if __name__ == "__main__":
     identity = {k: os.environ[k] for k in ("GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
     require(all(report[k] == v for k, v in identity.items()) and report["events"]["START"]["viewer"] == viewer,
             "gear report identity mismatch")
-    result = join((folder / "steps.log").read_text().splitlines(), report)
+    mode = os.environ.get("BA_FIELD_RENDERER")
+    require(mode in (None, "vanilla"), "unknown field renderer")
+    result = join((folder / "steps.log").read_text().splitlines(), report, vanilla=mode == "vanilla")
     (folder / "gear.json").write_text(json.dumps({**identity, **result}, indent=2) + "\n")
-    print("BA_FIELD_GEAR", viewer, result["server"], len(result["observations"]), "visualReview=pending")
+    print("BA_FIELD_GEAR", viewer, result["server"], len(result["observations"]),
+          "vanillaControl=" + str(result["vanillaControl"]), "visualReview=pending")

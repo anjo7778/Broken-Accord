@@ -415,6 +415,10 @@ public final class HostedGait {
 
     public HostedGait(Minecraft mc) {
         server = mc.getSingleplayerServer();
+        boolean vanilla = Boolean.getBoolean("brokenaccord.fieldVanilla");
+        if (vanilla) check(PROVIDER && System.getenv("BA_PROVIDER_VIEWER") != null
+                && "vanilla".equals(System.getenv("BA_FIELD_RENDERER"))
+                && "observe".equals(System.getenv("BA_FIELD_GEAR")), "vanilla field control");
         check(server != null && mc.player != null && SoldierRoster.ENABLED
                 && Boolean.getBoolean("brokenaccord.clientSmoke") && "true".equals(System.getenv("BA_GAIT"))
                 && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
