@@ -43,6 +43,7 @@ PASS grid pruning against sorted oracle, 12 layouts and 1/2/3 candidates
 PASS redeployment timing, identity, continuity and world recovery
 PASS frozen timing boundary and first roster fault
 PASS casualty-only slot and world recovery
+BA_SOUND_BUDGET PASS
 BA_LOCAL_ORACLE maxRoster=2048 mismatches=0 fullDistances=24491072 fullPredicates=380361 local={distances=12245536, rosterEntries=24491072, searches=17836, blockedNearest=6077, resizes=8, selected=17835, predicates=75683}
 BA_SCALE=full live_roster=160 rounds_per_mode=20 workers=2
 [Server thread/INFO] BA_LOCAL_SIGHT open=true blocked=true restored=true {selected=2, searches=3, distances=3, predicates=3, rosterEntries=6, resizes=1, bindings=1, boundPasses=1, boundSearches=3, blockedNearest=1}
@@ -63,7 +64,7 @@ NEUTRAL = "".join(
 
 
 class EvidenceTests(unittest.TestCase):
-    def test_provider_excludes_hosted_capacity_observer(self):
+    def test_provider_excludes_hosted_observer_and_sound_fixture(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp, "build/libs")
             directory.mkdir(parents=True)
@@ -77,10 +78,14 @@ class EvidenceTests(unittest.TestCase):
                              '[[dependencies.brokenaccord_performance]]\nmodId="minecraft"\ntype="required"\n'
                              '[[dependencies.brokenaccord_performance]]\nmodId="neoforge"\ntype="required"\n')
             self.assertIn(verify.PROVIDER, verify.inspect_jar(tmp))
-            with ZipFile(archive, "a") as jar:
-                jar.writestr("dev/brokenaccord/capacity/CapacitySearch.class", b"fixture")
-            with self.assertRaisesRegex(ValueError, "Unexpected packaged file dev/brokenaccord/capacity/"):
-                verify.inspect_jar(tmp)
+            clean = archive.read_bytes()
+            for cls in ("capacity/CapacitySearch", "performance/BattleSoundChecks"):
+                archive.write_bytes(clean)
+                with ZipFile(archive, "a") as jar:
+                    jar.writestr(f"dev/brokenaccord/{cls}.class", b"fixture")
+                with self.subTest(cls=cls), self.assertRaisesRegex(
+                        ValueError, f"Unexpected packaged file dev/brokenaccord/{cls}"):
+                    verify.inspect_jar(tmp)
 
     def test_replay_evidence_join(self):
         subject = "12345678-1234-1234-1234-123456789abc"
@@ -481,6 +486,16 @@ class EvidenceTests(unittest.TestCase):
         verify.battle("main", solo)
         with self.assertRaises(ValueError):
             verify.battle("mods", solo)
+
+    def test_sound_fixture_before_live_validation(self):
+        receipt = "BA_SOUND_BUDGET PASS\n"
+        without = LIVE.replace(receipt, "")
+        for log in (without, without + receipt, receipt + LIVE,
+                    LIVE.replace(receipt, "BA_SOUND_BUDGET FAIL\n"),
+                    LIVE.replace(receipt, "BA_SOUND_BUDGET PASS extra\n"),
+                    "BA_SOUND_BUDGET FAIL\n" + LIVE):
+            with self.subTest(log=log), self.assertRaisesRegex(ValueError, "BattleSoundChecks"):
+                verify.targeting(log, ACTIVE)
 
     def test_active_only(self):
         verify.targeting(LIVE, ACTIVE)

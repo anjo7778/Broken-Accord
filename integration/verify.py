@@ -184,6 +184,7 @@ def inspect_jar(project):
                                          "org/brokenaccord/soak/",
                                          "org/brokenaccord/integration/",
                                          "dev/brokenaccord/performance/TargetingGameTests",
+                                         "dev/brokenaccord/performance/BattleSoundChecks",
                                          "dev/brokenaccord/profile/",
                                          "dev/brokenaccord/capacity/",
                                          "dev/brokenaccord/" if main else "org/brokenaccord/"))
@@ -440,6 +441,12 @@ def squad_routes(log):
 
 
 def targeting(log, marker):
+    # A Java main fixture can disappear from Gradle discovery without ever running.
+    # The mandatory build must supply its own receipt before the live GameTest.
+    sound = [line for line in log.splitlines() if "BA_SOUND_BUDGET" in line]
+    require(sound == ["BA_SOUND_BUDGET PASS"]
+            and log.index("BA_SOUND_BUDGET PASS") < log.find("BA_VALIDATION passed "),
+            "Expected one BattleSoundChecks pass before live validation")
     require("PASS targeting geometry," in log and "PASS indexed ranking," in log
             and "PASS optional timing for delivered batches and worker tasks" in log
             and "PASS targeting tick wrap, recursive drain, callback failure and batch replacement" in log

@@ -62,9 +62,15 @@ if (providers.gradleProperty('compatDir').isPresent()) {
 tasks.named('compileTestJava', JavaCompile) {
     source file('src/profile/java/dev/brokenaccord/profile/RedeploymentTrace.java')
 }
-// Plain Java assertions are driven by targetingCheck, also when CI invokes test alone.
+def battleSoundCheck = tasks.register('battleSoundCheck', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.output + sourceSets.main.output
+    mainClass = 'dev.brokenaccord.performance.BattleSoundChecks'
+}
+// Run the plain Java fixtures even when CI invokes test alone.
 test {
-    dependsOn targetingCheck
+    dependsOn targetingCheck, battleSoundCheck
+    exclude 'dev/brokenaccord/performance/BattleSoundChecks.class'
     exclude '**/TargetingChecks*.class', '**/TargetingBenchmark*.class', '**/ScaleChecks*.class',
             '**/LocalSearchChecks*.class', '**/RedeploymentChecks*.class', '**/RedeploymentTrace*.class'
 }
