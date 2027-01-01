@@ -130,7 +130,8 @@ public final class BrokenAccord {
         match.traceRespawn("event", player, "queued");
         var server = player.serverLevel().getServer();
         boolean keep = match.level.getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY);
-        long generation = match.rifleman.beginRespawn(player.getUUID(), keep);
+        PlayerKit requested = savedKit(player, match.team(player));
+        long generation = match.rifleman.beginRespawn(player.getUUID(), keep, requested);
         server.tell(new net.minecraft.server.TickTask(server.getTickCount(), () -> {
             if (server.isPublished() || battle != match || match.closed || match.round.winner() != null
                     || !match.rifleman.finishRespawn(player.getUUID(), generation)) return;
@@ -258,7 +259,18 @@ public final class BrokenAccord {
                 new Sector(p.blockPosition().relative(p.getDirection(), 32), p.getDirection(), 6));
     }
 
+    private static PlayerKit savedKit(ServerPlayer player, Side side) {
+        var server = player.serverLevel().getServer();
+        if (!server.isSingleplayer() || server.isPublished()
+                || !server.isSingleplayerOwner(player.getGameProfile())) return null;
+        return PlayerKitStore.local().snapshot().get(side == Side.NATO ? BattleMenu.Role.NATO : BattleMenu.Role.EDC);
+    }
+
     int play(CommandSourceStack source, ServerPlayer p, Side side) {
+        return play(source, p, side, savedKit(p, side));
+    }
+
+    int play(CommandSourceStack source, ServerPlayer p, Side side, PlayerKit requested) {
         if (!p.isAlive() || p.isCreative() || p.isSpectator())
             return fail(source, "Play in Survival or Adventure. For observation use /ba demo.");
         if (battle == null) {
@@ -267,7 +279,7 @@ public final class BrokenAccord {
         if (battle.level != p.level()) return fail(source, "Return to the active battle dimension.");
         if (battle.team(p) != null && battle.team(p) != side) return fail(source, "Use /ba leave before changing sides.");
         if (battle.team(p) == null && join(source, p, side) == 0) return 0;
-        battle.rifleman.enlist(p.getUUID());
+        battle.rifleman.enlist(p.getUUID(), requested);
         if (battle.rifleman.pending(p.getUUID())) p.sendSystemMessage(Component.literal(battle.supply(p, false).message()));
         return ok(source, side == Side.NATO ? "Advance with NATO. Capture the marked sector."
                 : "Hold the marked sector with EDC.");

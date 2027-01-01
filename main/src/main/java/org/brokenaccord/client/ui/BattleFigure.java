@@ -9,12 +9,13 @@ import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
-import org.brokenaccord.BattleMenu.Role;
+import org.brokenaccord.equipment.Faction;
+import org.brokenaccord.equipment.Kit;
 import org.joml.Matrix4f;
 import org.joml.Vector2f;
 import org.joml.Vector3f;
 
-/** Studio view of one soldier from helmet to boots, holding the real issued item. It is a sculpt, never an entity. */
+/** Studio view of one soldier in a given kit, holding the real issued item. It is a sculpt, never an entity. */
 final class BattleFigure {
     private BattleFigure() {}
 
@@ -26,20 +27,20 @@ final class BattleFigure {
     private static final float MIDDLE = 19.8F;
 
     /** Warm key from the upper left, cool fill from the right and a bright edge from behind. */
-    private static BattleModel.Rig rig(Role side) {
-        Vector3f edge = side == Role.EDC ? new Vector3f(0.62F, 0.34F, 0.28F) : new Vector3f(0.30F, 0.44F, 0.66F);
+    private static BattleModel.Rig rig(Faction side) {
+        Vector3f edge = side == Faction.EDC ? new Vector3f(0.62F, 0.34F, 0.28F) : new Vector3f(0.30F, 0.44F, 0.66F);
         return new BattleModel.Rig(new Vector3f(0.44F, 0.46F, 0.50F), List.of(
                 new BattleModel.Lamp(new Vector3f(-0.55F, 0.62F, 0.75F), new Vector3f(0.80F, 0.72F, 0.60F)),
                 new BattleModel.Lamp(new Vector3f(0.85F, 0.10F, 0.45F), new Vector3f(0.20F, 0.24F, 0.30F)),
                 new BattleModel.Lamp(new Vector3f(0.55F, 0.35F, -0.80F), edge)));
     }
 
-    static void draw(GuiGraphics g, Role side, ItemStack weapon, int left, int top, int right, int bottom, float yaw) {
+    static void draw(GuiGraphics g, Kit kit, ItemStack weapon, int left, int top, int right, int bottom, float yaw) {
         if (right - left < 12 || bottom - top < 24) return;
         // Measuring uses its own target, so it must finish before the stage opens.
         BattleWeaponModel.Fit fit = BattleWeaponModel.fit(g, weapon);
         boolean bow = fit != null && BattleWeaponModel.bow(weapon);
-        BattleModel model = BattleArt.soldier(side, fit != null && !bow ? BattleArt.Pose.RIFLE : BattleArt.Pose.RELAXED, false);
+        BattleModel model = BattleOutfit.soldier(kit, fit != null && !bow ? BattleArt.Pose.RIFLE : BattleArt.Pose.RELAXED);
         float aspect = (right - left) / (float) (bottom - top);
         float distance = BattleStage.distance(HALF, 0, PITCH, VIEW, aspect);
 
@@ -50,7 +51,7 @@ final class BattleFigure {
             stage.opaque();
             Matrix4f place = new Matrix4f(floor).rotateY(yaw);
             BufferBuilder out = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
-            model.emit(out, rig(side), yaw, 0, 0);
+            model.emit(out, rig(kit.faction()), yaw, 0, 0);
             stage.draw(out.build(), place);
             if (fit == null) return;
             // Real weapons are scaled to the figure by their measured length.

@@ -118,10 +118,11 @@ final class MenuController {
         var route = game.preview(p).stream().map(sector -> new Point(sector.center().getX(),
                 sector.center().getY(), sector.center().getZ(), sector.forward().getName(), sector.radius())).toList();
         boolean guns = active ? match.weapons.available() : ModList.get().isLoaded("tacz");
+        var choices = PlayerKitStore.local().snapshot().available(guns);
         return new View(revision, p.level().dimension().location().toString(), active ? Stage.ACTIVE : result == null ? Stage.SETUP : Stage.RESULT,
-                settings, route, role, guns ? "M4A1 / bow fallback" : "Bow and arrows",
-                guns ? "AK-47 / bow fallback" : "Bow and arrows", ModList.get().isLoaded("activeragdoll"),
-                p.isSpectator(), free, active && sameLevel ? objective(match, p) : null, result, disabled, blocked, guns);
+                settings, route, role, choices.nato().description(), choices.edc().description(),
+                ModList.get().isLoaded("activeragdoll"), p.isSpectator(), free,
+                active && sameLevel ? objective(match, p) : null, result, disabled, blocked, guns, choices);
     }
 
     Reply handle(ServerPlayer p, View previous, Action action, Settings requested) {
@@ -148,7 +149,7 @@ final class MenuController {
         String notice = "";
         switch (action) {
             case NATO, EDC -> {
-                if (game.play(source, p, side) == 0) {
+                if (game.play(source, p, side, live.playerKits().get(side == Side.NATO ? Role.NATO : Role.EDC)) == 0) {
                     if (start) game.stop();
                     accepted = false;
                     notice = "Deployment failed. Check the spawn area and try again.";

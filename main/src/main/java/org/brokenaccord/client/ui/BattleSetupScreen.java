@@ -90,7 +90,7 @@ public final class BattleSetupScreen extends BattleScreen {
         // Peaceful difficulty and similar blockers arrive as the view message.
         if (!view.message().isEmpty()) text.append(view.message()).append("\n\n");
         text.append(BattleTheme.text("setup.rules", "NATO attacks each sector in order. EDC wins if tickets or time run out."))
-                .append("\n\n").append(BattleTheme.text("setup.weapons", "Weapons: NATO %s, EDC %s", view.natoWeapon(), view.edcWeapon()))
+                .append("\n\n").append(BattleTheme.text("setup.your_weapons", "Your weapon: %s for NATO, %s for EDC", view.natoWeapon(), view.edcWeapon()))
                 .append("\n").append(view.ragdoll()
                         ? BattleTheme.text("setup.ragdoll", "Ragdoll mod detected.")
                         : BattleTheme.text("setup.no_ragdoll", "Ragdoll mod not installed. Standard deaths are used."))

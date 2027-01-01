@@ -6,8 +6,9 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import org.brokenaccord.BattleMenu.Role;
 import org.brokenaccord.BattleMenu.View;
+import org.brokenaccord.PlayerKit;
 
-/** Large turning view of the real weapon each side is issued. Looking at one never changes the selected side. */
+/** Large turning view of the player's real saved weapon for each side. Looking at one never changes the selected side. */
 final class BattleWeaponScreen extends BattleScreen {
     private Role shown;
     private BattleButton nato;
@@ -24,6 +25,8 @@ final class BattleWeaponScreen extends BattleScreen {
 
     @Override protected Backdrop backdrop() { return Backdrop.STUDIO; }
     @Override protected int step() { return 2; }
+    /** Follows the page underneath, so a look from the death screen does not stop the battle. */
+    @Override public boolean isPauseScreen() { return parent == null || parent.isPauseScreen(); }
 
     @Override protected void layout() {
         int x = left + 8;
@@ -62,8 +65,9 @@ final class BattleWeaponScreen extends BattleScreen {
             return;
         }
         if (!model.visible) text.append(BattleDeployScreen.noModel()).append("\n");
-        text.append(BattleTheme.text("weapon.issued", "Issued to every %s. No alternatives are available yet.", BattleTheme.role(shown)));
-        text.append("\n").append(BattleTheme.text("deploy.fallback", "The kit falls back to a bow if a gun cannot be created."));
+        text.append(BattleTheme.text("weapon.yours", "Your saved weapon for %s. Change it in your loadout.", BattleTheme.role(shown)));
+        if (view.playerKits().get(shown) != PlayerKit.BOW)
+            text.append("\n").append(BattleTheme.text("deploy.fallback", "You get a bow if the rifle is unavailable."));
         text.append("\n").append(BattleTheme.text("weapon.no_stats",
                 "Damage, range and magazine size are not reported by the battle, so they are not shown."));
         details.text(text);

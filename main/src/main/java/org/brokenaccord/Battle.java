@@ -261,7 +261,7 @@ final class Battle {
         for (int i = 0; i < empty.length; i++) empty[i] = inventory.getItem(i).isEmpty();
         Rifleman.Slots slots = Rifleman.slots(inventory.selected, empty);
         if (slots == null) return new Supply(false, "Free two inventory slots, then use " + (override ? "/ba kit." : "/ba supply."));
-        Weapons.Kit kit = weapons.kit(side);
+        Weapons.Kit kit = override ? weapons.kit(side) : weapons.playerKit(side, rifleman.selected(id));
         if (kit.supply().getCount() > kit.supply().getMaxStackSize())
             return new Supply(false, "The ammo stack exceeds the installed pack limit. No items changed.");
         inventory.setItem(slots.weapon(), kit.weapon());

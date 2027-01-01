@@ -69,6 +69,12 @@ public final class Weapons {
         return bowKit();
     }
 
+    /** Separate from equip(Soldier). Never use client input as a gun or ammunition ID. */
+    Kit playerKit(Side side, PlayerKit requested) {
+        BattleMenu.Role role = side == Side.NATO ? BattleMenu.Role.NATO : BattleMenu.Role.EDC;
+        return PlayerKit.resolve(role, requested, available()) == PlayerKit.BOW ? bowKit() : kit(side);
+    }
+
     private static Kit bowKit() {
         return new Kit(new ItemStack(Items.BOW), new ItemStack(Items.ARROW, 32), false);
     }
@@ -79,7 +85,8 @@ public final class Weapons {
         if (view == null || !view.ready() || registries == null
                 || (role != BattleMenu.Role.NATO && role != BattleMenu.Role.EDC)) return ItemStack.EMPTY;
         Side side = role == BattleMenu.Role.NATO ? Side.NATO : Side.EDC;
-        Kit display = view.rifleKits() ? new Weapons(registries).kit(side) : bowKit();
+        PlayerKit selection = view.playerKits().get(role);
+        Kit display = selection == PlayerKit.BOW ? bowKit() : new Weapons(registries).playerKit(side, selection);
         return display.weapon().copy();
     }
 

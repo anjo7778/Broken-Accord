@@ -75,12 +75,14 @@ final class BattleArt {
     private record Colors(Paint cloth, Paint cuff, Paint gear, Paint pouch, Paint helmet, Paint boot, Paint glove,
                           Paint face, Paint mark) {}
 
-    private static final Paint DARK = new Paint(1, 0.08F, 0x2B2F31);
-    private static final Paint METAL = new Paint(1, 0.06F, 0x6E767A);
-    private static final Paint SOLE = new Paint(1, 0.05F, 0x1D1C1B);
-    private static final Paint LENS = new Paint(1, 0.10F, 0x1A2730);
-    private static final Paint SHINE = new Paint(1, 0.02F, 0x7F9BA8);
-    private static final Paint SKIN = new Paint(1, 0.04F, 0xB98A68);
+    static final Paint DARK = new Paint(1, 0.08F, 0x2B2F31);
+    static final Paint METAL = new Paint(1, 0.06F, 0x6E767A);
+    static final Paint SOLE = new Paint(1, 0.05F, 0x1D1C1B);
+    static final Paint LENS = new Paint(1, 0.10F, 0x1A2730);
+    static final Paint SHINE = new Paint(1, 0.02F, 0x7F9BA8);
+    static final Paint SKIN = new Paint(1, 0.04F, 0xB98A68);
+    static final Paint NATO_MARK = new Paint(1, 0.03F, 0x3D86D8);
+    static final Paint EDC_MARK = new Paint(1, 0.03F, 0xD8483E);
 
     private static final Colors NATO = new Colors(
             new Paint(2.1F, 0.07F, 0x8A8463, 0x6E7152, 0x5A5B40, 0x9A9272),
@@ -91,7 +93,7 @@ final class BattleArt {
             new Paint(1, 0.09F, 0x6F563B),
             new Paint(1, 0.08F, 0x6B5C43),
             new Paint(1, 0.08F, 0x5F6149),
-            new Paint(1, 0.03F, 0x3D86D8));
+            NATO_MARK);
 
     private static final Colors EDC = new Colors(
             new Paint(2.3F, 0.07F, 0x6F6D69, 0x595855, 0x7F7B74, 0x4B4B4A),
@@ -102,7 +104,7 @@ final class BattleArt {
             new Paint(1, 0.08F, 0x2A2725),
             new Paint(1, 0.08F, 0x303233),
             new Paint(1, 0.07F, 0x26292B),
-            new Paint(1, 0.03F, 0xD8483E));
+            EDC_MARK);
 
     private static BattleModel sculpt(Key key) {
         boolean nato = key.side == Role.NATO;
@@ -124,22 +126,35 @@ final class BattleArt {
         b.box(body, -1.6F, 28.8F, -1.6F, 1.6F, 31, 1.6F, c.face);
         if (nato) natoCarrier(b, body, c); else edcCarrier(b, body, c);
 
-        Matrix4f head = new Matrix4f().translation(0, 30.4F, 0).rotateY(nato ? 0.16F : -0.14F).rotateX(0.05F);
+        Matrix4f head = head(nato);
         if (nato) natoHead(b, head, c); else edcHead(b, head, c);
 
-        if (key.pose == Pose.RIFLE) {
-            arm(b, c, nato, 1, SUPPORT_HAND, new Vector3f(1, -0.5F, -0.3F));
-            arm(b, c, nato, -1, GRIP_HAND, new Vector3f(-1, -0.7F, -0.2F));
-        } else {
-            arm(b, c, nato, 1, SIDE_HAND, new Vector3f(0.4F, 0, -1));
-            arm(b, c, nato, -1, new Vector3f(-SIDE_HAND.x, SIDE_HAND.y, SIDE_HAND.z), new Vector3f(-0.4F, 0, -1));
-        }
+        arm(b, c, nato, 1, key.pose);
+        arm(b, c, nato, -1, key.pose);
         if (key.armed) rifle(b, rifleMount(), c);
         return b.build();
     }
 
+    // ---- Frames shared with the player's own outfit, so every soldier stands and holds a weapon the same way ----
+
+    /** Bottom of the chin, turned slightly to one side. */
+    static Matrix4f head(boolean nato) {
+        return new Matrix4f().translation(0, 30.4F, 0).rotateY(nato ? 0.16F : -0.14F).rotateX(0.05F);
+    }
+
+    /** Hip joint. Side is one for the soldier's left leg and minus one for the right. */
+    static Matrix4f leg(int side, float lean, float step) {
+        return new Matrix4f().translation(side * 2.3F, 16, 0).rotateZ(lean).rotateX(step);
+    }
+
+    /** The foot stays flat on the ground however the leg leans. */
+    static Matrix4f foot(Matrix4f leg, int side) {
+        Vector3f ankle = leg.transformPosition(new Vector3f(0, -13.6F, 0));
+        return new Matrix4f().translation(ankle.x, 0, ankle.z).rotateY(side * 0.22F);
+    }
+
     private static void leg(Builder b, Colors c, int side, float lean, float step) {
-        Matrix4f leg = new Matrix4f().translation(side * 2.3F, 16, 0).rotateZ(lean).rotateX(step);
+        Matrix4f leg = leg(side, lean, step);
         b.box(leg, -2.2F, -8, -2.2F, 2.2F, 0.6F, 2.2F, c.cloth);
         b.box(leg, -1.9F, -13, -1.9F, 1.9F, -7.6F, 1.9F, c.cloth);
         b.box(leg, side * 2.2F, -6.6F, -1.5F, side * 2.9F, -3, 1.6F, c.cloth);
@@ -148,9 +163,7 @@ final class BattleArt {
         b.box(leg, -1.2F, -8.7F, 2.9F, 1.2F, -7.1F, 3.2F, DARK);
         b.box(leg, -2.25F, -8.5F, -2.25F, 2.25F, -7.9F, 2.25F, c.cuff);
         b.box(leg, -2.1F, -12.7F, -2.1F, 2.1F, -11.7F, 2.1F, c.cuff);
-        // The foot stays flat on the ground however the leg leans.
-        Vector3f ankle = leg.transformPosition(new Vector3f(0, -13.6F, 0));
-        Matrix4f foot = new Matrix4f().translation(ankle.x, 0, ankle.z).rotateY(side * 0.22F);
+        Matrix4f foot = foot(leg, side);
         b.box(foot, -1.95F, 1.6F, -1.95F, 1.95F, 4, 2, c.boot);
         b.box(foot, -2.05F, 0.4F, -2.2F, 2.05F, 2, 3.5F, c.boot);
         b.box(foot, -1.1F, 2, 1.9F, 1.1F, 3.5F, 2.3F, c.cuff);
@@ -241,8 +254,13 @@ final class BattleArt {
         b.pair(head, 3.1F, -0.4F, 1, 3.35F, 2.2F, 1.6F, DARK);
     }
 
-    /** Bends the elbow so the glove reaches the target. */
-    private static void arm(Builder b, Colors c, boolean nato, int side, Vector3f hand, Vector3f bend) {
+    /** Shoulder and elbow frames, with the elbow bent so the hand reaches its place in this pose. */
+    static Matrix4f[] arm(Pose pose, int side) {
+        boolean left = side > 0;
+        Vector3f hand = pose == Pose.RELAXED ? new Vector3f(side * SIDE_HAND.x, SIDE_HAND.y, SIDE_HAND.z)
+                : new Vector3f(left ? SUPPORT_HAND : GRIP_HAND);
+        Vector3f bend = pose == Pose.RELAXED ? new Vector3f(side * 0.4F, 0, -1)
+                : left ? new Vector3f(1, -0.5F, -0.3F) : new Vector3f(-1, -0.7F, -0.2F);
         Vector3f shoulder = new Vector3f(side * 5.7F, 27, 0);
         float upper = 6.5F;
         float lower = 6.4F;
@@ -253,21 +271,30 @@ final class BattleArt {
         Vector3f out = new Vector3f(bend).fma(-bend.dot(reach), reach).normalize();
         Vector3f elbow = new Vector3f(shoulder).fma(along, reach)
                 .fma((float) Math.sqrt(Math.max(0, upper * upper - along * along)), out);
+        return new Matrix4f[] {bone(shoulder, elbow), bone(elbow, hand)};
+    }
 
-        Matrix4f top = bone(shoulder, elbow);
-        b.box(top, -1.9F, -5.4F, -1.9F, 1.9F, 1.7F, 1.9F, c.cloth);
-        b.box(top, -1.75F, -7.2F, -1.75F, 1.75F, -5, 1.75F, c.cuff);
-        // Both sides carry a colored band and their own badge shape on the outer arm.
-        b.box(top, -2, -4.3F, -2, 2, -3.6F, 2, c.mark);
+    /** Both sides carry a colored band and their own badge shape on the outer arm. */
+    static void armBadge(Builder b, Matrix4f top, boolean nato, int side) {
+        Paint mark = nato ? NATO_MARK : EDC_MARK;
+        b.box(top, -2, -4.3F, -2, 2, -3.6F, 2, mark);
         if (nato) {
-            b.box(top, side * 1.8F, -3, -1.2F, side * 2.15F, -0.9F, 1.2F, c.mark);
+            b.box(top, side * 1.8F, -3, -1.2F, side * 2.15F, -0.9F, 1.2F, mark);
             b.box(top, side * 2.1F, -2.5F, -0.7F, side * 2.3F, -1.4F, 0.7F, DARK);
         } else {
             Matrix4f badge = new Matrix4f(top).translate(0, -1.7F, 0).rotateX((float) Math.PI / 4);
-            b.box(badge, side * 1.8F, -0.85F, -0.85F, side * 2.2F, 0.85F, 0.85F, c.mark);
+            b.box(badge, side * 1.8F, -0.85F, -0.85F, side * 2.2F, 0.85F, 0.85F, mark);
         }
+    }
 
-        Matrix4f fore = bone(elbow, hand);
+    private static void arm(Builder b, Colors c, boolean nato, int side, Pose pose) {
+        Matrix4f[] frames = arm(pose, side);
+        Matrix4f top = frames[0];
+        b.box(top, -1.9F, -5.4F, -1.9F, 1.9F, 1.7F, 1.9F, c.cloth);
+        b.box(top, -1.75F, -7.2F, -1.75F, 1.75F, -5, 1.75F, c.cuff);
+        armBadge(b, top, nato, side);
+
+        Matrix4f fore = frames[1];
         b.box(fore, -1.55F, -4.9F, -1.55F, 1.55F, 0.6F, 1.55F, c.cloth);
         b.box(fore, -1.7F, -5.4F, -1.7F, 1.7F, -4.5F, 1.7F, c.cuff);
         b.box(fore, -1.5F, -7.4F, -1.5F, 1.5F, -5, 1.5F, c.glove);

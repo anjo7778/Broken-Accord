@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.DeathScreen;
 import net.minecraft.client.gui.screens.PauseScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
@@ -36,6 +37,7 @@ public final class BattleUi {
     /** The player chose a world from the Broken Accord flow and it has not loaded yet. */
     private static boolean waitingForWorld;
     private static boolean openSetup;
+    private static Button respawnEditor;
 
     public static void install(IEventBus modBus) {
         if (installed) return;
@@ -129,7 +131,10 @@ public final class BattleUi {
     private static void screenReady(ScreenEvent.Init.Post event) {
         Screen screen = event.getScreen();
         QuickPlayClient.returned(screen, screen instanceof TitleScreen || screen instanceof BattleTitleScreen);
-        if (screen instanceof TitleScreen) {
+        respawnEditor = null;
+        if (screen instanceof DeathScreen) {
+            addRespawnEditor(event, screen);
+        } else if (screen instanceof TitleScreen) {
             // A failed world load can land here. Do not open setup in some later world.
             cancelWaiting();
             event.addListener(Button.builder(BattleTheme.text("title.return", "Broken Accord"), button -> {
@@ -141,6 +146,42 @@ public final class BattleUi {
             // The F3+Escape pause has no buttons and stays clear.
             event.addListener(Button.builder(BattleTheme.text("pause.open", "Broken Accord"),
                     button -> Minecraft.getInstance().setScreen(current(screen))).bounds(6, 6, 110, 20).build());
+        }
+    }
+
+    private static Role fallenRole(Minecraft mc) {
+        var server = mc.getSingleplayerServer();
+        var view = shownView();
+        if (server == null || server.isPublished() || mc.player == null || mc.level == null
+                || !mc.player.isDeadOrDying() || mc.player.isSpectator() || mc.player.isCreative()
+                || mc.player.level() != mc.level || !mc.level.dimension().location().toString().equals(view.dimension())
+                || view.stage() != Stage.ACTIVE || view.spectatorCamera() || BattleFeed.pending()) return Role.NONE;
+        return view.role() == Role.NATO || view.role() == Role.EDC ? view.role() : Role.NONE;
+    }
+
+    private static void addRespawnEditor(ScreenEvent.Init.Post event, Screen parent) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!mc.hasSingleplayerServer() || mc.player == null || mc.player.isSpectator()) return;
+        var label = Component.translatable("deathScreen.respawn").getString();
+        for (var child : event.getListenersList()) {
+            if (!(child instanceof Button respawn) || !respawn.getMessage().getString().equals(label)) continue;
+            int x = respawn.getX(), y = respawn.getY() - 22, width = respawn.getWidth();
+            if (x < 0 || y < 0 || x + width > parent.width) return;
+            for (var other : event.getListenersList()) {
+                if (other instanceof net.minecraft.client.gui.components.AbstractWidget w && w.visible
+                        && w.getX() < x + width && w.getX() + w.getWidth() > x
+                        && w.getY() < y + 18 && w.getY() + w.getHeight() > y) return;
+            }
+            Button editor = Button.builder(BattleTheme.text("respawn.edit", "Edit Loadout"), button -> {
+                Role role = fallenRole(mc);
+                if (mc.screen == parent && role != Role.NONE)
+                    mc.setScreen(BattleLoadoutScreen.forRespawn(parent, role));
+            }).bounds(x, y, width, 18).build();
+            editor.active = editor.visible = false;
+            respawnEditor = editor;
+            event.addListener(editor);
+            BattleFeed.request();
+            return;
         }
     }
 
@@ -160,6 +201,9 @@ public final class BattleUi {
     private static void clientTick(ClientTickEvent.Post event) {
         BattleHud.tick();
         Minecraft mc = Minecraft.getInstance();
+        if (!(mc.screen instanceof DeathScreen)) respawnEditor = null;
+        else if (respawnEditor != null)
+            respawnEditor.active = respawnEditor.visible = fallenRole(mc) != Role.NONE;
         boolean pressed = false;
         while (MENU_KEY.consumeClick()) pressed = true;
         if (QuickPlayClient.tick(mc)) return;

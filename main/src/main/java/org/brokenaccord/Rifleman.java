@@ -9,7 +9,14 @@ final class Rifleman {
     private UUID arriving;
     private long generation;
 
-    void enlist(UUID player) { active = player; }
+    private PlayerKit selection;
+
+    void enlist(UUID player) { enlist(player, null); }
+    void enlist(UUID player, PlayerKit requested) {
+        if (!player.equals(active)) selection = requested;
+        active = player;
+    }
+    PlayerKit selected(UUID player) { return player.equals(active) ? selection : null; }
     void leave(UUID player) {
         if (player.equals(active)) active = null;
         if (arriving(player)) arriving = null;
@@ -18,6 +25,10 @@ final class Rifleman {
     boolean pending(UUID player) { return player.equals(active) && !player.equals(supplied) && !arriving(player); }
     void issued(UUID player) { supplied = player; }
     long beginRespawn(UUID player, boolean keepInventory) {
+        return beginRespawn(player, keepInventory, selection);
+    }
+    long beginRespawn(UUID player, boolean keepInventory, PlayerKit requested) {
+        if (player.equals(active) && (!keepInventory || !player.equals(supplied))) selection = requested;
         arriving = player;
         if (!keepInventory && player.equals(supplied)) supplied = null;
         return ++generation;

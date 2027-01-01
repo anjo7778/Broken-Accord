@@ -198,7 +198,7 @@ public final class HostedMenuChecks {
                     require(mc.screen.getFocused() == quick && quick.isFocused() && quick.active
                             && quick.visible && quick.getTooltip() == null, "first focus must be Play Breakthrough");
                     LOG.info("BA_CLIENT ACCESS first={} action=quick via={}", s.id(), initial ? "initial" : "tab");
-                    checkLayout(mc, "Play Breakthrough", "Custom Games", "Minecraft Worlds", "Settings", "Mods",
+                    checkLayout(mc, "Play Breakthrough", "Loadout", "Custom Games", "Minecraft Worlds", "Settings", "Mods",
                             "Standard title screen", "Quit");
                     escape(mc);
                     screen(mc, BattleTitleScreen.class);
@@ -279,7 +279,7 @@ public final class HostedMenuChecks {
             case DEPLOY -> {
                 screen(mc, BattleDeployScreen.class);
                 if (!ready(mc, "Deploy")) return true;
-                checkLayout(mc, "NATO rifleman", "EDC rifleman", "Watch with HUD", slot(Role.NATO),
+                checkLayout(mc, "NATO rifleman", "EDC rifleman", "Watch with HUD", slot(Role.NATO), "Edit Loadout",
                         null, FIGURE, "Back", "Refresh", "Deploy");
                 selected(mc, Role.NATO, false);
                 startTurn(mc, Role.NATO, false);
@@ -475,7 +475,7 @@ public final class HostedMenuChecks {
             case POINTER_WATCH -> {
                 screen(mc, BattleDeployScreen.class);
                 if (!ready(mc, "Watch with HUD")) return true;
-                require(!slotWidget(mc).visible && !widget(mc, 5).visible
+                require(!slotWidget(mc).visible && !widget(mc, 4).visible && !widget(mc, 6).visible
                         && mc.screen.getFocused() == widget(mc, 2), "compact spectator focus or weapon");
                 if (!pointerSample(mc, true)) return true;
                 press(mc, "NATO rifleman");
@@ -1057,7 +1057,7 @@ public final class HostedMenuChecks {
     }
 
     private void startTurn(Minecraft mc, Role side, boolean gun) {
-        var target = widget(mc, gun ? 2 : 5);
+        var target = widget(mc, gun ? 2 : 6);
         require(target.getClass().getSimpleName().equals("BattleTurntable") && target.active && target.visible
                 && target.getMessage().getString().equals(gun ? MODEL : FIGURE), "missing 3D control");
         for (int i = 0; i < mc.screen.children().size() && mc.screen.getFocused() != target; i++) tab(mc);
@@ -1092,7 +1092,7 @@ public final class HostedMenuChecks {
 
     private void turn(Minecraft mc) throws IOException {
         require(BattleUi.reducedMotion() && baseline.route().equals(BattleUi.shownView().route())
-                && focused == widget(mc, gunView ? 2 : 5) && focused.active && focused.visible,
+                && focused == widget(mc, gunView ? 2 : 6) && focused.active && focused.visible,
                 "lost preview or changed route");
         String page = (gunView ? "weapon" : "soldier") + (displayed == Role.NATO ? "nato" : "edc");
         String label = switch (phase) {
@@ -1156,15 +1156,16 @@ public final class HostedMenuChecks {
                 } else if (displayed == Role.NATO) {
                     press(mc, "Watch with HUD");
                     var hidden = slotWidget(mc);
-                    var soldier = widget(mc, 5);
-                    require(!hidden.visible && !soldier.visible, "armed spectator");
+                    var edit = widget(mc, 4);
+                    var soldier = widget(mc, 6);
+                    require(!hidden.visible && !edit.visible && !soldier.visible, "armed spectator");
                     require(BattleUi.previewWeapon(Role.SPECTATE).isEmpty()
                             && BattleUi.previewWeapon(Role.NONE).isEmpty(), "unarmed role got a preview");
-                    int[] order = {4, 6, 7, 8, 0, 1, 2};
+                    int[] order = {5, 7, 8, 9, 0, 1, 2};
                     for (int child : order) {
                         tab(mc);
                         require(mc.screen.getFocused() == widget(mc, child)
-                                && !hidden.isFocused() && !soldier.isFocused(), "spectator tab order");
+                                && !hidden.isFocused() && !edit.isFocused() && !soldier.isFocused(), "spectator tab order");
                     }
                     focused = widget(mc, 2);
                     next(Phase.SHOW_WATCH);
@@ -1242,6 +1243,11 @@ public final class HostedMenuChecks {
     private void selected(Minecraft mc, Role role, boolean returning) {
         screen(mc, BattleDeployScreen.class);
         var weapon = slotWidget(mc);
+        var edit = button(mc, "Edit Loadout");
+        var mine = BattleUi.shownView().playerKits().get(role);
+        require(mine != null && details(mc).contains("Your weapon: " + mine.label() + ".")
+                && edit == widget(mc, 4) && edit.visible && edit.active && edit.getTooltip() == null,
+                "selected side missing personal kit or editor");
         require(weapon.visible && weapon.active && weapon.getMessage().getString().equals(slot(role))
                 && details(mc).contains(role == Role.NATO ? "Attack: capture" : "Defend: hold"),
                 "selected role or weapon changed");
@@ -1252,7 +1258,7 @@ public final class HostedMenuChecks {
     private void weapon(Minecraft mc, Role role) {
         require(mc.screen != null && mc.screen.getClass().getSimpleName().equals("BattleWeaponScreen"),
                 "expected primary weapon inspection");
-        String expected = Component.translatable("brokenaccord.ui.weapon.issued",
+        String expected = Component.translatable("brokenaccord.ui.weapon.yours",
                 Component.translatable(role == Role.NATO ? "brokenaccord.ui.role.nato" : "brokenaccord.ui.role.edc")).getString();
         require(details(mc).contains(expected) && submissions == 0 && !guard.pending(),
                 "weapon page changed the role or submitted a deployment");

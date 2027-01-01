@@ -34,7 +34,17 @@ public final class BattleMenu {
     public record View(UUID revision, String dimension, Stage stage, Settings settings, List<Point> route, Role role,
                        String natoWeapon, String edcWeapon, boolean ragdoll, boolean spectatorCamera,
                        int freeSlots, Objective objective, Result result, Map<Action,String> reasons,
-                       String message, boolean rifleKits) {
+                       String message, boolean rifleKits, PlayerKit.Selection playerKits) {
+        /** Older callers report capability only and get the faction defaults. */
+        public View(UUID revision, String dimension, Stage stage, Settings settings, List<Point> route, Role role,
+                    String natoWeapon, String edcWeapon, boolean ragdoll, boolean spectatorCamera,
+                    int freeSlots, Objective objective, Result result, Map<Action,String> reasons, String message,
+                    boolean rifleKits) {
+            this(revision, dimension, stage, settings, route, role, natoWeapon, edcWeapon, ragdoll,
+                    spectatorCamera, freeSlots, objective, result, reasons, message, rifleKits,
+                    new PlayerKit.Selection(null, null));
+        }
+
         /** Legacy display-only views cannot opt into a modded item by changing their text. */
         public View(UUID revision, String dimension, Stage stage, Settings settings, List<Point> route, Role role,
                     String natoWeapon, String edcWeapon, boolean ragdoll, boolean spectatorCamera,
@@ -43,6 +53,7 @@ public final class BattleMenu {
                     spectatorCamera, freeSlots, objective, result, reasons, message, false);
         }
         public View {
+            playerKits = Objects.requireNonNull(playerKits).available(rifleKits);
             route = List.copyOf(route);
             reasons = Map.copyOf(reasons);
         }
@@ -50,7 +61,7 @@ public final class BattleMenu {
             return ready() && previous != null && revision.equals(previous.revision())
                     && dimension.equals(previous.dimension()) && stage == previous.stage() && role == previous.role()
                     && route.equals(previous.route()) && spectatorCamera == previous.spectatorCamera()
-                    && rifleKits == previous.rifleKits()
+                    && rifleKits == previous.rifleKits() && playerKits.equals(previous.playerKits())
                     && (freeSlots >= 2) == (previous.freeSlots() >= 2);
         }
         public boolean ready() { return stage != Stage.UNAVAILABLE; }

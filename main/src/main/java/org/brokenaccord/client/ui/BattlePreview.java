@@ -9,6 +9,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.item.ItemStack;
 import org.brokenaccord.BattleMenu.Role;
 import org.brokenaccord.BattleMenu.View;
+import org.brokenaccord.PlayerKit;
 
 /**
  * Keeps the detached weapon from {@link BattleUi#previewWeapon} for each side. Client thread only.
@@ -18,7 +19,7 @@ final class BattlePreview {
     private BattlePreview() {}
 
     /** Everything in the view that decides which weapons are shown. */
-    private record Loadout(boolean rifles, String nato, String edc) {}
+    private record Loadout(boolean rifles, PlayerKit.Selection kits, String nato, String edc) {}
 
     /** An empty stack records that the side has no item matching its name, so it is not built again. */
     private static final Map<Role, ItemStack> BUILT = new EnumMap<>(Role.class);
@@ -50,7 +51,8 @@ final class BattlePreview {
 
     /** Empty when there is no item that matches the shown name. Callers then show the name alone. */
     static ItemStack weapon(Role side) {
-        if (side != Role.NATO && side != Role.EDC || !sync()) return ItemStack.EMPTY;
+        if (side != Role.NATO && side != Role.EDC) return ItemStack.EMPTY;
+        if (!sync()) return ItemStack.EMPTY;
         ItemStack stack = BUILT.get(side);
         if (stack == null) {
             stack = build(side, BattleFeed.view());
@@ -68,7 +70,7 @@ final class BattlePreview {
     private static ItemStack build(Role side, View view) {
         ItemStack stack = BattleUi.previewWeapon(side);
         // A failed rifle comes back as a bow. Never picture that under the rifle's name.
-        boolean bowKit = !view.rifleKits() && namesBow(label(side, view));
+        boolean bowKit = view.playerKits().get(side) == PlayerKit.BOW && namesBow(label(side, view));
         return BattleWeaponModel.bow(stack) && !bowKit ? ItemStack.EMPTY : stack;
     }
 
@@ -99,7 +101,7 @@ final class BattlePreview {
                 && level != null && mc.player != null && mc.player.level() == level
                 && level.dimension().location().toString().equals(view.dimension());
         if (now) {
-            Loadout reported = new Loadout(view.rifleKits(), view.natoWeapon(), view.edcWeapon());
+            Loadout reported = new Loadout(view.rifleKits(), view.playerKits(), view.natoWeapon(), view.edcWeapon());
             if (!reported.equals(loadout)) {
                 loadout = reported;
                 refresh();

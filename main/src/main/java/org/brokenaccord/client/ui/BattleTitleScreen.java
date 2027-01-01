@@ -5,9 +5,11 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.client.gui.ModListScreen;
+import org.brokenaccord.equipment.Faction;
 
 /**
- * Front page. Play Breakthrough starts a match directly. Worlds and rules are only chosen under Custom Games.
+ * Front page. Play Breakthrough starts a match directly. Loadout edits the player's own gear for both sides.
+ * Worlds and rules are only chosen under Custom Games.
  * Resume is absent because battles do not persist across world sessions.
  */
 public final class BattleTitleScreen extends BattleScreen {
@@ -15,6 +17,10 @@ public final class BattleTitleScreen extends BattleScreen {
     private int column;
     /** Height of the dark cinema bars. Nothing readable is placed on them. */
     private int bar;
+    /** Height of a quiet row. */
+    private int row;
+    private BattleButton loadout;
+    private boolean editing;
 
     public BattleTitleScreen() { super(Component.literal("Broken Accord"), null); }
 
@@ -37,23 +43,38 @@ public final class BattleTitleScreen extends BattleScreen {
         column = panel - 2 * MARGIN;
         int tall = height >= 300 ? 34 : 26;
         int space = height >= 300 ? 10 : 6;
-        int gap = height >= 340 ? 22 : 20;
-        int room = height - bar - 8 - tall - space - 6 * gap;
+        // The smallest windows need slightly lower rows to hold all seven above the dark bar.
+        row = height >= 260 ? 20 : 18;
+        int gap = height >= 340 ? 22 : row == 20 ? 20 : 19;
+        int room = height - bar - 8 - tall - space - 7 * gap;
         int y = Math.max(markTop() + Math.round(BattleDisplay.MARK_TALL * mark()) + 4, Math.min(height / 3, room));
         // Added first and placed on top, so Tab, the arrow keys and the eye all reach it before anything else.
         button(MARGIN, y, column + 24, BattleTheme.text("title.quick", "Play Breakthrough"),
                 () -> say(BattleUi.startQuickPlay(this))).action(tall);
         y += tall + space;
-        nav(y, BattleTheme.text("title.custom_games", "Custom Games"), () -> go(new BattlePlayScreen(this)));
-        nav(y + gap, BattleTheme.text("title.worlds", "Minecraft Worlds"), () -> go(new SelectWorldScreen(this)));
-        nav(y + gap * 2, BattleTheme.text("title.settings", "Settings"), () -> go(new BattleOptionsScreen(this)));
-        nav(y + gap * 3, BattleTheme.text("title.mods", "Mods"), () -> go(new ModListScreen(this)));
-        nav(y + gap * 4, BattleTheme.text("title.standard", "Standard title screen"), BattleUi::showStandardTitle);
-        nav(y + gap * 5, BattleTheme.text("title.quit", "Quit"), () -> Minecraft.getInstance().stop());
+        loadout = nav(y, BattleTheme.text("loadout.title", "Loadout"), () -> {
+            editing = true;
+            go(new BattleLoadoutScreen(this, Faction.NATO, true));
+        });
+        nav(y + gap, BattleTheme.text("title.custom_games", "Custom Games"), () -> go(new BattlePlayScreen(this)));
+        nav(y + gap * 2, BattleTheme.text("title.worlds", "Minecraft Worlds"), () -> go(new SelectWorldScreen(this)));
+        nav(y + gap * 3, BattleTheme.text("title.settings", "Settings"), () -> go(new BattleOptionsScreen(this)));
+        nav(y + gap * 4, BattleTheme.text("title.mods", "Mods"), () -> go(new ModListScreen(this)));
+        nav(y + gap * 5, BattleTheme.text("title.standard", "Standard title screen"), BattleUi::showStandardTitle);
+        nav(y + gap * 6, BattleTheme.text("title.quit", "Quit"), () -> Minecraft.getInstance().stop());
     }
 
     private BattleButton nav(int y, Component label, Runnable action) {
-        return button(MARGIN, y, column, label, action).quiet();
+        BattleButton button = button(MARGIN, y, column, label, action).quiet();
+        button.setHeight(row);
+        return button;
+    }
+
+    /** Coming back from the loadout lands on its row. */
+    @Override protected void setInitialFocus() {
+        if (editing) setFocused(loadout);
+        else super.setInitialFocus();
+        editing = false;
     }
 
     @Override protected void update() { }
