@@ -67,6 +67,17 @@ public final class RiflemanRenderer extends PillagerRenderer {
                 labelFrame, actor.getId(), location, value);
     }
 
+    public static void labelLiving(net.neoforged.neoforge.client.event.RenderLivingEvent<?, ?> event,
+                                   String phase, boolean canceled) {
+        if (!tracing() || !(event.getEntity() instanceof Pillager actor)) return;
+        var viewer = Minecraft.getInstance().player;
+        trace(actor, phase, "canceled=" + canceled + " renderer=" + event.getRenderer().getClass().getName()
+                + " viewerWeapon=" + (viewer == null ? "-" : viewer.getMainHandItem().getItem())
+                + " using=" + (viewer != null && viewer.isUsingItem())
+                + " scoped=" + (viewer != null && viewer.isScoping())
+                + " alive=" + actor.isAlive() + " removed=" + actor.isRemoved());
+    }
+
     public static void labelEvent(net.neoforged.neoforge.client.event.RenderNameTagEvent event, String phase) {
         if (tracing() && event.getEntity() instanceof Pillager actor)
             trace(actor, phase, event.canRender() + " renderer=" + event.getEntityRenderer().getClass().getName()
@@ -202,7 +213,9 @@ public final class RiflemanRenderer extends PillagerRenderer {
         if (stride == null) {
             if (previous instanceof StrideModel) model = original;
             try {
+                if (tracing()) trace(actor, "SUPER_BEFORE", "original");
                 super.render(actor, yaw, partial, poses, buffers, light);
+                if (tracing()) trace(actor, "SUPER_AFTER", "original");
                 if (observer != null) observer.sample(actor, model.root(), Stage.VANILLA,
                         previous == original ? Outcome.NOT_SOLDIER : Outcome.UNSUPPORTED_MODEL, BattleUi.reducedMotion());
             } finally {
@@ -218,7 +231,9 @@ public final class RiflemanRenderer extends PillagerRenderer {
         stride.held = false;
         stride.observed = observer == null ? null : actor;
         try {
+            if (tracing()) trace(actor, "SUPER_BEFORE", "stride");
             super.render(actor, yaw, partial, poses, buffers, light);
+            if (tracing()) trace(actor, "SUPER_AFTER", "stride");
         } finally {
             drawing = null;
             stride.observed = null;

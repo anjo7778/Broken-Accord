@@ -1506,6 +1506,36 @@ public final class HostedClientSmoke {
         if (labels != null) org.brokenaccord.client.RiflemanRenderer.labelEvent(event, "EVENT_LOW");
     }
 
+    @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
+    public static void labelPreHIGHEST(RenderLivingEvent.Pre<?, ?> event) {
+        if (labels != null) org.brokenaccord.client.RiflemanRenderer.labelLiving(event, "LIVING_PRE_HIGHEST", event.isCanceled());
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGH, receiveCanceled = true)
+    public static void labelPreHIGH(RenderLivingEvent.Pre<?, ?> event) {
+        if (labels != null) org.brokenaccord.client.RiflemanRenderer.labelLiving(event, "LIVING_PRE_HIGH", event.isCanceled());
+    }
+
+    @SubscribeEvent(priority = EventPriority.NORMAL, receiveCanceled = true)
+    public static void labelPreNORMAL(RenderLivingEvent.Pre<?, ?> event) {
+        if (labels != null) org.brokenaccord.client.RiflemanRenderer.labelLiving(event, "LIVING_PRE_NORMAL", event.isCanceled());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOW, receiveCanceled = true)
+    public static void labelPreLOW(RenderLivingEvent.Pre<?, ?> event) {
+        if (labels != null) org.brokenaccord.client.RiflemanRenderer.labelLiving(event, "LIVING_PRE_LOW", event.isCanceled());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public static void labelPreLOWEST(RenderLivingEvent.Pre<?, ?> event) {
+        if (labels != null) org.brokenaccord.client.RiflemanRenderer.labelLiving(event, "LIVING_PRE_LOWEST", event.isCanceled());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void labelPost(RenderLivingEvent.Post<?, ?> event) {
+        if (labels != null) org.brokenaccord.client.RiflemanRenderer.labelLiving(event, "LIVING_POST", false);
+    }
+
     private static void closeLabels() {
         var active = labels;
         labels = null;
