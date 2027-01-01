@@ -74,7 +74,7 @@ public final class HostedClientSmoke {
         ISOLATED_SWITCH, ISOLATED_SAMPLE, CONTROL_SAMPLE, COMBAT_SETUP, COMBAT_SAMPLE, COMBAT_END, CROSSING, GAIT, CAPACITY_LIMIT, DEPLOYMENT_SETUP, DEPLOYMENT_HUD, SQUAD_BATTLE, CAPACITY_BATTLE,
         RESULT, REPLAY, REPLAY_ACTIVE, REPLAY_RESULT, RETURN,
         QUIT_WORLD, RETURN_TITLE, VANILLA_TITLE, RESTORED_TITLE,
-        PACING, PACING_STOP, MATCH_PAUSE, MATCH_PAUSE_STOP,
+        PACING, PACING_STOP, MATCH_PAUSE, MATCH_PAUSE_STOP, LABEL_SETUP, LABEL_WATCH, LABELS,
         OPEN_FOR_QUIT, START_FOR_QUIT, PAUSE_ACTIVE, QUIT_ACTIVE, REOPEN_AFTER_QUIT,
         LOAD_AFTER_QUIT, CHECK_AFTER_QUIT, QUIT_CLEAN, FINAL_TITLE,
         OPEN_WALK, START_WALK, WALKING, WALK_SUMMARY, WALK_RESULT, WALK_RETURN, WALK_QUIT, WALK_TITLE, DONE
@@ -238,6 +238,10 @@ public final class HostedClientSmoke {
                     e.addSuppressed(cleanup);
                 }
             }
+            if (labels != null) {
+                try { closeLabels(); }
+                catch (RuntimeException | LinkageError cleanup) { e.addSuppressed(cleanup); }
+            }
             if (matchPause != null && !pauseClosed) {
                 try {
                     matchPause.close();
@@ -300,13 +304,21 @@ public final class HostedClientSmoke {
     }
 
     private static void advance(Minecraft mc, Role normalRole) throws IOException {
-        Role role = MATCH_PAUSE_ROLE != null ? Role.valueOf(MATCH_PAUSE_ROLE)
+        Role role = LABEL_ROLE != null ? Role.valueOf(LABEL_ROLE)
+                : MATCH_PAUSE_ROLE != null ? Role.valueOf(MATCH_PAUSE_ROLE)
                 : PACING_ROLE == null ? normalRole : Role.valueOf(PACING_ROLE);
         if (!ISOLATED_MODE && run == 0 && EDITOR.tick(mc)) return;
         if (!ISOLATED_MODE && run == 0 && ACCESS.tick(mc, menu)) return;
         if (deadline != null) deadline.requireHealthy();
         switch (step) {
             case TITLE -> {
+                if (LABEL_ROLE != null)
+                    require(role != Role.NONE && ISOLATED_MODE && MODS && run == 0 && MATCH_PAUSE_ROLE == null
+                            && PACING_ROLE == null && !MOVEMENT_MODE && !CONTROL_MODE && !COMBAT_MODE && !GAIT_MODE
+                            && !CAPACITY_MODE && !SQUAD_MODE && !DEADLINE_MODE && !CROSSING_MODE
+                            && "false".equals(System.getenv("BA_LATE_OBSERVATION"))
+                            && org.brokenaccord.SoldierRoster.LABELS && !org.brokenaccord.SoldierRoster.SKINS
+                            && !org.brokenaccord.SoldierRoster.ENABLED, "Expected isolated enemy labels");
                 if (MATCH_PAUSE_ROLE != null) matchPauseProfile();
                 if (PACING_ROLE != null) pacingProfile();
                 if (!visible(mc, "BattleTitleScreen")) return;
@@ -394,6 +406,11 @@ public final class HostedClientSmoke {
                 }
                 if (ISOLATED_MODE) {
                     initialFree = view.freeSlots();
+                    if (LABEL_ROLE != null && role != Role.SPECTATE) {
+                        typeSetting(mc, "Bots per side", 8, 1);
+                        next(Step.LABEL_SETUP);
+                        return;
+                    }
                     if (MATCH_PAUSE_ROLE != null) {
                         beginMatchPause(mc, role);
                         return;
@@ -486,6 +503,15 @@ public final class HostedClientSmoke {
             }
             case CONFIRM -> {
                 if (!visible(mc, "BattleDeployScreen") || !paused(mc)) return;
+                if (LABEL_ROLE != null) {
+                    if (labels == null) {
+                        labelServer = mc.getSingleplayerServer();
+                        labels = new org.brokenaccord.HostedEnemyLabels(mc, role);
+                        org.brokenaccord.client.RiflemanRenderer.observeNames(labels::label);
+                    }
+                    press(mc, role == Role.SPECTATE ? "Spectate" : "Deploy", Step.LABELS);
+                    return;
+                }
                 if (matchPause != null) {
                     press(mc, "Deploy", Step.MATCH_PAUSE);
                     if (step == Step.MATCH_PAUSE) matchPauseObservation(mc);
@@ -497,6 +523,19 @@ public final class HostedClientSmoke {
                     return;
                 }
                 press(mc, role == Role.SPECTATE ? "Watch with HUD" : "Deploy", Step.ACTIVE);
+            }
+            case LABEL_SETUP -> {
+                if (visible(mc, "BattleSetupScreen") && paused(mc))
+                    press(mc, "Choose side", role == Role.SPECTATE ? Step.LABEL_WATCH : Step.SIDE);
+            }
+            case LABEL_WATCH -> {
+                if (visible(mc, "BattleDeployScreen") && paused(mc)) press(mc, "Spectate", Step.CONFIRM);
+            }
+            case LABELS -> {
+                if (!labels.tick(mc)) return;
+                closeLabels();
+                step = Step.DONE;
+                mc.stop();
             }
             case MATCH_PAUSE -> matchPauseObservation(mc);
             case MATCH_PAUSE_STOP -> stopMatchPause(mc, role);
@@ -853,6 +892,12 @@ public final class HostedClientSmoke {
                 require(view.stage() == Stage.SETUP && view.spectatorCamera() && view.allows(Action.SPECTATE)
                         && !view.allows(Action.NATO) && !view.allows(Action.EDC), "Spectator setup mismatch");
                 observerRoute = view.route();
+                if (LABEL_ROLE != null) {
+                    require(role == Role.SPECTATE && view.settings().equals(Settings.DEFAULT), "Expected spectator defaults");
+                    typeSetting(mc, "Bots per side", 8, 1);
+                    next(Step.LABEL_SETUP);
+                    return;
+                }
                 if (DEADLINE_MODE) deadline = new HostedDeadline(mc, view, org.brokenaccord.client.ui.BattleUi::shownView);
                 var selected = DEADLINE_MODE ? HostedDeadline.SETTINGS : ISOLATED_MODE ? DUEL : OBSERVER;
                 if (ISOLATED_MODE) typeSetting(mc, "Bots per side", 8, selected.botsPerSide());
@@ -1440,6 +1485,23 @@ public final class HostedClientSmoke {
         } else if (step == Step.REJOINED) {
             mapRespawns++;
         }
+    }
+
+    private static final String LABEL_ROLE = System.getenv("BA_ENEMY_LABELS");
+    private static volatile MinecraftServer labelServer;
+    private static org.brokenaccord.HostedEnemyLabels labels;
+
+    private static void closeLabels() {
+        var active = labels;
+        labels = null;
+        try { org.brokenaccord.client.RiflemanRenderer.observeNames(null); }
+        finally { active.close(); }
+    }
+
+    @SubscribeEvent
+    public static void labelShutdown(net.neoforged.neoforge.event.server.ServerStoppedEvent event) {
+        if (event.getServer() == labelServer)
+            LOG.info("BA_CLIENT LABELS SERVER_STOPPED role={}", LABEL_ROLE);
     }
 
     private static final String MATCH_PAUSE_ROLE = System.getenv("BA_MATCH_PAUSE");

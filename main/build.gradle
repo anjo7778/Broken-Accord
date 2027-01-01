@@ -67,6 +67,7 @@ if (smoke) {
     sourceSets.main.java.srcDir '../reload/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../player-pacing/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../match-pause/src/clientSmoke/java'
+    sourceSets.main.java.srcDir '../enemy-labels/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../isolated-scene/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../late-observation/src/clientSmoke/java'
     sourceSets.main.java.srcDir '../ragdoll-control/src/clientSmoke/java'
@@ -221,6 +222,8 @@ neoForge {
                 }
                 if (System.getenv('BA_GAIT') == 'true')
                     systemProperty 'brokenaccord.gait', 'true'
+                if (System.getenv('BA_ENEMY_LABELS') != null)
+                    systemProperty 'brokenaccord.enemyLabels', 'true'
                 systemProperty 'brokenaccord.gunplaySmoke', 'true'
                 systemProperty 'brokenaccord.projectileSmoke', 'true'
                 systemProperty 'brokenaccord.reloadSmoke', 'true'
@@ -303,6 +306,7 @@ if (!smoke && !mapPreview) {
         source fileTree('../reload/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../player-pacing/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../match-pause/src/clientSmoke/java') { include '**/*.java' }
+        source fileTree('../enemy-labels/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../isolated-scene/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../late-observation/src/clientSmoke/java') { include '**/*.java' }
         source fileTree('../ragdoll-control/src/clientSmoke/java') { include '**/*.java' }
@@ -399,6 +403,7 @@ tasks.named('jar') {
     exclude 'org/brokenaccord/HostedSightlines*.class'
     exclude 'org/brokenaccord/HostedPlayerPacing*.class', 'org/brokenaccord/PacingTrace*.class'
     exclude 'org/brokenaccord/HostedMatchPause*.class'
+    exclude 'org/brokenaccord/HostedEnemyLabels*.class', 'org/brokenaccord/LabelEvidence*.class', 'org/brokenaccord/LabelScene*.class'
     exclude 'org/brokenaccord/BattleGameTest*.class', 'data/brokenaccord/structure/arena.nbt'
     exclude 'org/brokenaccord/HostedBotReload*.class', 'org/brokenaccord/HostedSquadTrial*.class'
     // Authoring diagnostics can inspect both deployment grids. Never distribute them with gameplay.

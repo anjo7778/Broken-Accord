@@ -8,11 +8,21 @@ import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.PillagerRenderer;
+import java.util.EnumMap;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.client.gui.Font;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.EntityAttachment;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.ClientHooks;
+import org.brokenaccord.BattleMenu.Role;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.monster.Pillager;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import org.brokenaccord.SoldierRoster;
+import org.brokenaccord.client.soldiers.SoldierLook;
 import org.brokenaccord.client.ui.BattleUi;
+import org.brokenaccord.equipment.Faction;
 import org.brokenaccord.locomotion.client.PillagerLocomotion;
 import org.brokenaccord.locomotion.client.PillagerRiflePose;
 import org.brokenaccord.locomotion.client.PillagerLocomotion.Outcome;
@@ -27,9 +37,24 @@ public final class RiflemanRenderer extends PillagerRenderer {
         default void hand(Pillager actor, ModelPart root, org.joml.Matrix4fc transform) {}
     }
 
+    @FunctionalInterface
+    public interface NameProbe {
+        void label(Pillager actor, java.util.UUID viewer, int viewerId, Role viewing, Role subject,
+                   Vec3 anchor, float partial, String outcome);
+    }
+    private static NameProbe names;
+
+    public static void observeNames(NameProbe probe) {
+        if (!SoldierRoster.LABELS || !Boolean.getBoolean("brokenaccord.clientSmoke"))
+            throw new IllegalStateException("No hosted name observer");
+        names = probe;
+    }
+
     private static Probe observer;
     private final IllagerModel<Pillager> original;
-    private final StrideModel stride;
+    private final StrideModel gaitOnly;
+    private final EnumMap<Faction, StrideModel> models = new EnumMap<>(Faction.class);
+    private Pillager drawing;
 
     static void register(EntityRenderersEvent.RegisterRenderers event) {
         event.registerEntityRenderer(EntityType.PILLAGER, RiflemanRenderer::new);
@@ -39,7 +64,11 @@ public final class RiflemanRenderer extends PillagerRenderer {
         super(context);
         original = model;
         // Keep a distinct model so a non-soldier never inherits a modified part, even in a nested draw.
-        stride = new StrideModel(context.bakeLayer(ModelLayers.PILLAGER));
+        gaitOnly = SoldierRoster.SKINS || !SoldierRoster.ENABLED ? null : new StrideModel(context.bakeLayer(ModelLayers.PILLAGER), null);
+        if (SoldierRoster.SKINS) {
+            for (var look : SoldierLook.values())
+                models.put(look.faction(), new StrideModel(look.bake(context), look));
+        }
     }
 
     /** Optional render-thread observations for the hosted client only. */
@@ -53,11 +82,76 @@ public final class RiflemanRenderer extends PillagerRenderer {
         return actor.level() == mc.level && SoldierRoster.contains(mc.getSingleplayerServer(), actor);
     }
 
+    private static Faction faction(Pillager actor) {
+        var mc = Minecraft.getInstance();
+        if (actor.level() != mc.level) return null;
+        return switch (SoldierRoster.appearance(mc.getSingleplayerServer(), actor)) {
+            case NATO -> Faction.NATO;
+            case EDC -> Faction.EDC;
+            default -> null;
+        };
+    }
+
+    private StrideModel selected(Pillager actor) {
+        if (!SoldierRoster.SKINS) return gaitOnly != null && owned(actor) ? gaitOnly : null;
+        Faction side = faction(actor);
+        return side == null ? null : models.get(side);
+    }
+
+    @Override protected void renderNameTag(Pillager actor, Component text, PoseStack poses,
+                                            MultiBufferSource buffers, int light, float partial) {
+        Minecraft mc = Minecraft.getInstance();
+        var viewer = mc.player;
+        var server = mc.getSingleplayerServer();
+        if (!SoldierRoster.LABELS || server == null || viewer == null || actor.level() != mc.level
+                || viewer.level() != mc.level || actor.isRemoved() || mc.level.getEntity(actor.getId()) != actor) {
+            super.renderNameTag(actor, text, poses, buffers, light, partial);
+            return;
+        }
+        var decision = SoldierRoster.nameDecision(server, viewer, actor);
+        Role viewing = decision.viewing();
+        Role subject = decision.subject();
+        Vec3 point = actor.getAttachments().getNullable(EntityAttachment.NAME_TAG, 0, actor.getViewYRot(partial));
+        String outcome;
+        if (!decision.depthOnly()) {
+            super.renderNameTag(actor, text, poses, buffers, light, partial);
+            outcome = "VANILLA";
+        } else if (point == null || !ClientHooks.isNameplateInRenderDistance(actor, entityRenderDispatcher.distanceToSqr(actor))) {
+            outcome = "SUPPRESSED";
+        } else {
+            // One depth-tested pass, including the backdrop. Never emit the see-through text layer.
+            poses.pushPose();
+            try {
+                poses.translate(point.x, point.y + 0.5, point.z);
+                poses.mulPose(entityRenderDispatcher.cameraOrientation());
+                poses.scale(0.025F, -0.025F, 0.025F);
+                Font font = getFont();
+                int background = (int)(mc.options.getBackgroundOpacity(0.25F) * 255.0F) << 24;
+                font.drawInBatch(text, -font.width(text) / 2.0F, 0, 0xFFFFFFFF, false,
+                        poses.last().pose(), buffers, Font.DisplayMode.NORMAL, background, light);
+            } finally {
+                poses.popPose();
+            }
+            outcome = "DEPTH_ONLY";
+        }
+        if (names != null && point != null)
+            names.label(actor, viewer.getUUID(), viewer.getId(), viewing, subject,
+                    actor.getPosition(partial).add(point).add(0, 0.5, 0), partial, outcome);
+    }
+
+    @Override public ResourceLocation getTextureLocation(Pillager actor) {
+        // Supply a custom atlas only when the matching baked model is actually in use.
+        if (drawing == actor && model instanceof StrideModel active && active.look != null)
+            return active.look.texture();
+        return super.getTextureLocation(actor);
+    }
+
     @Override public void render(Pillager actor, float yaw, float partial, PoseStack poses,
                                  MultiBufferSource buffers, int light) {
         var previous = model;
-        if (previous != original || !owned(actor)) {
-            if (previous == stride) model = original;
+        var stride = previous == original && drawing == null ? selected(actor) : null;
+        if (stride == null) {
+            if (previous instanceof StrideModel) model = original;
             try {
                 super.render(actor, yaw, partial, poses, buffers, light);
                 if (observer != null) observer.sample(actor, model.root(), Stage.VANILLA,
@@ -67,6 +161,7 @@ public final class RiflemanRenderer extends PillagerRenderer {
             }
             return;
         }
+        drawing = actor;
         model = stride;
         stride.partial = partial;
         stride.outcome = null;
@@ -76,6 +171,7 @@ public final class RiflemanRenderer extends PillagerRenderer {
         try {
             super.render(actor, yaw, partial, poses, buffers, light);
         } finally {
+            drawing = null;
             stride.observed = null;
             model = previous;
             try {
@@ -98,7 +194,12 @@ public final class RiflemanRenderer extends PillagerRenderer {
         boolean reduced;
         Outcome outcome;
 
-        StrideModel(ModelPart root) { super(root); }
+        final SoldierLook look;
+
+        StrideModel(ModelPart root, SoldierLook look) {
+            super(root);
+            this.look = look;
+        }
 
         @Override public void translateToHand(net.minecraft.world.entity.HumanoidArm side, PoseStack poses) {
             super.translateToHand(side, poses);
@@ -116,10 +217,10 @@ public final class RiflemanRenderer extends PillagerRenderer {
             reduced = BattleUi.reducedMotion();
             sampled = true;
             if (observer != null) observer.weapon(actor, root(), WeaponStage.ORIGINAL, false);
-            held = rifle.apply(actor, root());
+            held = SoldierRoster.ENABLED && rifle.apply(actor, root());
             if (observer != null) observer.weapon(actor, root(), WeaponStage.DRAW, held);
             if (observer != null) observer.sample(actor, root(), Stage.BEFORE, null, reduced);
-            outcome = motion.apply(actor, partial, reduced);
+            outcome = SoldierRoster.ENABLED ? motion.apply(actor, partial, reduced) : Outcome.VANILLA_STATE;
             if (observer != null) observer.sample(actor, root(), Stage.AFTER, outcome, reduced);
         }
     }

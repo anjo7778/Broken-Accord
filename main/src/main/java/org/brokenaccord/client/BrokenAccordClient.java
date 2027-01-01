@@ -13,6 +13,8 @@ public final class BrokenAccordClient {
         BattleUi.install(modBus);
         boolean vanillaControl = Boolean.getBoolean("brokenaccord.clientSmoke")
                 && Boolean.getBoolean("brokenaccord.fieldVanilla");
-        if (SoldierRoster.ENABLED && !vanillaControl) modBus.addListener(RiflemanRenderer::register);
+        if (SoldierRoster.SKINS && !vanillaControl)
+            modBus.addListener(org.brokenaccord.client.soldiers.SoldierLook::register);
+        if (SoldierRoster.PUBLISH && !vanillaControl) modBus.addListener(RiflemanRenderer::register);
     }
 }

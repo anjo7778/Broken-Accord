@@ -113,6 +113,7 @@ public final class BrokenAccord {
         if (battle != null && event.getEntity() instanceof ServerPlayer player && player.level() == battle.level
                 && battle.team(player) != null && !player.isCreative() && !player.isSpectator()) {
             menu.invalidate();
+            battle.pendingViewer(player);
             battle.playerDeaths++;
             if (event.getSource().getEntity() instanceof Soldier attacker && attacker.battle == battle
                     && attacker.side != battle.team(player)) battle.playerCombatDeaths++;
@@ -127,6 +128,7 @@ public final class BrokenAccord {
         // PlayerRespawnEvent fires inside PlayerList.respawn, before the connection has
         // necessarily switched to the replacement. Queue behind the current packet task.
         Battle match = battle;
+        match.pendingViewer(player);
         match.traceRespawn("event", player, "queued");
         var server = player.serverLevel().getServer();
         boolean keep = match.level.getGameRules().getBoolean(GameRules.RULE_KEEPINVENTORY);

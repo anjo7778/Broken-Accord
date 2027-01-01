@@ -100,6 +100,7 @@ final class Battle {
         int due;
         int lastGeneration = -1;
         boolean reached, casualty, retry;
+        SoldierRoster.Fallen appearance;
         Slot(Side side, int number) { this.side = side; this.number = number; }
     }
 
@@ -177,13 +178,14 @@ final class Battle {
     }
 
     private void release() {
-        if (SoldierRoster.ENABLED) SoldierRoster.clear(matchId);
+        if (SoldierRoster.PUBLISH) SoldierRoster.clear(matchId);
         for (Slot slot : slots) {
             if (slot.soldier != null && slot.soldier.isAlive()) {
                 slot.soldier.discard();
                 if (!slot.soldier.isRemoved()) remainingSoldiers++;
             }
             slot.soldier = null;
+            slot.appearance = null;
             slot.casualty = slot.retry = false;
             slot.due = ticks + REDEPLOY_DELAY;
         }
@@ -205,6 +207,7 @@ final class Battle {
         players.remove(uuid);
         watchers.remove(uuid);
         if (uuid.equals(following)) following = null;
+        refreshViewer();
     }
 
     void spectate(ServerPlayer player) {
@@ -212,6 +215,7 @@ final class Battle {
         leave(player.getUUID());
         following = player.getUUID();
         watchers.add(following);
+        refreshViewer();
         overview(player);
     }
 
@@ -278,6 +282,7 @@ final class Battle {
         float yaw = (float)Math.toDegrees(Math.atan2(-aim.x, aim.z));
         player.teleportTo(level, pos.x, pos.y, pos.z, yaw, 0f);
         boolean arrived = player.level() == level && player.position().distanceToSqr(pos) < 0.01;
+        if (arrived) refreshViewer();
         if (arrived && Boolean.getBoolean("brokenaccord.clientSmoke") && System.getenv("BA_PLAYER_PACING") != null) {
             int generation = lastPacingDeployment == null ? 1 : lastPacingDeployment.generation() + 1;
             lastPacingDeployment = new PacingDeployment(player.getUUID(), generation,
@@ -316,6 +321,7 @@ final class Battle {
 
     private void spawn(Slot slot) {
         Vec3 point = front().spawnBot(level, slot.side, slot.number, slots.size() / 2, activity);
+        slot.appearance = null;
         slot.casualty = false;
         slot.retry = true;
         slot.due = ticks + 40;
@@ -350,14 +356,55 @@ final class Battle {
         else edcSpawnRetries++;
     }
 
+    private SoldierRoster.Viewer labelViewer() {
+        var server = level.getServer();
+        if (!SoldierRoster.LABELS || server.isPublished() || !server.isSingleplayer()) return null;
+        for (ServerPlayer p : level.players()) {
+            UUID id = p.getUUID();
+            if (server.getPlayerList().getPlayer(id) != p || !server.isSingleplayerOwner(p.getGameProfile())
+                    || p.level() != level || p.isRemoved() || p.isCreative()) continue;
+            Side team = team(p);
+            boolean connected = p.connection != null && p.connection.player == p;
+            if (p.isSpectator()) {
+                if (team == null && watchers.contains(id) && connected && p.isAlive() && !rifleman.arriving(id))
+                    return new SoldierRoster.Viewer(id, p.getId(), BattleMenu.Role.SPECTATE, false);
+            } else if (team != null && !watchers.contains(id)) {
+                boolean pending = !connected || !p.isAlive() || rifleman.arriving(id);
+                return new SoldierRoster.Viewer(id, p.getId(),
+                        team == Side.NATO ? BattleMenu.Role.NATO : BattleMenu.Role.EDC, pending);
+            }
+        }
+        return null;
+    }
+
+    private void refreshViewer() {
+        if (SoldierRoster.LABELS && !closed && BrokenAccord.battle == this)
+            SoldierRoster.refreshViewer(matchId, level, labelViewer());
+    }
+
+    // The player-list connection may still point at the retired body. Publish no live authority here.
+    void pendingViewer(ServerPlayer player) {
+        if (!SoldierRoster.LABELS || closed || BrokenAccord.battle != this) return;
+        var server = level.getServer();
+        Side team = team(player);
+        if (team == null || player.level() != level || player.isSpectator() || player.isCreative()
+                || watchers.contains(player.getUUID()) || server.isPublished() || !server.isSingleplayer()
+                || !server.isSingleplayerOwner(player.getGameProfile())) return;
+        SoldierRoster.refreshViewer(matchId, level, new SoldierRoster.Viewer(player.getUUID(), player.getId(),
+                team == Side.NATO ? BattleMenu.Role.NATO : BattleMenu.Role.EDC, true));
+    }
+
     private List<LivingEntity> roster() {
         List<LivingEntity> actors = new ArrayList<>();
+        List<SoldierRoster.Fallen> casualties = SoldierRoster.SKINS ? new ArrayList<>() : List.of();
         boolean natoAlive = false, edcAlive = false;
         for (Slot slot : slots) {
             Soldier bot = slot.soldier;
             if (bot != null && !bot.isAlive()) {
                 slot.casualty = bot.isDeadOrDying();
                 if (slot.casualty) {
+                    if (SoldierRoster.SKINS)
+                        slot.appearance = new SoldierRoster.Fallen(bot.getUUID(), bot.getId(), slot.side);
                     round.death(slot.side);
                     deaths++;
                 }
@@ -365,14 +412,15 @@ final class Battle {
                 slot.due = ticks + (slot.side == Side.NATO ? 80 : 140);
             }
             if (slot.soldier == null && ticks >= slot.due && round.winner() == null) spawn(slot);
+            if (slot.appearance != null) casualties.add(slot.appearance);
             if (slot.soldier != null && slot.soldier.isAlive()) {
                 actors.add(slot.soldier);
                 if (slot.side == Side.NATO) natoAlive = true;
                 else edcAlive = true;
             }
         }
-        if (SoldierRoster.ENABLED && BrokenAccord.battle == this)
-            SoldierRoster.update(matchId, level, spawns, actors);
+        if (SoldierRoster.PUBLISH && BrokenAccord.battle == this)
+            SoldierRoster.update(matchId, level, spawns, actors, casualties, labelViewer());
         // Record actual recovery even when terrain or failed spawns delay it past the deadline.
         if (lastAdvanceTick != 0 && rosterRestoredTick == 0 && natoAlive && edcAlive)
             rosterRestoredTick = ticks;
@@ -518,7 +566,10 @@ final class Battle {
             traceRespawnId = null;
             if (current != null) traceRespawn("next_tick", current, "observed");
         }
-        if (++ticks % STEP != 0) return;
+        if (++ticks % STEP != 0) {
+            refreshViewer();
+            return;
+        }
         arrows.removeIf(arrow -> {
             if (arrow.tickCount > 100) arrow.discard();
             return arrow.isRemoved();

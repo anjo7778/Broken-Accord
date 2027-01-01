@@ -637,6 +637,60 @@ jobs:
             evidence/player-pacing-${{ matrix.role }}${{ matrix.scenario != 'BASELINE' && format('-{0}', matrix.scenario) || '' }}/frames/*.png
           retention-days: 14
           if-no-files-found: error
+  enemy-labels:
+    # Three independent clients. This optional comparison never grants visual acceptance.
+    if: >-
+      github.repository == 'anjo7778/Broken-Accord' &&
+      github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
+      startsWith(github.event.head_commit.message, '[enemy-labels] ') &&
+      !contains(github.event.head_commit.message, '[capacity]') &&
+      !contains(github.event.head_commit.message, '[capacity-search]') &&
+      !contains(github.event.head_commit.message, '[match-pause]') &&
+      !contains(github.event.head_commit.message, '[provider-player]') &&
+      !contains(github.event.head_commit.message, '[provider-package]') &&
+      !contains(github.event.head_commit.message, '[packaged-soak]') &&
+      !contains(github.event.head_commit.message, '[packaged-preflight]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [NATO, EDC, SPECTATE]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check the label reader and launcher
+        run: |
+          bash -n main/hosted-enemy-labels.sh
+          python3 -B integration/test_enemy_labels.py -v
+      - name: Prepare software rendering and pinned TaCZ and Gore
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends xvfb xauth libgl1-mesa-dri libglx-mesa0 libflite1
+          bash ci/mods.sh
+      - name: Observe exposed and covered actors in a private 1v1
+        id: exercise
+        env:
+          BA_ENEMY_LABELS: ${{ matrix.role }}
+        run: bash main/hosted-enemy-labels.sh
+      - name: Report bounded client diagnostics
+        if: failure() && steps.exercise.outcome == 'failure'
+        run: python3 -B integration/client_failure.py
+      - name: Match this attempt to actors, renderer calls and originals
+        run: python3 -B integration/enemy_labels.py "${{ matrix.role }}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: enemy-labels-${{ matrix.role }}-${{ github.run_attempt }}
+          path: evidence/enemy-labels-${{ matrix.role }}/
+          retention-days: 14
+          if-no-files-found: error
   match-pause:
     if: >-
       github.ref == 'refs/heads/integration/next' && github.event_name == 'push' &&
