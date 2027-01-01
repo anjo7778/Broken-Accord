@@ -72,6 +72,7 @@ public final class HostedGait {
     private final boolean rifles = Boolean.getBoolean("brokenaccord.expectCompat");
     private static final boolean FRESH = "fresh".equals(System.getenv("BA_GAIT_LOADOUT"));
     private final boolean previousGui;
+    private HostedGaitPlayer playerView;
     private volatile Shot shot;
     private volatile Throwable failed;
     private volatile boolean done;
@@ -424,6 +425,11 @@ public final class HostedGait {
         try {
             if (PROVIDER) check(mc.gameDirectory.toPath().toRealPath()
                     .equals(Path.of(System.getenv("BA_CLIENT_HOME")).toRealPath()), "provider client home");
+            if (System.getenv("BA_PROVIDER_VIEWER") != null) {
+                check(PROVIDER && rifles && !expectsRagdoll(true), "isolated provider first person");
+                playerView = new HostedGaitPlayer(mc, server, SUBJECT);
+                return;
+            }
             audit.prepare();
         } catch (ReflectiveOperationException | IOException failure) {
             throw new IllegalStateException("Unable to observe rifle state", failure);
@@ -897,6 +903,7 @@ public final class HostedGait {
     }
 
     public boolean finished(Minecraft mc) {
+        if (playerView != null) return playerView.finished();
         if (failed != null) throw new IllegalStateException("Gait scene", failed);
         if (!done) return false;
         callbacks();
@@ -935,6 +942,7 @@ public final class HostedGait {
     }
 
     public CompletableFuture<Void> abort(Minecraft mc) {
+        if (playerView != null) return playerView.abort();
         callbacks();
         detach(mc);
         return server.submit(() -> {
