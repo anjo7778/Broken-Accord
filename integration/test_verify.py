@@ -363,6 +363,8 @@ class EvidenceTests(unittest.TestCase):
                         "HostedPlayerMovement", "MovementControls", "MovementObserver",
                         "HostedPlayerPacing", "PacingTrace", "HostedMatchPause",
                         "HostedCapacityPhases",
+                        "HostedGaitPlayer", "HostedDetail", "DetailDraw", "DetailTiming",
+                        "HostedEnemyLabels", "LabelScene", "LabelEvidence",
                         "HostedSquadDeployment")
             for name in expected:
                 folder = isolated.parent if name in ("HostedShotScene", "HostedIsolatedScene",
@@ -371,6 +373,8 @@ class EvidenceTests(unittest.TestCase):
                                                      "HostedPlayerMovement", "MovementControls", "MovementObserver",
                                                      "HostedPlayerPacing", "PacingTrace", "HostedMatchPause",
                                                      "HostedCapacityPhases",
+                                                     "HostedGaitPlayer", "HostedDetail", "DetailDraw", "DetailTiming",
+                                                     "HostedEnemyLabels", "LabelScene", "LabelEvidence",
                                                      "HostedCapacity", "HostedGait", "HostedDeadline", "HostedSquadDeployment",
                                                      "smoke/HostedDeployment") else isolated
                 path = folder / f"{name}.class"
@@ -395,6 +399,8 @@ class EvidenceTests(unittest.TestCase):
                               "HostedPlayerMovement", "MovementControls", "MovementObserver",
                               "HostedPlayerPacing", "PacingTrace", "HostedMatchPause",
                               "HostedCapacityPhases",
+                              "HostedGaitPlayer", "HostedDetail", "DetailDraw", "DetailTiming",
+                              "HostedEnemyLabels", "LabelScene", "LabelEvidence",
                               "HostedDeployment", "HostedCapacity", "HostedGait", "HostedDeadline",
                               "SectorDeadlineGameTest", "HostedSquadDeployment",
                               "HostedSquadTrial", "HostedLaneTrial", "HostedLanePair"):
