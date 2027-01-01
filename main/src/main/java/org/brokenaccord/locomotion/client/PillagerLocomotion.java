@@ -34,18 +34,40 @@ public final class PillagerLocomotion {
         UNSUPPORTED_MODEL
     }
 
+    /**
+     * Stride and crouch progress of each soldier, without any model state. A renderer that swaps models for
+     * the same soldier, such as near and far detail, creates one history and gives it to every adapter, so
+     * the stride carries on across the swap. Create it with the renderer and never keep it in a static field.
+     */
+    public static final class History {
+        /** Weak identity keys. Entity equality uses the network id, which a respawned entity can share. */
+        private final Map<Pillager, SoldierGait> gaits = new MapMaker().weakKeys().makeMap();
+    }
+
     private final Predicate<? super Pillager> soldiers;
-    /** Null when the model is unsupported. */
+    /** Null when the model is unsupported. Always private to this adapter's model. */
     private final Limbs limbs;
-    /** Weak identity keys. Entity equality uses the network id, which a respawned entity can share. */
-    private final Map<Pillager, SoldierGait> gaits = new MapMaker().weakKeys().makeMap();
+    private final Map<Pillager, SoldierGait> gaits;
 
     /**
+     * For a renderer with a single soldier model. The history is private to this adapter.
+     *
      * @param soldiers true only for an entity the server has identified as a Broken Accord soldier. The
      *                 client sees a plain {@link Pillager}, never the server's soldier class.
      */
     public PillagerLocomotion(IllagerModel<?> model, Predicate<? super Pillager> soldiers) {
+        this(model, soldiers, new History());
+    }
+
+    /**
+     * For a renderer that may draw the same soldier with different models.
+     *
+     * @param soldiers as in {@link #PillagerLocomotion(IllagerModel, Predicate)}
+     * @param history  shared by all adapters of one renderer
+     */
+    public PillagerLocomotion(IllagerModel<?> model, Predicate<? super Pillager> soldiers, History history) {
         this.soldiers = Objects.requireNonNull(soldiers, "soldiers");
+        this.gaits = Objects.requireNonNull(history, "history").gaits;
         this.limbs = Limbs.find(model.root());
     }
 
