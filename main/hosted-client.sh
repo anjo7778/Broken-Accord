@@ -3,6 +3,10 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && -n "${RUNNER_TEMP:-}" ]]
 variant=${1:?expected standalone or mods}
+if [[ "$variant" == mods ]]; then export BA_LOADOUT_BOW=EDC; fi
+if [[ -n "${BA_LOADOUT_BOW+x}" ]]; then
+  [[ "$variant" == mods && ( "$BA_LOADOUT_BOW" == NATO || "$BA_LOADOUT_BOW" == EDC ) ]] || exit 2
+fi
 args=()
 case "$variant" in
   standalone) compat=false ;;
@@ -350,5 +354,13 @@ echo "::group::Compact routes, both markers, spectator and slot focus"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${compact[@]}"
 echo "::endgroup::"
 if [[ "$variant" == mods ]]; then expected_frames=320; else expected_frames=310; fi
+if [[ -n "${BA_LOADOUT_BOW:-}" ]]; then
+  [[ $(grep -Ec "BA_CLIENT LOADOUT bow=$BA_LOADOUT_BOW cancel=true resetEscape=true staleRejected=true issued=bow arrows=32 natoM4=[1-8] edcAK=[1-8][[:space:]]*$" "$output/steps.log") == 1 ]] ||
+    { echo "::error::Missing intentional bow with concurrent riflemen"; exit 1; }
+  [[ $(grep -Fc "BA_CLIENT QUICK active=$BA_LOADOUT_BOW kit=bow " "$output/steps.log") == 1 ]]
+  java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts \
+    "$output/access-1280x720-g2-loadoutdraft.png" "$output/access-1280x720-g2-loadoutsaved.png"
+  expected_frames=$((expected_frames + 2))
+fi
 [[ ${#frames[@]} == "$expected_frames" ]] || { echo "::error::Unexpected frame count for $variant"; exit 1; }
 echo "Hosted client $variant completed with ${#frames[@]} frames" >> "$GITHUB_STEP_SUMMARY"

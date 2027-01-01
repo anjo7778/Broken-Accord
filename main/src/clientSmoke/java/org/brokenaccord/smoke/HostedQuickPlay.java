@@ -24,6 +24,9 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.storage.LevelResource;
 import org.brokenaccord.BattleMenu.*;
 import org.brokenaccord.BrokenAccord;
+import org.brokenaccord.PlayerKit;
+import org.brokenaccord.client.PlayerLoadouts;
+import net.minecraft.client.gui.components.AbstractWidget;
 import org.brokenaccord.client.BattleClient;
 import org.brokenaccord.client.QuickPlayClient;
 import org.brokenaccord.client.ui.BattleGateway;
@@ -34,7 +37,7 @@ import org.slf4j.Logger;
 /** Runs only at Home after the ordinary custom 0-bot, 31-ticket walk and server shutdown. */
 final class HostedQuickPlay {
     private enum Phase {
-        BEGIN, HOME, ENTER, PREVIEW, REJECTION, CANCEL, SELECT, CONFIRM, ACTIVE,
+        BEGIN, HOME, ENTER, PREVIEW, REJECTION, CANCEL, SELECT, EDIT_BOW, BOW_DRAFT, BOW_RETURN, BOW_STALE, CONFIRM, ACTIVE,
         RESULT, NEXT, PAUSE, END, STOP, BACK, EXIT, DONE
     }
     private static final Logger LOG = LogUtils.getLogger();
@@ -57,6 +60,139 @@ final class HostedQuickPlay {
     private CompletableFuture<Reply> stopReply;
     private CompletableFuture<Reply> action;
     private CompletableFuture<BrokenAccord.RoundSummary> summary;
+
+    private static final String BOW_TRIAL = System.getenv("BA_LOADOUT_BOW");
+    private Role bowRole;
+    private int editPass, bowFrames;
+    private Path weaponFile;
+    private Screen deployment;
+    private CompletableFuture<String> bots;
+    private BowCapture pendingBow;
+
+    private boolean awaitBow(Minecraft mc, String name, View expected) {
+        if (pendingBow == null) {
+            pendingBow = new BowCapture(mc.screen, expected, name);
+            return false;
+        }
+        if (pendingBow.failure != null) throw new IllegalStateException("bow capture failed", pendingBow.failure);
+        require(pendingBow.screen == mc.screen && pendingBow.view.equals(expected)
+                && pendingBow.name.equals(name), "capture changed page or view");
+        if (!pendingBow.done) return false;
+        pendingBow = null;
+        return true;
+    }
+
+    private void bowBefore(net.neoforged.neoforge.client.event.RenderFrameEvent.Pre event) {
+        if (pendingBow != null) pendingBow.before(event);
+    }
+
+    private void bowAfter(net.neoforged.neoforge.client.event.RenderFrameEvent.Post event) {
+        if (pendingBow != null) pendingBow.after(event);
+    }
+
+    private final class BowCapture {
+        final Screen screen;
+        final View view;
+        final String name;
+        boolean rendered, done;
+        Throwable failure;
+        BowCapture(Screen screen, View view, String name) {
+            this.screen = screen;
+            this.view = view;
+            this.name = name;
+        }
+
+        void before(net.neoforged.neoforge.client.event.RenderFrameEvent.Pre event) {
+            if (pendingBow != this || done || failure != null) return;
+            var mc = Minecraft.getInstance();
+            rendered = mc.screen == screen && mc.getOverlay() == null && mc.getSingleplayerServer() == server
+                    && paused(mc) && view.equals(BattleUi.shownView());
+        }
+
+        void after(net.neoforged.neoforge.client.event.RenderFrameEvent.Post event) {
+            if (pendingBow != this || !rendered || done || failure != null) return;
+            rendered = false;
+            var mc = Minecraft.getInstance();
+            if (mc.getOverlay() != null) return;
+            try {
+                require(mc.screen == screen && paused(mc) && mc.getSingleplayerServer() == server
+                        && view.equals(BattleUi.shownView()) && mc.player.getInventory().isEmpty()
+                        && ORDER.get(cycle) == bowRole, "bow frame lost selection");
+                if (name.equals("draft")) {
+                    require(phase == Phase.BOW_DRAFT && screen.getTitle().getString().equals("Loadout: " + bowRole)
+                            && Files.notExists(weaponFile), "draft role or file changed");
+                    unsaved(mc);
+                } else {
+                    require(phase == Phase.BOW_RETURN && screen == deployment && Files.isRegularFile(weaponFile)
+                            && ready(mc, "Deploy") && view.playerKits().get(bowRole) == PlayerKit.BOW
+                            && BattleUi.previewWeapon(bowRole).is(Items.BOW), "saved frame changed");
+                    var field = deployment.getClass().getDeclaredField("draft");
+                    require(field.trySetAccessible(), "missing deploy draft");
+                    var draft = field.get(deployment);
+                    var role = draft.getClass().getDeclaredMethod("role");
+                    require(role.trySetAccessible() && role.invoke(draft) == bowRole, "saved role changed");
+                    verifySlot(mc, "Bow and arrows");
+                }
+                bowFrame(mc, name);
+                done = true;
+            } catch (Exception | LinkageError error) {
+                failure = error;
+            }
+        }
+    }
+
+    private static void unsaved(Minecraft mc) {
+        require(mc.screen.children().stream().noneMatch(child -> child instanceof AbstractWidget widget
+                && widget.visible && widget.getClass().getSimpleName().equals("BattleSlot"))
+                && mc.screen.children().stream().anyMatch(child -> child instanceof AbstractWidget widget
+                && widget.visible && widget.getMessage().getString().contains("hands stay empty")),
+                "unsaved weapon was presented as issued");
+    }
+
+
+    private static AbstractWidget focusControl(Minecraft mc, String title) {
+        mc.setLastInputType(InputType.KEYBOARD_TAB);
+        for (int i = 0; i < mc.screen.children().size(); i++) {
+            mc.screen.keyPressed(GLFW.GLFW_KEY_TAB, 0, 0);
+            if (mc.screen.getFocused() instanceof AbstractWidget w && w.isFocused()
+                    && w.visible && w.active && w.getMessage().getString().equals(title)) return w;
+        }
+        throw new IllegalStateException("Missing editor control " + title);
+    }
+
+    private void bowFrame(Minecraft mc, String name) throws IOException {
+        var path = mc.gameDirectory.toPath().resolve("frames/access-1280x720-g2-loadout" + name + ".png");
+        require(Files.notExists(path) && mc.getWindow().getGuiScale() == 2, "repeated or wrong-scale editor view");
+        try (var image = Screenshot.takeScreenshot(mc.getMainRenderTarget())) {
+            require(image.getWidth() == 1280 && image.getHeight() == 720, "wrong editor dimensions");
+            image.writeToFile(path);
+        }
+        bowFrames++;
+    }
+
+    private static String observeRifles(MinecraftServer owner) {
+        int nato = 0, edc = 0;
+        try {
+            var api = Class.forName("com.tacz.guns.api.item.IGun");
+            var get = api.getMethod("getIGunOrNull", ItemStack.class);
+            var id = api.getMethod("getGunId", ItemStack.class);
+            for (var entity : owner.overworld().getAllEntities()) {
+                if (!(entity instanceof net.minecraft.world.entity.monster.Pillager soldier)
+                        || !soldier.isAlive() || !soldier.getClass().getName().equals("org.brokenaccord.Soldier")) continue;
+                var stack = soldier.getMainHandItem();
+                Object gun = get.invoke(null, stack);
+                require(gun != null, "player choice removed NPC rifle");
+                String item = id.invoke(gun, stack).toString();
+                if (soldier.getName().getString().equals("NATO") && item.equals("tacz:m4a1")) nato++;
+                else if (soldier.getName().getString().equals("EDC") && item.equals("tacz:ak47")) edc++;
+                else throw new IllegalStateException("wrong NPC weapon");
+            }
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("Cannot read bot rifles", failure);
+        }
+        require(nato > 0 && edc > 0, "missing live NPCs");
+        return "natoM4=" + nato + " edcAK=" + edc;
+    }
 
     private final BattleGateway watch = new BattleGateway() {
         @Override public boolean pending() { return LIVE.pending(); }
@@ -97,6 +233,14 @@ final class HostedQuickPlay {
                         && mc.gameDirectory.toPath().toRealPath().equals(home)
                         && home.getParent().equals(Path.of(System.getenv("RUNNER_TEMP")).toRealPath())
                         && home.getFileName().toString().startsWith("ba-client-"), "wrong isolated home");
+                if (BOW_TRIAL != null) {
+                    bowRole = Role.valueOf(BOW_TRIAL);
+                    net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(this::bowBefore);
+                    net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(this::bowAfter);
+                    weaponFile = home.resolve("config/brokenaccord-player-weapons.properties");
+                    require(mods && (bowRole == Role.NATO || bowRole == Role.EDC)
+                            && Files.notExists(weaponFile), "expected a fresh rifle profile");
+                }
                 saves = mc.getLevelSource().getBaseDir().toRealPath();
                 require(saves.equals(home.resolve("saves")) && page.equals("BattleTitleScreen")
                         && mc.level == null && mc.getSingleplayerServer() == null, "custom still attached");
@@ -210,6 +354,78 @@ final class HostedQuickPlay {
             case SELECT -> {
                 if (cycle == 2) click(mc, "Watch with HUD");
                 if (cycle == 4) click(mc, "EDC rifleman");
+                if (ORDER.get(cycle) == bowRole) {
+                    deployment = mc.screen;
+                    click(mc, "Edit Loadout");
+                    next(Phase.EDIT_BOW);
+                } else next(Phase.CONFIRM);
+            }
+            case EDIT_BOW -> {
+                require(page.equals("BattleLoadoutScreen") && paused(mc)
+                        && mc.screen.getTitle().getString().equals("Loadout: " + bowRole)
+                        && mc.getSingleplayerServer() == server && mc.player.getInventory().isEmpty(),
+                        "wrong Quick editor");
+                var options = focusControl(mc, "Weapon");
+                require(options.getClass().getSimpleName().equals("BattleList")
+                        && mc.screen.keyPressed(GLFW.GLFW_KEY_DOWN, 0, 0)
+                        && mc.screen.getFocused() == options
+                        && mc.screen.keyPressed(GLFW.GLFW_KEY_ENTER, 0, 0), "could not choose Bow");
+                next(Phase.BOW_DRAFT);
+            }
+            case BOW_DRAFT -> {
+                require(page.equals("BattleLoadoutScreen") && paused(mc) && BattleUi.shownView().equals(preview)
+                        && PlayerLoadouts.saved(bowRole) == PlayerLoadouts.defaults(bowRole)
+                        && Files.notExists(weaponFile) && mc.player.getInventory().isEmpty(), "draft wrote a weapon");
+                unsaved(mc);
+                if (editPass == 0 && !awaitBow(mc, "draft", preview)) return false;
+                if (editPass == 0) click(mc, "Cancel");
+                else if (editPass == 1) {
+                    click(mc, "Reset kit");
+                    require(mc.screen.getClass().getSimpleName().equals("BattleLoadoutScreen")
+                            && notice(mc.screen).equals("Default " + bowRole + " kit restored. Save to keep it.")
+                            && Files.notExists(weaponFile) && mc.player.getInventory().isEmpty()
+                            && PlayerLoadouts.saved(bowRole) == PlayerLoadouts.defaults(bowRole)
+                            && BattleUi.shownView().equals(preview), "reset did not restore an unsaved default");
+                    verifySlot(mc, bowRole == Role.NATO ? preview.natoWeapon() : preview.edcWeapon());
+                    escape(mc);
+                } else click(mc, "Save");
+                next(Phase.BOW_RETURN);
+            }
+            case BOW_RETURN -> {
+                require(mc.screen == deployment && paused(mc) && mc.getSingleplayerServer() == server
+                        && mc.player.getInventory().isEmpty() && writes == cycle - 2
+                        && mc.screen.getFocused() == button(mc, "Edit Loadout"), "editor lost parent or changed match");
+                if (!ready(mc, "Deploy")) return false;
+                View refreshed = BattleUi.shownView();
+                if (editPass < 2) {
+                    editPass++;
+                    require(refreshed.equals(preview) && Files.notExists(weaponFile)
+                            && PlayerLoadouts.saved(bowRole) == PlayerLoadouts.defaults(bowRole), "cancel wrote preferences");
+                    verifySlot(mc, bowRole == Role.NATO ? preview.natoWeapon() : preview.edcWeapon());
+                    click(mc, "Edit Loadout");
+                    next(Phase.EDIT_BOW);
+                    return false;
+                }
+                Role other = bowRole == Role.NATO ? Role.EDC : Role.NATO;
+                require(Files.isRegularFile(weaponFile) && PlayerLoadouts.saved(bowRole) == PlayerKit.BOW
+                        && refreshed.playerKits().get(bowRole) == PlayerKit.BOW && refreshed.rifleKits()
+                        && refreshed.playerKits().get(other) == preview.playerKits().get(other)
+                        && refreshed.route().equals(preview.route()) && refreshed.revision().equals(preview.revision())
+                        && BattleUi.previewWeapon(bowRole).is(Items.BOW), "bow preview did not converge");
+                verifySlot(mc, "Bow and arrows");
+                if (!awaitBow(mc, "saved", refreshed)) return false;
+                editPass++;
+                action = BattleClient.submit(preview, Action.valueOf(bowRole.name()), PRESET);
+                preview = refreshed;
+                next(Phase.BOW_STALE);
+            }
+            case BOW_STALE -> {
+                if (!action.isDone()) return false;
+                var reply = action.join();
+                require(!reply.accepted() && reply.view().equals(preview)
+                        && reply.message().contains("Review the updated preview") && mc.player.getInventory().isEmpty()
+                        && mc.screen == deployment && writes == cycle - 2, "stale rifle preview deployed");
+                action = null;
                 next(Phase.CONFIRM);
             }
             case CONFIRM -> {
@@ -238,7 +454,22 @@ final class HostedQuickPlay {
                         && live.role() == role && live.route().equals(preview.route()) && PRESET.equals(live.settings())
                         && live.freeSlots() == (cycle == 2 ? 36 : 34) && !BattleClient.pending(),
                         "wrong live deployment " + live);
-                String issued = kit(mc, mods, role);
+                if (role == bowRole) {
+                    if (bots == null) {
+                        MinecraftServer owner = server;
+                        bots = owner.submit(() -> observeRifles(owner));
+                    }
+                    if (!bots.isDone()) return false;
+                    require(live.rifleKits() && live.playerKits().get(role) == PlayerKit.BOW,
+                            "lost saved bow or rifle capability");
+                }
+                String issued = kit(mc, mods && role != bowRole, role);
+                if (role == bowRole) {
+                    require(issued.equals("bow") && bowFrames == 2 && editPass == 3, "incomplete editor selections");
+                    LOG.info("BA_CLIENT LOADOUT bow={} cancel=true resetEscape=true staleRejected=true issued=bow arrows=32 {}",
+                            role, bots.join());
+                    deployment = null;
+                }
                 capture(mc, LABELS.get(cycle) + "hud");
                 LOG.info("BA_CLIENT QUICK active={} kit={} pendingEscape=blocked slots={} tickets=30 seconds=120",
                         role, issued, 36 - live.freeSlots());
@@ -310,6 +541,8 @@ final class HostedQuickPlay {
                 else {
                     require(writes == 3 && stops == 2 && matches.size() == 3 && worlds.size() == 5 && frames == 14,
                             "incomplete Quick Play sequence");
+                    if (bowRole != null) require(bowFrames == 2 && deployment == null && bots != null
+                            && bots.isDone() && PlayerLoadouts.saved(bowRole) == PlayerKit.BOW, "missing saved preference");
                     BattleUi.connect(BattleGateway.LIVE);
                     LOG.info("BA_CLIENT QUICK PASS maps=1 worlds=5 cancel=2 writes=3 results=1 stops=2 frames=14 priorLevelData=unchanged");
                     next(Phase.DONE);
