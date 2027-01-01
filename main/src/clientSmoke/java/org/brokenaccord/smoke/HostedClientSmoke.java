@@ -1491,6 +1491,21 @@ public final class HostedClientSmoke {
     private static volatile MinecraftServer labelServer;
     private static org.brokenaccord.HostedEnemyLabels labels;
 
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void labelFrame(net.neoforged.neoforge.client.event.RenderFrameEvent.Pre event) {
+        if (labels != null) org.brokenaccord.client.RiflemanRenderer.nextLabelFrame();
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void labelFirst(net.neoforged.neoforge.client.event.RenderNameTagEvent event) {
+        if (labels != null) org.brokenaccord.client.RiflemanRenderer.labelEvent(event, "EVENT_HIGH");
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void labelLast(net.neoforged.neoforge.client.event.RenderNameTagEvent event) {
+        if (labels != null) org.brokenaccord.client.RiflemanRenderer.labelEvent(event, "EVENT_LOW");
+    }
+
     private static void closeLabels() {
         var active = labels;
         labels = null;

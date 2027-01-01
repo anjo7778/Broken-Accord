@@ -48,6 +48,35 @@ public final class RiflemanRenderer extends PillagerRenderer {
         if (!SoldierRoster.LABELS || !Boolean.getBoolean("brokenaccord.clientSmoke"))
             throw new IllegalStateException("No hosted name observer");
         names = probe;
+        labelFrame = 0;
+    }
+
+    // Temporary hosted tracing only. No synthetic shouldShowName calls or event writes.
+    private static int labelFrame;
+
+    public static void nextLabelFrame() {
+        if (names != null) labelFrame++;
+    }
+
+    private static boolean tracing() {
+        return names != null && labelFrame > 0 && labelFrame <= 48;
+    }
+
+    private static void trace(Pillager actor, String location, Object value) {
+        com.mojang.logging.LogUtils.getLogger().info("BA_CLIENT LABEL_TRACE serial={} actor={} site={} value={}",
+                labelFrame, actor.getId(), location, value);
+    }
+
+    public static void labelEvent(net.neoforged.neoforge.client.event.RenderNameTagEvent event, String phase) {
+        if (tracing() && event.getEntity() instanceof Pillager actor)
+            trace(actor, phase, event.canRender() + " renderer=" + event.getEntityRenderer().getClass().getName()
+                    + " empty=" + event.getContent().getString().isEmpty());
+    }
+
+    @Override protected boolean shouldShowName(Pillager actor) {
+        boolean pass = super.shouldShowName(actor);
+        if (tracing()) trace(actor, "SHOULD", pass);
+        return pass;
     }
 
     private static Probe observer;
@@ -103,6 +132,12 @@ public final class RiflemanRenderer extends PillagerRenderer {
         Minecraft mc = Minecraft.getInstance();
         var viewer = mc.player;
         var server = mc.getSingleplayerServer();
+        if (tracing()) trace(actor, "NAME", "enabled=" + SoldierRoster.LABELS
+                + " server=" + (server != null) + " viewer=" + (viewer == null ? -1 : viewer.getId())
+                + " actorLevel=" + (actor.level() == mc.level)
+                + " playerLevel=" + (viewer != null && viewer.level() == mc.level)
+                + " removed=" + actor.isRemoved()
+                + " indexed=" + (mc.level != null && mc.level.getEntity(actor.getId()) == actor));
         if (!SoldierRoster.LABELS || server == null || viewer == null || actor.level() != mc.level
                 || viewer.level() != mc.level || actor.isRemoved() || mc.level.getEntity(actor.getId()) != actor) {
             super.renderNameTag(actor, text, poses, buffers, light, partial);
@@ -134,6 +169,8 @@ public final class RiflemanRenderer extends PillagerRenderer {
             }
             outcome = "DEPTH_ONLY";
         }
+        if (tracing()) trace(actor, "BRANCH", outcome + " attachment=" + (point != null)
+                + " viewing=" + viewing + " subject=" + subject);
         if (names != null && point != null)
             names.label(actor, viewer.getUUID(), viewer.getId(), viewing, subject,
                     actor.getPosition(partial).add(point).add(0, 0.5, 0), partial, outcome);
@@ -148,6 +185,18 @@ public final class RiflemanRenderer extends PillagerRenderer {
 
     @Override public void render(Pillager actor, float yaw, float partial, PoseStack poses,
                                  MultiBufferSource buffers, int light) {
+        if (tracing()) {
+            var mc = Minecraft.getInstance();
+            var player = mc.player;
+            trace(actor, "ENTER", "viewer=" + (player == null ? -1 : player.getId())
+                    + " viewerTeam=" + (player == null || player.getTeam() == null ? "-" : player.getTeam().getName())
+                    + " team=" + (actor.getTeam() == null ? "-" : actor.getTeam().getName())
+                    + " nameVisible=" + actor.isCustomNameVisible() + " custom=" + actor.hasCustomName()
+                    + " show=" + actor.shouldShowName() + " invisible=" + (player != null && actor.isInvisibleTo(player))
+                    + " hideGui=" + mc.options.hideGui + " camera=" + (mc.getCameraEntity() == actor)
+                    + " attached=" + (actor.getAttachments().getNullable(EntityAttachment.NAME_TAG, 0,
+                            actor.getViewYRot(partial)) != null));
+        }
         var previous = model;
         var stride = previous == original && drawing == null ? selected(actor) : null;
         if (stride == null) {

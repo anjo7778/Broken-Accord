@@ -126,6 +126,46 @@ public final class HostedEnemyLabels implements AutoCloseable {
         serial++;
         frame = null;
         inWorld = rendered = false;
+        boundary("PRE");
+    }
+
+    // Temporary diagnostics only. Never open the sampling interval from a probe.
+    private void boundary(String stage) {
+        if (serial > 0 && serial <= 48) {
+            BrokenAccord.LOG.info("BA_CLIENT LABEL_CAMERA role={} serial={} stage={} inWorld={} rendered={} hideGui={}",
+                    role, serial, stage, inWorld, rendered, mc.options.hideGui);
+        }
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void hand(net.neoforged.neoforge.client.event.RenderHandEvent event) {
+        boundary("HAND_" + event.getHand());
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void hud(net.neoforged.neoforge.client.event.RenderGuiEvent.Pre event) {
+        boundary("GUI_PRE");
+    }
+
+    private void cameraTrace(RenderLevelStageEvent event) {
+        if (serial <= 0 || serial > 48 || mc.level == null || mc.player == null) return;
+        var camera = event.getCamera();
+        var s = frame == null ? null : frame.sample;
+        BrokenAccord.LOG.info("BA_CLIENT LABEL_CAMERA role={} serial={} stage=ENTITIES inWorld={} eye={} yaw={} pitch={} viewer={} viewerId={} firstPerson={} tick={}",
+                role, serial, inWorld, camera.getPosition(), camera.getYRot(), camera.getXRot(), mc.player.getUUID(),
+                mc.player.getId(), mc.options.getCameraType().isFirstPerson(), s == null ? -1 : s.tick());
+        if (s == null) return;
+        for (var expected : s.actors()) {
+            var entity = mc.level.getEntity(expected.id());
+            if (!(entity instanceof Pillager actor)) {
+                BrokenAccord.LOG.info("BA_CLIENT LABEL_CAMERA role={} serial={} missing={}", role, serial, expected);
+                continue;
+            }
+            var box = actor.getBoundingBox();
+            BrokenAccord.LOG.info("BA_CLIENT LABEL_CAMERA role={} serial={} expected={} actor={} uuid={} box={} inFrustum={} renderer={}",
+                    role, serial, expected, actor.getId(), actor.getUUID(), box, event.getFrustum().isVisible(box),
+                    mc.getEntityRenderDispatcher().getRenderer(actor).getClass().getName());
+        }
     }
 
     private boolean playable() {
@@ -144,9 +184,13 @@ public final class HostedEnemyLabels implements AutoCloseable {
             if (!returning && (sample == null || sample.pose() != requested || sample.life() != life)) return;
             frame = new LabelEvidence(mc, sample, serial);
             inWorld = true;
+            boundary("AFTER_SKY");
+        } else if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
+            cameraTrace(event);
         } else if (event.getStage() == RenderLevelStageEvent.Stage.AFTER_LEVEL && inWorld) {
             inWorld = false;
             rendered = true;
+            boundary("AFTER_LEVEL");
         }
     }
 
@@ -154,6 +198,10 @@ public final class HostedEnemyLabels implements AutoCloseable {
      * Pass VANILLA, DEPTH_ONLY or SUPPRESSED once per decision, including non-roster names. */
     public void label(Pillager actor, UUID viewer, int viewerId, Role viewing, Role subject,
                       Vec3 anchor, float partial, String outcome) {
+        if (serial > 0 && serial <= 48) {
+            BrokenAccord.LOG.info("BA_CLIENT LABEL_CAMERA role={} serial={} stage=CALLBACK actor={} uuid={} inWorld={} rendered={} closed={} failure={}",
+                    role, serial, actor.getId(), actor.getUUID(), inWorld, rendered, closed, failure != null);
+        }
         if (!inWorld || closed || failure != null) return;
         try {
             frame.record(actor, viewer, viewerId, viewing, subject, anchor, partial, outcome);
@@ -200,6 +248,7 @@ public final class HostedEnemyLabels implements AutoCloseable {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public void post(RenderFrameEvent.Post event) {
+        boundary("POST");
         if (closed || failure != null || requested == Pose.FINISH) return;
         try {
             if (mc.screen instanceof DeathScreen screen && requested == Pose.COMBAT && deathFrame == null) {
