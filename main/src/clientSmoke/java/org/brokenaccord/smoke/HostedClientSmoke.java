@@ -362,7 +362,8 @@ public final class HostedClientSmoke {
                 View view = read();
                 if (view == null) return;
                 require(view.stage() == Stage.SETUP && view.role() == Role.NONE && view.route().size() == 2
-                        && view.settings().equals(Settings.DEFAULT) && view.ragdoll() == expectedRagdoll(),
+                        && view.settings().equals(Settings.DEFAULT)
+                        && view.ragdoll() == (expectedRagdoll() || ModList.get().isLoaded("ragdollified")),
                         "Unexpected setup " + view);
                 require(!mc.player.isCreative() && !mc.player.isSpectator(), "Expected Survival");
                 if (MOVEMENT_MODE) {

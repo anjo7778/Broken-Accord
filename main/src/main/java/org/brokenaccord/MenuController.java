@@ -87,7 +87,9 @@ final class MenuController {
         boolean guns = active ? match.weapons.available() : ModList.get().isLoaded("tacz");
         return new View(revision, p.level().dimension().location().toString(), active ? Stage.ACTIVE : result == null ? Stage.SETUP : Stage.RESULT,
                 settings, route, role, guns ? "M4A1 / bow fallback" : "Bow and arrows",
-                guns ? "AK-47 / bow fallback" : "Bow and arrows", ModList.get().isLoaded("activeragdoll"),
+                guns ? "AK-47 / bow fallback" : "Bow and arrows",
+                // Setup reports installation only. Gameplay and diagnostics retain provider-specific checks.
+                ModList.get().isLoaded("activeragdoll") || ModList.get().isLoaded("ragdollified"),
                 p.isSpectator(), free, active && sameLevel ? objective(match, p) : null, result, disabled, blocked);
     }
 

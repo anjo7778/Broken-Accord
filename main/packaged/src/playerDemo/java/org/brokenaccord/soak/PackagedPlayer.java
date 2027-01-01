@@ -115,8 +115,12 @@ public final class PackagedPlayer {
                 phase = Phase.EFFECTS;
             }
             case EFFECTS -> {
-                if (ms >= 1200 && screen(mc, "BattleSetupScreen"))
+                if (ms >= 1200 && screen(mc, "BattleSetupScreen")) {
+                    View preview = org.brokenaccord.client.ui.BattleUi.shownView();
+                    if (preview == null) return;
+                    check(preview.stage() == Stage.SETUP && preview.ragdoll());
                     click(mc, "Choose side", Phase.DEPLOY, "setup");
+                }
             }
             case DEPLOY -> {
                 if (ms >= 750 && screen(mc, "BattleDeployScreen"))
@@ -258,8 +262,7 @@ public final class PackagedPlayer {
                 && level.getChunkSource().getGenerator() instanceof FlatLevelSource);
         View view = live();
         check(view.settings().equals(new Settings(8, 30, 120)) && view.route().size() == 2
-                // This menu bit identifies Gore, independently of a different loaded physics provider.
-                && view.ragdoll() == !provider && !view.spectatorCamera() && view.objective().sector() == 1);
+                && view.ragdoll() && !view.spectatorCamera() && view.objective().sector() == 1);
         check(gun(player.getMainHandItem()).equals("tacz:m4a1"));
         int nato = 0, edc = 0;
         for (var entity : level.getAllEntities()) {
