@@ -35,6 +35,7 @@ public final class PlayerLoadouts {
     }
 
     public static List<PlayerKit> choices(Role role) {
+        if (role != Role.NATO && QuickPlayClient.active()) return List.of();
         return PlayerKit.choices(role, rifles()).stream().filter(kit -> available(kit) == kit).toList();
     }
 

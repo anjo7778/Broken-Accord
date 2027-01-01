@@ -5,8 +5,10 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import org.brokenaccord.BattleMenu.Action;
+import org.brokenaccord.BattleMenu.Reinforcements;
 import org.brokenaccord.BattleMenu.Result;
 import org.brokenaccord.BattleMenu.Role;
+import org.brokenaccord.equipment.Faction;
 
 /** Only figures reported by the server. Replay and Next match both pass through deployment. */
 public final class BattleResultScreen extends BattleScreen {
@@ -46,12 +48,17 @@ public final class BattleResultScreen extends BattleScreen {
                     : BattleTheme.text("result.none", "No result is available."));
             return;
         }
+        Reinforcements forces = view().reinforcements();
         MutableComponent text = Component.empty();
         text.append(result.reason()).append("\n\n")
-                .append(BattleTheme.text("result.sectors", "Sectors taken by NATO: %s of %s", result.sectorsTaken(), result.sectors()))
+                .append(BattleTheme.text("result.sectors_by", "Sectors taken by %s: %s of %s",
+                        BattleDeployScreen.label(forces.attacker()), result.sectorsTaken(), result.sectors()))
+                .append("\n").append(BattleDeployScreen.counters(forces))
                 .append("\n").append(BattleTheme.text("result.time", "Battle time: %s", BattleTheme.clock(result.elapsedSeconds())))
                 .append("\n").append(BattleTheme.text("result.deaths", "Bot deaths: %s", result.botDeaths()))
                 .append("\n").append(BattleTheme.text("result.replacements", "Bot replacements: %s", result.replacements()));
+        if (BattleUi.quickPlay()) text.append("\n\n").append(BattleTheme.text("result.quick_next",
+                "Next match: you fight for %s again, with your saved weapon.", Faction.NATO.label));
         details.text(text);
     }
 

@@ -6,11 +6,11 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import org.brokenaccord.BattleMenu.Role;
 import org.brokenaccord.BattleMenu.View;
-import org.brokenaccord.PlayerKit;
 
 /** Large turning view of the player's real saved weapon for each side. Looking at one never changes the selected side. */
 final class BattleWeaponScreen extends BattleScreen {
     private Role shown;
+    /** Both are null in Quick Play, where only the player's own side exists. */
     private BattleButton nato;
     private BattleButton edc;
     private BattleTextBox details;
@@ -30,10 +30,15 @@ final class BattleWeaponScreen extends BattleScreen {
 
     @Override protected void layout() {
         int x = left + 8;
-        int column = column(right - left < 400 ? 36 : 28);
-        nato = button(x, contentTop, column, BattleTheme.role(Role.NATO), () -> look(Role.NATO)).mark(Role.NATO);
-        edc = button(x, contentTop + 23, column, BattleTheme.role(Role.EDC), () -> look(Role.EDC)).mark(Role.EDC);
-        stageLeft = x + column + 8;
+        if (BattleUi.quickPlay()) {
+            nato = edc = null;
+            stageLeft = x;
+        } else {
+            int column = column(right - left < 400 ? 36 : 28);
+            nato = button(x, contentTop, column, BattleTheme.role(Role.NATO), () -> look(Role.NATO)).mark(Role.NATO);
+            edc = button(x, contentTop + 23, column, BattleTheme.role(Role.EDC), () -> look(Role.EDC)).mark(Role.EDC);
+            stageLeft = x + column + 8;
+        }
         stageBottom = contentBottom - Math.max(46, (contentBottom - contentTop) * 26 / 100);
         model = addRenderableWidget(new BattleTurntable(stageLeft, contentTop + 18, right - 8 - stageLeft,
                 stageBottom - contentTop - 18, BattleTheme.text("weapon.view", "Weapon view"),
@@ -51,8 +56,10 @@ final class BattleWeaponScreen extends BattleScreen {
     }
 
     @Override protected void update() {
-        nato.selected(shown == Role.NATO);
-        edc.selected(shown == Role.EDC);
+        if (nato != null) {
+            nato.selected(shown == Role.NATO);
+            edc.selected(shown == Role.EDC);
+        }
         View view = view();
         model.visible = !BattlePreview.missing(shown);
         MutableComponent text = Component.empty();
@@ -64,10 +71,12 @@ final class BattleWeaponScreen extends BattleScreen {
             details.text(text.append(BattleTheme.text("weapon.none", "No weapon is reported for this side.")));
             return;
         }
+        if (!BattleLoadout.rifle(view.playerKits().get(shown))) {
+            details.text(text.append(BattleLoadout.noRifle()));
+            return;
+        }
         if (!model.visible) text.append(BattleDeployScreen.noModel()).append("\n");
         text.append(BattleTheme.text("weapon.yours", "Your saved weapon for %s. Change it in your loadout.", BattleTheme.role(shown)));
-        if (view.playerKits().get(shown) != PlayerKit.BOW)
-            text.append("\n").append(BattleTheme.text("deploy.fallback", "You get a bow if the rifle is unavailable."));
         text.append("\n").append(BattleTheme.text("weapon.no_stats",
                 "Damage, range and magazine size are not reported by the battle, so they are not shown."));
         details.text(text);

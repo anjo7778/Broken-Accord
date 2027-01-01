@@ -31,7 +31,7 @@ public final class PlayerKitStore {
     public Selection snapshot() { return saved; }
 
     private static PlayerKit parse(String id) {
-        if (id == null) return null;
+        if (id == null || "BOW".equals(id)) return null;
         try { return PlayerKit.valueOf(id); }
         catch (IllegalArgumentException ignored) { return null; }
     }

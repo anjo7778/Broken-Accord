@@ -39,10 +39,13 @@ public final class QuickPlayClient {
     private static Bound bound;
     private static Rotation rotation;
     private static Exiting exiting;
-    private static QuickPlayMaps previous;
 
     public static boolean active() {
         return bound != null && Minecraft.getInstance().getSingleplayerServer() == bound.server();
+    }
+
+    public static BattleMenu.Role homeFaction() {
+        return active() ? bound.session().map().homeFaction() : BattleMenu.Role.NONE;
     }
 
     public static String mapName() {
@@ -67,6 +70,8 @@ public final class QuickPlayClient {
         } else if (mc.level != null || mc.player != null || mc.getSingleplayerServer() != null) {
             return Component.literal("Return to Home before starting Quick Play.");
         }
+        // A fresh Play action starts a new rotation. Only Next Match carries the actual prior map.
+        var previous = next ? bound.session().map() : null;
         var map = QuickPlayMaps.choose(eligible, previous, ThreadLocalRandom.current());
         if (map.isEmpty()) return retry("empty", next);
         QuickPlaySession request;
@@ -220,7 +225,6 @@ public final class QuickPlayClient {
             return true;
         }
         bound = new Bound(loading.session(), joining);
-        previous = bound.session().map();
         cancelLoading();
         // The old world's HUD snapshot may still be retiring. Always open a fresh draft.
         mc.setScreen(BattleUi.setup(null));

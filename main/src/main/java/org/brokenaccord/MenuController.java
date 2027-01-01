@@ -13,6 +13,23 @@ final class MenuController {
     private UUID revision = UUID.randomUUID();
     private Settings settings = Settings.DEFAULT;
     private Result result;
+    private Reinforcements finalTickets;
+
+    Side home() {
+        return quickMap != null && quickMap.homeFaction() == Role.NATO ? Side.NATO : Side.EDC;
+    }
+
+    private static Reinforcements counters(Round round) {
+        return new Reinforcements(round.attacker() == Side.NATO ? Role.NATO : Role.EDC,
+                round.tickets(), round.sectorBonus(), round.overtimeSeconds());
+    }
+
+    private Reinforcements counters(Battle active) {
+        if (active != null) return counters(active.round);
+        if (result != null) return finalTickets;
+        return new Reinforcements(home() == Side.NATO ? Role.EDC : Role.NATO, settings.tickets(), 0, 0);
+    }
+    static final String QUICK_NATO = "Play Breakthrough assigns NATO. Choose Custom Games for other sides or spectating.";
     private QuickPlayMaps quickMap;
     private List<Sector> quickRoute = List.of();
 
@@ -30,10 +47,13 @@ final class MenuController {
 
     boolean quickPlay() { return quickMap != null; }
     List<Sector> quickRoute() { return quickRoute; }
+    boolean permits(Side side) { return !quickPlay() || side == Side.NATO; }
     boolean allowsStart(ServerPlayer player, int bots, int tickets, int seconds) {
         if (quickMap == null) return true;
         var server = player.serverLevel().getServer();
         return server.isSingleplayer() && !server.isPublished() && server.isSingleplayerOwner(player.getGameProfile())
+                && player.isAlive() && !player.isRemoved()
+                && player.gameMode.getGameModeForPlayer() == net.minecraft.world.level.GameType.SURVIVAL
                 && player.level() == server.overworld() && quickMap.rules().equals(new Settings(bots, tickets, seconds));
     }
 
@@ -43,10 +63,12 @@ final class MenuController {
         quickMap = null;
         quickRoute = List.of();
         result = null;
+        finalTickets = null;
         settings = Settings.DEFAULT;
         invalidate();
     }
     void started(int bots, int tickets, int seconds) {
+        finalTickets = null;
         settings = new Settings(bots, tickets, seconds);
         result = null;
         invalidate();
@@ -55,8 +77,9 @@ final class MenuController {
     void ended(Battle battle) {
         Round round = battle.round;
         Side winner = round.winner();
+        finalTickets = winner == null ? null : counters(round);
         result = winner == null ? null : new Result(winner == Side.NATO ? Role.NATO : Role.EDC, round.state(),
-                winner == Side.NATO ? round.sectors : round.index(), round.sectors,
+                winner == round.attacker() ? round.sectors : round.index(), round.sectors,
                 battle.elapsedSeconds(), battle.deaths, battle.replacements);
         invalidate();
     }
@@ -102,6 +125,11 @@ final class MenuController {
             disabled.put(Action.EDC, reason);
         }
         if (playing) disabled.put(Action.SPECTATE, "Leave your faction before watching.");
+        if (quickPlay()) {
+            disabled.put(Action.EDC, QUICK_NATO);
+            disabled.put(Action.SPECTATE, QUICK_NATO);
+            disabled.put(Action.LEAVE, "End the match or leave the world to exit Quick Play.");
+        }
         if (quickPlay() && result != null && !active) {
             for (Action action : List.of(Action.NATO, Action.EDC, Action.SPECTATE))
                 disabled.put(action, "Choose Next Match to load a fresh battlefield.");
@@ -121,10 +149,16 @@ final class MenuController {
         var requested = PlayerKitStore.local().snapshot().available(guns);
         var choices = new PlayerKit.Selection(PlayerGunPack.effective(requested.nato()),
                 PlayerGunPack.effective(requested.edc()));
+        if (ModList.get().isLoaded("tacz")) {
+            String missing = "No rifle available. Check your gun pack.";
+            if (choices.nato() == PlayerKit.BOW) disabled.putIfAbsent(Action.NATO, missing);
+            if (choices.edc() == PlayerKit.BOW) disabled.putIfAbsent(Action.EDC, missing);
+        }
         return new View(revision, p.level().dimension().location().toString(), active ? Stage.ACTIVE : result == null ? Stage.SETUP : Stage.RESULT,
                 settings, route, role, choices.nato().description(), choices.edc().description(),
                 ModList.get().isLoaded("activeragdoll"), p.isSpectator(), free,
-                active && sameLevel ? objective(match, p) : null, result, disabled, blocked, guns, choices);
+                active && sameLevel ? objective(match, p) : null, result, disabled, blocked, guns, choices,
+                counters(active ? match : null));
     }
 
     Reply handle(ServerPlayer p, View previous, Action action, Settings requested) {
@@ -133,6 +167,8 @@ final class MenuController {
         if (action == null || !live.matches(previous))
             return new Reply(false, live, "Battle, location or deployment conditions changed. Review the updated preview.");
         if (!live.allows(action)) return new Reply(false, live, live.reason(action));
+        if (quickPlay() && action == Action.NATO && !quickMap.rules().equals(requested))
+            return new Reply(false, live, "Quick Play uses this battlefield's automatic rules.");
 
         // The menu and HUD already show deployment and objective state. Keep the supply
         // message with the issued slot, without echoing every command acknowledgement.
@@ -155,7 +191,9 @@ final class MenuController {
                     if (start) game.stop();
                     accepted = false;
                     notice = "Deployment failed. Check the spawn area and try again.";
-                } else if (match.rifleman.pending(p.getUUID())) notice = "Deployed. Free two slots to collect your kit.";
+                } else if (match.rifleman.pending(p.getUUID())) notice = live.freeSlots() < 2
+                        ? "Deployed. Free two slots to collect your kit."
+                        : "Deployed. Check your kit and retry supply.";
             }
             case SPECTATE -> {
                 if (p.isSpectator()) {

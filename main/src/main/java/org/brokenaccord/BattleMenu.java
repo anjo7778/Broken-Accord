@@ -30,11 +30,32 @@ public final class BattleMenu {
     public record Result(Role winner, String reason, int sectorsTaken, int sectors,
                          int elapsedSeconds, int botDeaths, int replacements) {}
 
+    /** Finite tickets belong to the attack role. A defender has no numeric counter. */
+    public record Reinforcements(Role attacker, int tickets, int sectorBonus, int overtimeSeconds) {
+        public Reinforcements {
+            if ((attacker != Role.NATO && attacker != Role.EDC) || tickets < 0 || sectorBonus < 0
+                    || overtimeSeconds < 0 || (tickets == 0 && overtimeSeconds != 0))
+                throw new IllegalArgumentException("Invalid Breakthrough reinforcement state");
+        }
+        public Role defender() { return attacker == Role.NATO ? Role.EDC : Role.NATO; }
+        public boolean unlimited(Role faction) { return faction == defender(); }
+        public boolean overtime() { return overtimeSeconds > 0; }
+    }
+
     /** A different world, deployment, sector or plan invalidates the prior preview. */
     public record View(UUID revision, String dimension, Stage stage, Settings settings, List<Point> route, Role role,
                        String natoWeapon, String edcWeapon, boolean ragdoll, boolean spectatorCamera,
                        int freeSlots, Objective objective, Result result, Map<Action,String> reasons,
-                       String message, boolean rifleKits, PlayerKit.Selection playerKits) {
+                       String message, boolean rifleKits, PlayerKit.Selection playerKits,
+                       Reinforcements reinforcements) {
+        public View(UUID revision, String dimension, Stage stage, Settings settings, List<Point> route, Role role,
+                    String natoWeapon, String edcWeapon, boolean ragdoll, boolean spectatorCamera,
+                    int freeSlots, Objective objective, Result result, Map<Action,String> reasons, String message,
+                    boolean rifleKits, PlayerKit.Selection playerKits) {
+            this(revision, dimension, stage, settings, route, role, natoWeapon, edcWeapon, ragdoll,
+                    spectatorCamera, freeSlots, objective, result, reasons, message, rifleKits, playerKits,
+                    new Reinforcements(Role.NATO, objective == null ? settings.tickets() : objective.tickets(), 0, 0));
+        }
         /** Older callers report capability only and get the faction defaults. */
         public View(UUID revision, String dimension, Stage stage, Settings settings, List<Point> route, Role role,
                     String natoWeapon, String edcWeapon, boolean ragdoll, boolean spectatorCamera,
@@ -53,6 +74,7 @@ public final class BattleMenu {
                     spectatorCamera, freeSlots, objective, result, reasons, message, false);
         }
         public View {
+            Objects.requireNonNull(reinforcements);
             playerKits = Objects.requireNonNull(playerKits).available(rifleKits);
             route = List.copyOf(route);
             reasons = Map.copyOf(reasons);
@@ -61,6 +83,7 @@ public final class BattleMenu {
             return ready() && previous != null && revision.equals(previous.revision())
                     && dimension.equals(previous.dimension()) && stage == previous.stage() && role == previous.role()
                     && route.equals(previous.route()) && spectatorCamera == previous.spectatorCamera()
+                    && reinforcements.attacker() == previous.reinforcements().attacker()
                     && rifleKits == previous.rifleKits() && playerKits.equals(previous.playerKits())
                     && (freeSlots >= 2) == (previous.freeSlots() >= 2);
         }

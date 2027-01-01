@@ -13,8 +13,8 @@ public enum PlayerKit {
     AK12("AK-12", "ak12", "545x39"),
     BOW("Bow", "", "");
 
-    private static final List<PlayerKit> NATO_KITS = List.of(M4A1, MK18, HK416D, BOW);
-    private static final List<PlayerKit> EDC_KITS = List.of(AK47, AK74M, AK12, BOW);
+    private static final List<PlayerKit> NATO_KITS = List.of(M4A1, MK18, HK416D);
+    private static final List<PlayerKit> EDC_KITS = List.of(AK47, AK74M, AK12);
     private final String label;
     final String gunPath, ammoPath;
 
@@ -24,16 +24,17 @@ public enum PlayerKit {
         this.ammoPath = ammoPath;
     }
     public String label() { return label; }
-    String description() { return this == BOW ? "Bow and arrows" : label + " / bow fallback"; }
+    String description() { return this == BOW ? "No rifle available" : label; }
 
     public static List<PlayerKit> choices(Role role, boolean rifles) {
         if (role != Role.NATO && role != Role.EDC) return List.of();
-        if (!rifles) return List.of(BOW);
+        if (!rifles) return List.of();
         return role == Role.NATO ? NATO_KITS : EDC_KITS;
     }
 
     /** Null means no combat role. A broken preference never unlocks another faction's rifle. */
     public static PlayerKit resolve(Role role, PlayerKit requested, boolean rifles) {
+        if (!rifles && (role == Role.NATO || role == Role.EDC)) return BOW;
         var allowed = choices(role, rifles);
         if (allowed.isEmpty()) return null;
         return requested != null && allowed.contains(requested) ? requested : allowed.getFirst();
@@ -41,8 +42,8 @@ public enum PlayerKit {
 
     public record Selection(PlayerKit nato, PlayerKit edc) {
         public Selection {
-            nato = resolve(Role.NATO, nato, true);
-            edc = resolve(Role.EDC, edc, true);
+            if (nato != BOW) nato = resolve(Role.NATO, nato, true);
+            if (edc != BOW) edc = resolve(Role.EDC, edc, true);
         }
 
         public PlayerKit get(Role role) {

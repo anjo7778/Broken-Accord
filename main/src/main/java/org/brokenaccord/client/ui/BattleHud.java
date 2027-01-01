@@ -10,6 +10,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import org.brokenaccord.BattleMenu.Action;
 import org.brokenaccord.BattleMenu.Objective;
+import org.brokenaccord.BattleMenu.Reinforcements;
 import org.brokenaccord.BattleMenu.Role;
 import org.brokenaccord.BattleMenu.Stage;
 import org.brokenaccord.BattleMenu.View;
@@ -136,29 +137,36 @@ final class BattleHud {
 
     private static int panel(GuiGraphics g, Font font, View view, int x, int y, int width) {
         Objective objective = view.objective();
+        Reinforcements forces = view.reinforcements();
         int right = x + width;
-        int bottom = y + 56;
+        int height = 68;
+        int bottom = y + height;
         long now = Util.getMillis();
         boolean moved = now < sectorUntil;
         boolean contested = objective.state() != null && objective.state().toLowerCase(Locale.ROOT).contains("contest");
         g.fill(x, y, right, bottom, BattleTheme.PANEL);
-        if (moved) g.renderOutline(x, y, width, 56, BattleTheme.AMBER);
+        if (moved) g.renderOutline(x, y, width, height, BattleTheme.AMBER);
 
         BattleTheme.mark(g, view.role(), x + 5, y + 4);
-        row(g, font, BattleTheme.role(view.role()), Component.literal(BattleTheme.clock(objective.seconds())),
-                x + 20, right - 5, y + 5, BattleTheme.color(view.role()));
+        // The sector clock stands at zero during overtime, so the labeled overtime seconds take its place.
+        boolean overtime = forces.overtime();
+        Component time = overtime ? BattleTheme.text("hud.overtime", "Overtime %s", forces.overtimeSeconds())
+                : Component.literal(BattleTheme.clock(objective.seconds()));
+        row(g, font, task(font, view.role(), forces, right - 5 - font.width(time) - 6 - (x + 20)), time,
+                x + 20, right - 5, y + 5, BattleTheme.color(view.role()), overtime ? BattleTheme.AMBER : BattleTheme.TEXT);
         Component name = BattleTheme.sector(objective.sector(), objective.count());
         row(g, font, moved ? BattleTheme.text("hud.next", "New objective: %s", name)
                         : BattleTheme.text("hud.sector", "%s %s/%s", name, objective.sector(), objective.count()),
-                BattleTheme.text("hud.tickets", "Tickets %s", objective.tickets()),
-                x + 5, right - 5, y + 17, moved ? BattleTheme.AMBER : BattleTheme.TEXT);
+                Component.empty(), x + 5, right - 5, y + 17, moved ? BattleTheme.AMBER : BattleTheme.TEXT, BattleTheme.TEXT);
+        forces(g, font, forces, view.role(), x + 5, right - 5, y + 29);
 
         int barLeft = x + 5;
         int barRight = right - 5;
-        int barTop = y + 30;
+        int barTop = y + 42;
         g.fill(barLeft, barTop, barRight, barTop + 6, 0xFF0D0F10);
         int filled = barLeft + (int) Math.round((barRight - barLeft) * fraction(objective));
-        g.fill(barLeft, barTop, filled, barTop + 6, BattleTheme.BLUE);
+        // Progress is always the attackers' hold on the sector.
+        g.fill(barLeft, barTop, filled, barTop + 6, BattleTheme.color(forces.attacker()));
         if (contested) {
             // Stripes carry the meaning without relying on color or movement.
             for (int stripe = barLeft + 2; stripe < barRight; stripe += 6)
@@ -170,18 +178,62 @@ final class BattleHud {
         boolean kit = view.allows(Action.SUPPLY);
         Component state = kit ? BattleTheme.text("hud.kit", "Kit ready: press %s", BattleUi.MENU_KEY.getTranslatedKeyMessage())
                 : Component.literal(objective.state() == null ? "" : objective.state());
-        row(g, font, state, direction(objective), x + 5, right - 5, y + 42, kit || contested ? BattleTheme.AMBER : BattleTheme.TEXT);
+        row(g, font, state, direction(objective), x + 5, right - 5, y + 54,
+                kit || contested ? BattleTheme.AMBER : BattleTheme.TEXT, BattleTheme.TEXT);
         return bottom + 3;
     }
 
+    private static String label(Role faction) { return BattleLoadout.faction(faction).label; }
+
+    /**
+     * What the player's side does in this round. When room is short only the faction's name is dropped, because its
+     * mark and color still stand beside the word. Observers read who attacks.
+     */
+    private static Component task(Font font, Role role, Reinforcements forces, int room) {
+        boolean watching = role != Role.NATO && role != Role.EDC;
+        boolean attacks = watching || role == forces.attacker();
+        String faction = label(watching ? forces.attacker() : role);
+        Component full = attacks ? BattleTheme.text("round.attacks", "%s attacks", faction)
+                : BattleTheme.text("round.defends", "%s defends", faction);
+        if (watching) {
+            Component labeled = Component.empty().append(BattleTheme.role(role)).append(": ").append(full);
+            return font.width(labeled) <= room ? labeled : full;
+        }
+        return font.width(full) <= room ? full
+                : attacks ? BattleTheme.text("round.attack", "Attack") : BattleTheme.text("round.defend", "Defend");
+    }
+
+    /** Attackers' tickets on the left, defenders on the right, and a line under the player's own side. */
+    private static void forces(GuiGraphics g, Font font, Reinforcements forces, Role own, int left, int right, int y) {
+        Role attacker = forces.attacker();
+        Role defender = forces.defender();
+        String attack = label(attacker) + " " + forces.tickets();
+        int attackEnd = left + font.width(attack);
+        g.drawString(font, attack, left, y, BattleTheme.color(attacker), false);
+        if (own == attacker) g.fill(left, y + 9, attackEnd - 1, y + 10, BattleTheme.color(attacker));
+        if (forces.sectorBonus() > 0) {
+            String bonus = "+" + forces.sectorBonus();
+            g.drawString(font, bonus, attackEnd + 4, y, BattleTheme.AMBER, false);
+            attackEnd += 4 + font.width(bonus);
+        }
+
+        Component defend = Component.literal(label(defender) + " ").append(BattleTheme.text("round.unlimited", "Unlimited"));
+        if (font.width(defend) > right - attackEnd - 6)
+            defend = Component.literal(label(defender) + " ").append(BattleTheme.text("round.unlimited_short", "\u221E"));
+        int defendLeft = right - font.width(defend);
+        g.drawString(font, defend, defendLeft, y, BattleTheme.color(defender), false);
+        if (own == defender) g.fill(defendLeft, y + 9, right - 1, y + 10, BattleTheme.color(defender));
+    }
+
     /** The right value always fits. The left label is shortened when space runs out. */
-    private static void row(GuiGraphics g, Font font, Component start, Component end, int left, int right, int y, int color) {
+    private static void row(GuiGraphics g, Font font, Component start, Component end, int left, int right, int y,
+                            int color, int endColor) {
         int endWidth = font.width(end);
         int room = Math.max(0, right - endWidth - 6 - left);
         String label = start.getString();
         if (font.width(label) > room)
             label = font.plainSubstrByWidth(label, Math.max(0, room - font.width("..."))) + "...";
         g.drawString(font, label, left, y, color, false);
-        g.drawString(font, end, right - endWidth, y, BattleTheme.TEXT, false);
+        g.drawString(font, end, right - endWidth, y, endColor, false);
     }
 }

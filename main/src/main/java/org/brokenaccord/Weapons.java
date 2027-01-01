@@ -79,12 +79,12 @@ public final class Weapons {
     /** Never use client input as a gun or ammunition ID, or disable the bots for a missing player rifle. */
     Kit playerKit(Side side, PlayerKit requested) {
         BattleMenu.Role role = side == Side.NATO ? BattleMenu.Role.NATO : BattleMenu.Role.EDC;
-        PlayerKit choice = PlayerKit.resolve(role, requested, available());
-        if (choice == PlayerKit.BOW || !PlayerGunPack.supports(choice)) return bowKit();
+        PlayerKit choice = PlayerGunPack.effective(PlayerKit.resolve(role, requested, available()));
+        if (choice == PlayerKit.BOW) return bowKit();
         try {
             return buildRifle(choice);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            BrokenAccord.LOG.warn("Could not build player weapon {}, using bow", choice, error);
+            BrokenAccord.LOG.warn("Could not build player weapon {}", choice, error);
             return bowKit();
         }
     }
@@ -100,8 +100,10 @@ public final class Weapons {
                 || (role != BattleMenu.Role.NATO && role != BattleMenu.Role.EDC)) return ItemStack.EMPTY;
         Side side = role == BattleMenu.Role.NATO ? Side.NATO : Side.EDC;
         PlayerKit selection = view.playerKits().get(role);
-        Kit display = selection == PlayerKit.BOW ? bowKit() : new Weapons(registries).playerKit(side, selection);
-        return display.weapon().copy();
+        if (selection == null || !PlayerKit.choices(role, view.rifleKits()).contains(selection))
+            return ItemStack.EMPTY;
+        Kit display = new Weapons(registries).playerKit(side, selection);
+        return display.issued() == selection ? display.weapon().copy() : ItemStack.EMPTY;
     }
 
     private ResourceLocation id(String path) { return ResourceLocation.fromNamespaceAndPath("tacz", path); }
@@ -164,6 +166,7 @@ public final class Weapons {
         BrokenAccord.LOG.warn("TaCZ unavailable, falling back to bows", error);
     }
     boolean available() { return ready; }
+    boolean requiresRifle() { return taczLoaded; }
     String status() {
         return "TaCZ=" + ready + " rifleShots=" + shots + " arrows=" + arrows
                 + " waits=" + waits + " resupplies=" + resupplies + " soldierFallbacks=" + fallbacks

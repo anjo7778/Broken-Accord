@@ -3,23 +3,10 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && -n "${RUNNER_TEMP:-}" ]]
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_REPOSITORY:-}" == anjo7778/Broken-Accord ]]
-[[ "${GITHUB_REF:-}" == refs/heads/test/client-menu-v05-* && "${GITHUB_EVENT_NAME:-}" == push ]]
+[[ "${GITHUB_REF:-}" == refs/heads/test/client-menus-v05-c2ce3fa-nato1 && "${GITHUB_EVENT_NAME:-}" == push ]]
 [[ $# == 1 && -z "${BA_LOADOUT_BOW+x}" && -z "${BA_LOADOUT_RIFLE+x}" ]]
 export BA_QUICK_ONLY=true
 variant=${1:?expected standalone or mods}
-if [[ "$variant" == mods ]]; then
-  case "$GITHUB_REF" in
-    *-rifle-mk18)   export BA_LOADOUT_RIFLE=MK18;   side=NATO; gun=tacz:mk18; rounds=tacz:556x45 ;;
-    *-rifle-hk416d) export BA_LOADOUT_RIFLE=HK416D; side=NATO; gun=tacz:hk416d; rounds=tacz:556x45 ;;
-    *-rifle-ak74m)  export BA_LOADOUT_RIFLE=AK74M;  side=EDC;  gun=tacz:ak74m; rounds=tacz:545x39 ;;
-    *-rifle-ak12)   export BA_LOADOUT_RIFLE=AK12;   side=EDC;  gun=tacz:ak12; rounds=tacz:545x39 ;;
-    *-edc-quick1)   export BA_LOADOUT_BOW=EDC ;;
-    *) exit 2 ;;
-  esac
-fi
-if [[ -n "${BA_LOADOUT_BOW+x}" ]]; then
-  [[ "$variant" == mods && ( "$BA_LOADOUT_BOW" == NATO || "$BA_LOADOUT_BOW" == EDC ) ]] || exit 2
-fi
 args=()
 case "$variant" in
   standalone) compat=false ;;
@@ -77,51 +64,50 @@ if grep -Eq 'BA_CLIENT (FAIL |PASS |WALK PASS |RAGDOLL |PLAYER begin |SUMMARY )'
 [[ $(grep -Fc "BA_CLIENT QUICK_ONLY custom=1 deployment=none stopped=true" "$output/steps.log") == 1 ]]
 [[ $(grep -Fc "BA_CLIENT QUICK_ONLY PASS compat=$compat ordinary=false" "$output/steps.log") == 1 ]]
 [[ $(grep -Fc 'BA_CLIENT QUICK empty=blocked customSaves=1' "$output/steps.log") == 1 ]]
+trace="$output/steps.log"
+for action in NATO EDC SPECTATE LEAVE; do
+  [[ $(grep -Fc "BA_CLIENT QUICK denied=$action unchanged=true" "$trace") == 1 ]]
+done
+[[ $(grep -Fc 'BA_CLIENT QUICK empty=blocked ' "$trace") == 1 ]]
+[[ $(grep -Fc 'BA_CLIENT QUICK direct=0 input=enter' "$trace") == 1 ]]
+for input in enter mouse; do
+  [[ $(grep -Fc "BA_CLIENT QUICK repeat=$input blocked=true" "$trace") == 1 ]]
+done
+pages=(enter mouse escapepreview backpreview)
+cycles=(1)
+if [[ "$variant" == mods ]]; then
+  pages+=(firstpreview firstconfirm firsthud result nextpreview nextconfirm nexthud death rejoined freshpreview freshconfirm freshhud)
+  cycles+=(2 4)
+  [[ $(grep -Fc 'BA_CLIENT QUICK PASS maps=1 worlds=5 cancel=2 writes=3 results=1 stops=2 frames=16 priorLevelData=unchanged' "$trace") == 1 ]]
+  [[ $(grep -Fc 'BA_CLIENT QUICK preview=' "$trace") == 5 ]]
+  [[ $(grep -Fc 'BA_CLIENT QUICK direct=' "$trace") == 4 ]]
+  [[ $(grep -Fc 'BA_CLIENT QUICK emptyNext=blocked ' "$trace") == 1 ]]
+  [[ $(grep -Fc 'BA_CLIENT QUICK active=' "$trace") == 3 ]]
+  [[ $(grep -Fc 'BA_CLIENT QUICK active=NATO kit=tacz:hk416d pendingEscape=blocked slots=2 tickets=300 seconds=120 defender=EDC unlimited=true' "$trace") == 3 ]]
+  [[ $(grep -Fc 'BA_CLIENT QUICK finished=NATO ' "$trace") == 3 ]]
+  [[ $(grep -Fc 'BA_CLIENT LOADOUT ' "$trace") == 3 ]]
+  for cycle in 2 3 4; do
+    [[ $(grep -Ec "BA_CLIENT LOADOUT rifle=HK416D role=NATO cycle=$cycle issued=tacz:hk416d magazine=29 chamber=1 reserve=tacz:556x45 count=30 client=true server=true natoM4=[1-8] edcAK=[1-8][[:space:]]*$" "$trace") == 1 ]]
+  done
+  [[ $(grep -Ec 'BA_CLIENT QUICK replacement=NATO gun=tacz:hk416d tickets=[0-9]+ client=true server=true[[:space:]]*$' "$trace") == 1 ]]
+  java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts \
+    "$output/access-1280x720-g2-loadoutdraft.png" "$output/access-1280x720-g2-loadoutsaved.png"
+  expected_frames=18
+else
+  [[ $(grep -Fc 'BA_CLIENT QUICK EMPTY PASS worlds=2 cancel=2 writes=0 frames=4 priorLevelData=unchanged' "$trace") == 1 ]]
+  [[ $(grep -Fc 'BA_CLIENT QUICK preview=' "$trace") == 2 ]]
+  [[ $(grep -Fc 'BA_CLIENT QUICK direct=' "$trace") == 2 ]]
+  if grep -Eq 'BA_CLIENT (QUICK active=|LOADOUT )' "$trace"; then exit 1; fi
+  expected_frames=4
+fi
+for cycle in "${cycles[@]}"; do
+  [[ $(grep -Fc "BA_CLIENT QUICK direct=$cycle input=mouse" "$trace") == 1 ]]
+done
 quick=()
-for page in enter mouse escapepreview backpreview watchpreview watchconfirm watchhud result natopreview natoconfirm natohud edcpreview edcconfirm edchud; do
+for page in "${pages[@]}"; do
   quick+=("$output/access-1280x720-g2-quick$page.png")
 done
 for frame in "${quick[@]}"; do [[ -s "$frame" ]] || exit 1; done
-[[ $(grep -Fc 'BA_CLIENT QUICK PASS maps=1 worlds=5 cancel=2 writes=3 results=1 stops=2 frames=14 priorLevelData=unchanged' "$output/steps.log") == 1 ]]
-[[ $(grep -Fc 'BA_CLIENT QUICK empty=blocked ' "$output/steps.log") == 1 ]]
-[[ $(grep -Fc 'BA_CLIENT QUICK preview=' "$output/steps.log") == 5 ]]
-[[ $(grep -Fc 'BA_CLIENT QUICK direct=' "$output/steps.log") == 4 ]] || exit 1
-[[ $(grep -Fc 'BA_CLIENT QUICK direct=0 input=enter' "$output/steps.log") == 1 ]] || exit 1
-[[ $(grep -Fc 'BA_CLIENT QUICK emptyNext=blocked ' "$output/steps.log") == 1 ]] || exit 1
-for input in enter mouse; do
-  [[ $(grep -Fc "BA_CLIENT QUICK repeat=$input blocked=true" "$output/steps.log") == 1 ]] || exit 1
-done
-for cycle in 1 2 4; do
-  [[ $(grep -Fc "BA_CLIENT QUICK direct=$cycle input=mouse" "$output/steps.log") == 1 ]] || exit 1
-done
-for role in SPECTATE NATO EDC; do
-  [[ $(grep -Fc "BA_CLIENT QUICK active=$role " "$output/steps.log") == 1 ]]
-  [[ $(grep -Fc "BA_CLIENT QUICK finished=$role " "$output/steps.log") == 1 ]]
-done
-[[ $(grep -Fc 'pendingEscape=blocked' "$output/steps.log") == 3 ]]
-echo "::group::Focused Quick Play"
 java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts "${quick[@]}"
-echo "::endgroup::"
-expected_frames=14
-if [[ -n "${BA_LOADOUT_BOW:-}" ]]; then
-  [[ $(grep -Ec "BA_CLIENT LOADOUT bow=$BA_LOADOUT_BOW cancel=true resetEscape=true staleRejected=true issued=bow arrows=32 natoM4=[1-8] edcAK=[1-8][[:space:]]*$" "$output/steps.log") == 1 ]] ||
-    { echo "::error::Missing intentional bow with concurrent riflemen"; exit 1; }
-  [[ $(grep -Fc "BA_CLIENT QUICK active=$BA_LOADOUT_BOW kit=bow " "$output/steps.log") == 1 ]]
-elif [[ -n "${BA_LOADOUT_RIFLE:-}" ]]; then
-  [[ $(grep -Ec "BA_CLIENT LOADOUT rifle=$BA_LOADOUT_RIFLE role=$side cancel=true resetEscape=true staleRejected=true issued=$gun magazine=29 chamber=1 reserve=$rounds count=30 client=true server=true natoM4=[1-8] edcAK=[1-8][[:space:]]*$" "$output/steps.log") == 1 ]] ||
-    { echo "::error::Missing selected rifle or matching automatic reserve"; exit 1; }
-  [[ $(grep -Fc "BA_CLIENT QUICK active=$side kit=$gun " "$output/steps.log") == 1 ]]
-  if [[ "$side" == NATO ]]; then
-    [[ $(grep -Fc "BA_CLIENT QUICK active=EDC kit=tacz:ak47 " "$output/steps.log") == 1 ]]
-  else
-    [[ $(grep -Fc "BA_CLIENT QUICK active=NATO kit=tacz:m4a1 " "$output/steps.log") == 1 ]]
-  fi
-fi
-if [[ "$variant" == mods ]]; then
-  [[ $(grep -Fc 'BA_CLIENT LOADOUT ' "$output/steps.log") == 1 ]]
-  java -Djava.awt.headless=true main/src/clientSmoke/java/org/brokenaccord/smoke/FrameReview.java --partial-layouts \
-    "$output/access-1280x720-g2-loadoutdraft.png" "$output/access-1280x720-g2-loadoutsaved.png"
-  expected_frames=$((expected_frames + 2))
-fi
 [[ ${#frames[@]} == "$expected_frames" ]] || { echo "::error::Unexpected frame count for $variant"; exit 1; }
 echo "Focused Quick Play $variant completed with ${#frames[@]} frames. Ordinary smoke separate." >> "$GITHUB_STEP_SUMMARY"

@@ -91,11 +91,46 @@ final class Battle {
         Slot(Side side, int number) { this.side = side; this.number = number; }
     }
 
+    // Quick Play reconciles the final state after all death-event listeners have run.
+    private record Loss(Side side, boolean combat) {}
+    private final Map<LivingEntity, Loss> pendingLosses = new IdentityHashMap<>();
+    private final Set<Soldier> counted = Collections.newSetFromMap(new IdentityHashMap<>());
+    private java.lang.ref.WeakReference<ServerPlayer> lastDeath = new java.lang.ref.WeakReference<>(null);
+    final boolean quick;
+
+    void observeLoss(LivingEntity actor, Side side, boolean combat) {
+        if (!closed && round.winner() == null && side != null)
+            pendingLosses.putIfAbsent(actor, new Loss(side, combat));
+    }
+
+    private void settleLosses() {
+        for (var entry : pendingLosses.entrySet()) {
+            var actor = entry.getKey();
+            if (!actor.isDeadOrDying() || actor.isAlive()) continue;
+            if (actor instanceof Soldier bot) {
+                if (!counted.add(bot)) continue;
+                deaths++;
+            } else if (actor instanceof ServerPlayer player) {
+                if (lastDeath.refersTo(player)) continue;
+                lastDeath = new java.lang.ref.WeakReference<>(player);
+                playerDeaths++;
+                if (entry.getValue().combat()) playerCombatDeaths++;
+            } else continue;
+            round.death(entry.getValue().side());
+        }
+        pendingLosses.clear();
+    }
+
     Battle(ServerLevel level, List<Sector> sectors, int bots, int tickets, int seconds) {
+        this(level, sectors, bots, tickets, seconds, Side.EDC, false);
+    }
+
+    Battle(ServerLevel level, List<Sector> sectors, int bots, int tickets, int seconds, Side home, boolean quick) {
+        this.quick = quick;
         this.level = level;
         weapons = new Weapons(level.registryAccess());
         this.sectors = List.copyOf(sectors);
-        round = new Round(sectors.size(), tickets, seconds);
+        round = new Round(sectors.size(), tickets, seconds, home, quick);
         targeting = new Targeting(level);
         for (int i = 0; i < bots; i++) for (Side side : Side.values()) slots.add(new Slot(side, i));
         hold();
@@ -165,6 +200,8 @@ final class Battle {
     }
 
     private void release() {
+        pendingLosses.clear();
+        counted.clear();
         if (SoldierRoster.ENABLED) SoldierRoster.clear(matchId);
         for (Slot slot : slots) {
             if (slot.soldier != null && slot.soldier.isAlive()) {
@@ -196,7 +233,7 @@ final class Battle {
     }
 
     void spectate(ServerPlayer player) {
-        if (!player.isSpectator() || player.level() != level) return;
+        if (!player.isSpectator() || player.level() != level || BrokenAccord.menu().quickPlay()) return;
         leave(player.getUUID());
         following = player.getUUID();
         watchers.add(following);
@@ -225,7 +262,7 @@ final class Battle {
         var direction = front().forward();
         var offset = player.position().subtract(Vec3.atBottomCenterOf(front().center()));
         double projected = offset.x * direction.getStepX() + offset.z * direction.getStepZ();
-        int expected = (side == Side.NATO ? -1 : 1) * (front().radius() + 7);
+        int expected = (side == round.attacker() ? -1 : 1) * (front().radius() + 7);
         BrokenAccord.LOG.info("BA_CLIENT RESPAWN phase={} role={} attached={} sameLevel={} facing={} projected={} expected={} deploy={}",
                 phase, side, player.connection != null && player.connection.player == player, player.level() == level,
                 direction.getName(), projected, expected, outcome);
@@ -237,9 +274,10 @@ final class Battle {
 
     boolean deploy(ServerPlayer player) {
         Side side = team(player);
-        if (side == null || !player.isAlive() || player.isSpectator() || player.level() != level
+        if (side == null || !BrokenAccord.menu().permits(side)
+                || !player.isAlive() || player.isSpectator() || player.level() != level
                 || rifleman.arriving(player.getUUID()) || player.connection == null || player.connection.player != player) return false;
-        Vec3 pos = front().spawnOwner(level, side, slots.size() / 2, activity);
+        Vec3 pos = front().spawnOwner(level, side == round.attacker(), slots.size() / 2, activity);
         if (pos == null) return false;
         Vec3 aim = Vec3.atBottomCenterOf(front().center()).subtract(pos);
         float yaw = (float)Math.toDegrees(Math.atan2(-aim.x, aim.z));
@@ -252,7 +290,8 @@ final class Battle {
     Supply supply(ServerPlayer player, boolean override) {
         UUID id = player.getUUID();
         Side side = team(player);
-        if (side == null || player.level() != level || player.isSpectator() || player.isCreative() || !player.isAlive())
+        if (side == null || !BrokenAccord.menu().permits(side) || override && BrokenAccord.menu().quickPlay()
+                || player.level() != level || player.isSpectator() || player.isCreative() || !player.isAlive())
             return new Supply(false, "Join in Survival or Adventure in the battle dimension.");
         if (rifleman.arriving(id)) return new Supply(false, BattleMenu.RESPAWN_PENDING);
         if (!override && !rifleman.pending(id)) return new Supply(false, "No pending rifleman kit.");
@@ -262,6 +301,8 @@ final class Battle {
         Rifleman.Slots slots = Rifleman.slots(inventory.selected, empty);
         if (slots == null) return new Supply(false, "Free two inventory slots, then use " + (override ? "/ba kit." : "/ba supply."));
         Weapons.Kit kit = override ? weapons.kit(side) : weapons.playerKit(side, rifleman.selected(id));
+        if (weapons.requiresRifle() && !kit.rifle())
+            return new Supply(false, "Rifle unavailable. Check your gun pack and retry supply. No items changed.");
         if (kit.supply().getCount() > kit.supply().getMaxStackSize())
             return new Supply(false, "The ammo stack exceeds the installed pack limit. No items changed.");
         inventory.setItem(slots.weapon(), kit.weapon());
@@ -276,7 +317,7 @@ final class Battle {
     }
 
     private void spawn(Slot slot) {
-        Vec3 point = front().spawnBot(level, slot.side, slot.number, slots.size() / 2, activity);
+        Vec3 point = front().spawnBot(level, slot.side == round.attacker(), slot.number, slots.size() / 2, activity);
         slot.casualty = false;
         slot.retry = true;
         slot.due = ticks + 40;
@@ -318,12 +359,12 @@ final class Battle {
             Soldier bot = slot.soldier;
             if (bot != null && !bot.isAlive()) {
                 slot.casualty = bot.isDeadOrDying();
-                if (slot.casualty) {
+                if (slot.casualty && !counted.remove(bot)) {
                     round.death(slot.side);
                     deaths++;
                 }
                 slot.soldier = null;
-                slot.due = ticks + (slot.side == Side.NATO ? 80 : 140);
+                slot.due = ticks + (slot.side == round.attacker() ? 80 : 140);
             }
             if (slot.soldier == null && ticks >= slot.due && round.winner() == null) spawn(slot);
             if (slot.soldier != null && slot.soldier.isAlive()) {
@@ -464,6 +505,13 @@ final class Battle {
 
     void tick() {
         if (closed) return;
+        if (quick && !pendingLosses.isEmpty()) {
+            settleLosses();
+            if (round.winner() != null) {
+                close(round.status());
+                return;
+            }
+        }
         if (traceRespawnId != null && level.getServer().getTickCount() != traceRespawnTick) {
             ServerPlayer current = level.getServer().getPlayerList().getPlayer(traceRespawnId);
             traceRespawnId = null;

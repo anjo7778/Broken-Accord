@@ -12,9 +12,9 @@ final class PlayerKitTest {
     @TempDir Path directory;
 
     @Test void defaultRiflesAndBowFallbackAreFactionBound() {
-        assertEquals(List.of(PlayerKit.M4A1, PlayerKit.MK18, PlayerKit.HK416D, PlayerKit.BOW),
+        assertEquals(List.of(PlayerKit.M4A1, PlayerKit.MK18, PlayerKit.HK416D),
                 PlayerKit.choices(Role.NATO, true));
-        assertEquals(List.of(PlayerKit.AK47, PlayerKit.AK74M, PlayerKit.AK12, PlayerKit.BOW),
+        assertEquals(List.of(PlayerKit.AK47, PlayerKit.AK74M, PlayerKit.AK12),
                 PlayerKit.choices(Role.EDC, true));
         for (var role : List.of(Role.NONE, Role.SPECTATE)) {
             assertTrue(PlayerKit.choices(role, true).isEmpty());
@@ -34,7 +34,7 @@ final class PlayerKitTest {
         var store = new PlayerKitStore(file);
         for (var role : List.of(Role.NATO, Role.EDC)) {
             var other = role == Role.NATO ? Role.EDC : Role.NATO;
-            assertEquals(List.of(PlayerKit.BOW), PlayerKit.choices(role, false));
+            assertTrue(PlayerKit.choices(role, false).isEmpty());
             for (var pick : PlayerKit.choices(role, true)) {
                 PlayerKit unchanged = store.snapshot().get(other);
                 assertTrue(store.save(role, pick));
@@ -67,12 +67,17 @@ final class PlayerKitTest {
         assertFalse(store.save(Role.NATO, PlayerKit.AK47));
         assertFalse(store.save(Role.EDC, null));
         assertFalse(Files.exists(file));
-        assertTrue(store.save(Role.NATO, PlayerKit.BOW));
+        assertFalse(store.save(Role.NATO, PlayerKit.BOW));
+        assertFalse(store.save(Role.EDC, PlayerKit.BOW));
+        Files.writeString(file, "NATO=BOW\nEDC=BOW\n");
+        assertEquals(new PlayerKit.Selection(PlayerKit.M4A1, PlayerKit.AK47), new PlayerKitStore(file).snapshot());
+        assertEquals("NATO=BOW\nEDC=BOW\n", Files.readString(file));
+        assertTrue(store.save(Role.NATO, PlayerKit.MK18));
         var again = new PlayerKitStore(file);
-        assertEquals(new PlayerKit.Selection(PlayerKit.BOW, PlayerKit.AK47), again.snapshot());
-        assertTrue(again.save(Role.EDC, PlayerKit.BOW));
+        assertEquals(new PlayerKit.Selection(PlayerKit.MK18, PlayerKit.AK47), again.snapshot());
+        assertTrue(again.save(Role.EDC, PlayerKit.AK12));
         assertTrue(again.save(Role.NATO, PlayerKit.M4A1));
-        assertEquals(new PlayerKit.Selection(PlayerKit.M4A1, PlayerKit.BOW), new PlayerKitStore(file).snapshot());
+        assertEquals(new PlayerKit.Selection(PlayerKit.M4A1, PlayerKit.AK12), new PlayerKitStore(file).snapshot());
     }
 
     @Test void invalidValuesNeverAuthorizeForeignGearOrRewriteOnRead() throws Exception {
@@ -89,7 +94,7 @@ final class PlayerKitTest {
         var store = new PlayerKitStore(file);
         var before = store.snapshot();
         Files.createDirectory(file);
-        assertFalse(store.save(Role.NATO, PlayerKit.BOW));
+        assertFalse(store.save(Role.NATO, PlayerKit.MK18));
         assertSame(before, store.snapshot());
         assertTrue(Files.isDirectory(file));
     }

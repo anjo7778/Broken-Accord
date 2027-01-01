@@ -2,7 +2,6 @@ package org.brokenaccord.client.ui;
 
 import java.lang.ref.WeakReference;
 import java.util.EnumMap;
-import java.util.Locale;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -43,10 +42,12 @@ final class BattlePreview {
 
     static int version() { return version; }
 
-    /** The server's name for the side's weapon. Empty for spectators and unavailable battles. */
+    /** The server's name for the side's rifle, or that it has none. Empty for spectators and unavailable battles. */
     static String label(Role side, View view) {
         String label = side == Role.NATO ? view.natoWeapon() : side == Role.EDC ? view.edcWeapon() : "";
-        return label == null ? "" : label;
+        if (label == null || label.isBlank()) return "";
+        PlayerKit kit = view.playerKits().get(side);
+        return BattleLoadout.rifle(kit) ? primary(label) : BattleLoadout.name(kit).getString();
     }
 
     /** Empty when there is no item that matches the shown name. Callers then show the name alone. */
@@ -68,20 +69,18 @@ final class BattlePreview {
     }
 
     private static ItemStack build(Role side, View view) {
+        if (!BattleLoadout.rifle(view.playerKits().get(side))) return ItemStack.EMPTY;
         ItemStack stack = BattleUi.previewWeapon(side);
-        // A failed rifle comes back as a bow. Never picture that under the rifle's name.
-        boolean bowKit = view.playerKits().get(side) == PlayerKit.BOW && namesBow(label(side, view));
-        return BattleWeaponModel.bow(stack) && !bowKit ? ItemStack.EMPTY : stack;
+        // Every menu picture comes from here, so a stand-in for a failed rifle is never shown anywhere.
+        return BattleWeaponModel.bow(stack) ? ItemStack.EMPTY : stack;
     }
 
-    /** The weapon itself. Rifle names may mention the bow fallback after a slash. */
+    /** The weapon itself, without any remark after a slash. */
     static String primary(String label) {
         int slash = label.indexOf('/');
         String first = slash < 0 ? label : label.substring(0, slash).trim();
         return first.isEmpty() ? label : first;
     }
-
-    private static boolean namesBow(String label) { return primary(label).toLowerCase(Locale.ROOT).contains("bow"); }
 
     /**
      * Drops items from another world or loadout. False while the view does not describe the player's private world.

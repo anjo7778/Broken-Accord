@@ -17,22 +17,30 @@ record Sector(BlockPos center, Direction forward, int radius) {
     }
 
     Vec3 spawn(ServerLevel level, Side side, int slot, Battle.Activity activity) {
-        return find(level, side, slot, 5, activity);
+        return find(level, side == Side.NATO, slot, 5, activity);
     }
 
     Vec3 spawnOwner(ServerLevel level, Side side, int bots, Battle.Activity activity) {
+        return spawnOwner(level, side == Side.NATO, bots, activity);
+    }
+
+    Vec3 spawnOwner(ServerLevel level, boolean attacking, int bots, Battle.Activity activity) {
         int columns = DeploymentLayout.columns(bots);
-        return find(level, side, columns / 2, columns, activity);
+        return find(level, attacking, columns / 2, columns, activity);
     }
 
     Vec3 spawnBot(ServerLevel level, Side side, int slot, int bots, Battle.Activity activity) {
-        if (bots <= 32) return spawn(level, side, slot, activity);
-        int columns = DeploymentLayout.columns(bots);
-        return find(level, side, DeploymentLayout.cell(slot, columns), columns, activity);
+        return spawnBot(level, side == Side.NATO, slot, bots, activity);
     }
 
-    private Vec3 find(ServerLevel level, Side side, int cell, int columns, Battle.Activity activity) {
-        BlockPos start = center.relative(forward, (side == Side.NATO ? -1 : 1) * (radius + 7 + (cell / columns) * 2))
+    Vec3 spawnBot(ServerLevel level, boolean attacking, int slot, int bots, Battle.Activity activity) {
+        if (bots <= 32) return find(level, attacking, slot, 5, activity);
+        int columns = DeploymentLayout.columns(bots);
+        return find(level, attacking, DeploymentLayout.cell(slot, columns), columns, activity);
+    }
+
+    private Vec3 find(ServerLevel level, boolean attacking, int cell, int columns, Battle.Activity activity) {
+        BlockPos start = center.relative(forward, (attacking ? -1 : 1) * (radius + 7 + (cell / columns) * 2))
                 .relative(forward.getClockWise(), (cell % columns - columns / 2) * 2);
         // Large camps span many columns. Stay on our side of the objective, check loaded
         // terrain only, and never move blocks or stack actors on an occupied cell.
@@ -45,7 +53,7 @@ record Sector(BlockPos center, Direction forward, int radius) {
             if (large) {
                 int projection = (pos.getX() - center.getX()) * forward.getStepX()
                         + (pos.getZ() - center.getZ()) * forward.getStepZ();
-                if ((side == Side.NATO ? -projection : projection) < radius + 3
+                if ((attacking ? -projection : projection) < radius + 3
                         || !level.hasChunkAt(pos)) continue;
             }
             var floor = level.getBlockState(pos.below());

@@ -34,6 +34,8 @@ public final class BattleLoadoutScreen extends BattleScreen {
     private BattleSlot weapon;
     private BattleTextBox details;
     private BattleTurntable soldier;
+    private BattleButton standard;
+    private BattleButton store;
     private boolean wide;
     private int stageLeft;
     private int stageRight;
@@ -115,8 +117,8 @@ public final class BattleLoadoutScreen extends BattleScreen {
             }
             top += 23;
         }
-        // Holds the four weapons of a side. A longer list scrolls.
-        int listed = BattleList.height(4, row);
+        // Holds the three rifles of a side. A longer list scrolls.
+        int listed = BattleList.height(3, row);
         options = addRenderableWidget(new BattleList(x, top, column, listed, row, true, index -> describe(), this::pick));
         // As on deployment, narrow windows keep the slot in the left column and leave the right one to the text.
         weapon = addRenderableWidget(new BattleSlot(wide ? boxLeft : x, wide ? contentTop : top + listed + 3,
@@ -128,8 +130,8 @@ public final class BattleLoadoutScreen extends BattleScreen {
                 BattleFigure.REST_YAW, 0, false, this::figure).copy(soldier));
 
         footer(0, 3, BattleTheme.text("loadout.cancel", "Cancel"), this::onClose);
-        footer(1, 3, BattleTheme.text("loadout.reset", "Reset kit"), this::reset);
-        footer(2, 3, BattleTheme.text("loadout.save", "Save"), this::save).primary();
+        standard = footer(1, 3, BattleTheme.text("loadout.reset", "Reset kit"), this::reset);
+        store = footer(2, 3, BattleTheme.text("loadout.save", "Save"), this::save).primary();
         fresh = true;
     }
 
@@ -159,9 +161,10 @@ public final class BattleLoadoutScreen extends BattleScreen {
         return pick != null ? pick : PlayerLoadouts.saved(BattleLoadout.role(side));
     }
 
-    /** True when the server's view describes the chosen weapon. An unsaved change has no item to show yet. */
+    /** True when the server's view describes the chosen rifle. An unsaved change has no item to show yet. */
     private boolean previewed() {
-        return view().ready() && view().playerKits().get(BattleLoadout.role(side)) == chosen();
+        PlayerKit kit = chosen();
+        return BattleLoadout.rifle(kit) && view().ready() && view().playerKits().get(BattleLoadout.role(side)) == kit;
     }
 
     private ItemStack held() { return previewed() ? BattlePreview.weapon(BattleLoadout.role(side)) : ItemStack.EMPTY; }
@@ -177,6 +180,11 @@ public final class BattleLoadoutScreen extends BattleScreen {
     }
 
     private void pick(int index) {
+        // Without rifles the only row is the one that says so.
+        if (index >= weapons.size()) {
+            tell(BattleLoadout.noRifle());
+            return;
+        }
         armed.put(side, weapons.get(index));
         tell(Component.empty());
         update();
@@ -187,7 +195,13 @@ public final class BattleLoadoutScreen extends BattleScreen {
             check();
             return;
         }
-        armed.put(side, PlayerLoadouts.defaults(BattleLoadout.role(side)));
+        PlayerKit first = PlayerLoadouts.defaults(BattleLoadout.role(side));
+        if (!BattleLoadout.rifle(first)) {
+            tell(BattleLoadout.noRifle());
+            update();
+            return;
+        }
+        armed.put(side, first);
         fresh = true;
         tell(BattleTheme.text("loadout.reset_done", "Default %s kit restored. Save to keep it.", side.label));
         update();
@@ -202,16 +216,22 @@ public final class BattleLoadoutScreen extends BattleScreen {
     private boolean withdraw() {
         if (!known()) return false;
         List<Component> gone = new ArrayList<>();
+        boolean none = false;
         for (Faction each : sides()) {
             PlayerKit pick = armed.get(each);
-            if (pick == null || PlayerLoadouts.choices(BattleLoadout.role(each)).contains(pick)) continue;
+            if (pick == null) continue;
+            List<PlayerKit> offered = BattleLoadout.choices(each);
+            if (offered.contains(pick)) continue;
             armed.remove(each);
             gone.add(BattleLoadout.name(pick));
+            none |= offered.isEmpty();
         }
         if (gone.isEmpty()) return false;
         fresh = true;
-        tell(BattleTheme.text("loadout.weapon_gone", "No longer available: %s. Your saved weapon is selected again.",
-                BattleLoadout.join(gone)));
+        // With no rifle left there is no saved one to go back to either.
+        tell(none ? BattleLoadout.noRifle()
+                : BattleTheme.text("loadout.weapon_gone", "No longer available: %s. Your saved weapon is selected again.",
+                        BattleLoadout.join(gone)));
         return true;
     }
 
@@ -306,7 +326,7 @@ public final class BattleLoadoutScreen extends BattleScreen {
         }
         // In a world the choices arrive with the first view. They start on the current weapon as well.
         fresh |= weapons.isEmpty();
-        weapons = known() ? PlayerLoadouts.choices(BattleLoadout.role(side)) : List.of();
+        weapons = known() ? BattleLoadout.choices(side) : List.of();
         List<BattleList.Row> rows = new ArrayList<>();
         int current = 0;
         for (PlayerKit each : weapons) {
@@ -314,8 +334,14 @@ public final class BattleLoadoutScreen extends BattleScreen {
             if (on) current = rows.size();
             rows.add(new BattleList.Row(BattleLoadout.name(each), Component.empty(), 0, on, false));
         }
+        boolean none = known() && weapons.isEmpty();
+        if (none) rows.add(new BattleList.Row(BattleLoadout.name(null), Component.empty(), 0, false, true));
         options.show(BattleTheme.text("loadout.weapon", "Weapon"), rows, fresh ? current : options.cursor());
         fresh = false;
+        // On Home the other side may still have rifles to save. Cancel always works.
+        standard.reason(none ? BattleLoadout.noRifle() : null);
+        store.reason(none && sides().stream().allMatch(each -> BattleLoadout.choices(each).isEmpty())
+                ? BattleLoadout.noRifle() : null);
 
         // The weapon page shows the server's view, so it only opens when that matches the choice made here.
         weapon.show(previewed() ? BattlePreview.label(BattleLoadout.role(side), view()) : "", held());
@@ -329,15 +355,13 @@ public final class BattleLoadoutScreen extends BattleScreen {
         MutableComponent text = Component.empty();
         if (!report.getString().isEmpty()) text.append(report).append("\n\n");
         if (weapons.isEmpty()) {
-            details.text(text.append(view().message()));
+            details.text(known() ? text.append(BattleLoadout.noRifle()).append("\n\n").append(BattleTheme.text(
+                    "loadout.no_rifle_kept", "Nothing can be chosen until a rifle is available. Your stored choice is not changed."))
+                    : text.append(view().message()));
             return;
         }
-        PlayerKit kit = weapons.get(options.cursor());
-        text.append(kit == PlayerKit.BOW ? BattleTheme.text("loadout.about_bow", "A bow with arrows.")
-                : BattleTheme.text("loadout.about_rifle", "%s with ammunition. You get a bow if it is unavailable when you deploy.",
-                        BattleLoadout.name(kit)));
-        if (weapons.size() == 1) text.append("\n").append(BattleTheme.text("loadout.no_rifle",
-                "No rifle is available here, so only the bow can be chosen."));
+        text.append(BattleTheme.text("loadout.rifle_rounds", "%s with matching ammunition.",
+                BattleLoadout.name(weapons.get(options.cursor()))));
         text.append("\n\n").append(BattleTheme.text("loadout.weapon_when",
                 "A saved weapon comes with your next kit, when you deploy or respawn. What you carry now stays as it is."));
         Role role = BattleLoadout.role(side);

@@ -104,6 +104,8 @@ public final class BrokenAccord {
     }
 
     private void death(LivingDeathEvent event) {
+        if (battle != null && battle.quick && event.getEntity() instanceof Soldier bot && bot.battle == battle)
+            battle.observeLoss(bot, bot.side, false);
         if (battle != null && !battle.closed && event.getEntity() instanceof Soldier casualty
                 && casualty.battle == battle && event.getSource().getEntity() instanceof Soldier attacker
                 && attacker.battle == battle && casualty.side != attacker.side) {
@@ -113,6 +115,12 @@ public final class BrokenAccord {
         if (battle != null && event.getEntity() instanceof ServerPlayer player && player.level() == battle.level
                 && battle.team(player) != null && !player.isCreative() && !player.isSpectator()) {
             menu.invalidate();
+            if (battle.quick) {
+                Side side = battle.team(player);
+                battle.observeLoss(player, side, event.getSource().getEntity() instanceof Soldier attacker
+                        && attacker.battle == battle && attacker.side != side);
+                return;
+            }
             battle.playerDeaths++;
             if (event.getSource().getEntity() instanceof Soldier attacker && attacker.battle == battle
                     && attacker.side != battle.team(player)) battle.playerCombatDeaths++;
@@ -122,7 +130,8 @@ public final class BrokenAccord {
 
     private void respawn(PlayerEvent.PlayerRespawnEvent event) {
         if (battle == null || event.isEndConquered() || !(event.getEntity() instanceof ServerPlayer player)
-                || battle.team(player) == null || battle.round.winner() != null) return;
+                || battle.team(player) == null || !menu.permits(battle.team(player))
+                || battle.round.winner() != null) return;
         menu.invalidate();
         // PlayerRespawnEvent fires inside PlayerList.respawn, before the connection has
         // necessarily switched to the replacement. Queue behind the current packet task.
@@ -137,7 +146,7 @@ public final class BrokenAccord {
                     || !match.rifleman.finishRespawn(player.getUUID(), generation)) return;
             menu.invalidate();
             if (server.getPlayerList().getPlayer(player.getUUID()) != player || player.isRemoved()
-                    || !player.isAlive() || match.team(player) == null) return;
+                    || !player.isAlive() || match.team(player) == null || !menu.permits(match.team(player))) return;
             redeployAfterDeath(match, player);
         }));
     }
@@ -198,6 +207,7 @@ public final class BrokenAccord {
                 .then(join)
                 .then(literal("supply").executes(c -> kit(c.getSource(), c.getSource().getPlayerOrException(), false)))
                 .then(literal("spectate").executes(c -> {
+                    if (menu.quickPlay()) return fail(c.getSource(), MenuController.QUICK_NATO);
                     ServerPlayer p = c.getSource().getPlayerOrException();
                     if (battle == null || p.level() != battle.level)
                         return fail(c.getSource(), "Start a battle in this dimension first.");
@@ -206,6 +216,7 @@ public final class BrokenAccord {
                     return ok(c.getSource(), "Following the active sector. Fly freely or use /ba spectate to recenter. /ba leave stops following.");
                 }))
                 .then(literal("watch").executes(c -> {
+                    if (menu.quickPlay()) return fail(c.getSource(), MenuController.QUICK_NATO);
                     ServerPlayer p = c.getSource().getPlayerOrException();
                     if (battle == null || p.level() != battle.level || battle.team(p) != null)
                         return fail(c.getSource(), "Leave any faction and stand in the battle dimension.");
@@ -216,6 +227,7 @@ public final class BrokenAccord {
                 .then(literal("deploy").executes(c -> battle != null && battle.deploy(c.getSource().getPlayerOrException())
                         ? ok(c.getSource(), "Deployed.") : fail(c.getSource(), "Join first. Check the dimension and spawn terrain.")))
                 .then(literal("leave").executes(c -> {
+                    if (menu.quickPlay()) return fail(c.getSource(), "Use /ba stop to end the match or leave the world.");
                     if (battle != null) battle.leave(c.getSource().getPlayerOrException().getUUID());
                     return ok(c.getSource(), "Left battle.");
                 }))
@@ -271,6 +283,7 @@ public final class BrokenAccord {
     }
 
     int play(CommandSourceStack source, ServerPlayer p, Side side, PlayerKit requested) {
+        if (!menu.permits(side)) return fail(source, MenuController.QUICK_NATO);
         if (!p.isAlive() || p.isCreative() || p.isSpectator())
             return fail(source, "Play in Survival or Adventure. For observation use /ba demo.");
         if (battle == null) {
@@ -281,8 +294,9 @@ public final class BrokenAccord {
         if (battle.team(p) == null && join(source, p, side) == 0) return 0;
         battle.rifleman.enlist(p.getUUID(), requested);
         if (battle.rifleman.pending(p.getUUID())) p.sendSystemMessage(Component.literal(battle.supply(p, false).message()));
-        return ok(source, side == Side.NATO ? "Advance with NATO. Capture the marked sector."
-                : "Hold the marked sector with EDC.");
+        return ok(source, side == battle.round.attacker()
+                ? "Advance with " + side + ". Capture the marked sector."
+                : "Hold the marked sector with " + side + ".");
     }
 
     private int sector(CommandSourceStack source, ServerPlayer p, int radius) {
@@ -297,10 +311,10 @@ public final class BrokenAccord {
     }
 
     private int startCommand(CommandSourceStack source, ServerPlayer p, int bots, int tickets, int seconds) {
-        if (menu.quickPlay()) return fail(source, "Confirm the side and kit on the deployment screen.");
+        if (menu.quickPlay()) return fail(source, "Confirm your weapon on the deployment screen.");
         String problem = start(p, bots, tickets, seconds);
         if (!problem.isEmpty()) return fail(source, problem);
-        return ok(source, "NATO attacks. " + battle.round.status());
+        return ok(source, battle.round.attacker() + " attacks. " + battle.round.status());
     }
 
     // Only confirmed actions enter here. A failed check must not pin an automatic route or open a round.
@@ -321,24 +335,27 @@ public final class BrokenAccord {
         if (bots > 0) {
             if (level.getDifficulty() == Difficulty.PEACEFUL) return "Choose Easy, Normal or Hard for AI soldiers.";
             for (Side side : Side.values()) {
-                if (route.getFirst().spawnOwner(level, side, bots, null) == null)
+                if (route.getFirst().spawnOwner(level, side != menu.home(), bots, null) == null)
                     return "No clear " + side + " spawn. " + (plan.isEmpty()
                             ? "Choose a flatter area." : "Clear the first sector's spawn area or use /ba reset.");
             }
         }
-        Battle next = new Battle(level, route, bots, tickets, seconds);
+        Battle next = new Battle(level, route, bots, tickets, seconds, menu.home(), menu.quickPlay());
         if (squads)
             next.squads = new org.brokenaccord.squadruntime.SquadRuntime(level);
         if (plan.isEmpty()) plan.addAll(route);
         field = level;
         battle = next;
         menu.started(bots, tickets, seconds);
-        if (player.isSpectator()) battle.spectate(player);
-        else battle.watchers.add(player.getUUID());
+        if (!menu.quickPlay()) {
+            if (player.isSpectator()) battle.spectate(player);
+            else battle.watchers.add(player.getUUID());
+        }
         return "";
     }
 
     private int join(CommandSourceStack source, ServerPlayer p, Side team) {
+        if (!menu.permits(team)) return fail(source, MenuController.QUICK_NATO);
         if (battle == null || p.level() != battle.level || p.isSpectator() || p.isCreative() || !p.isAlive())
             return fail(source, "Join in Survival or Adventure in the active dimension.");
         if (battle.team(p) != null) return fail(source, "Already enlisted. Use /ba deploy or /ba leave.");
@@ -346,7 +363,7 @@ public final class BrokenAccord {
         battle.players.put(p.getUUID(), team);
         if (!battle.deploy(p)) {
             battle.leave(p.getUUID());
-            battle.watchers.add(p.getUUID());
+            if (!menu.quickPlay()) battle.watchers.add(p.getUUID());
             return fail(source, "Spawn obstructed. Clear space and rejoin.");
         }
         menu.invalidate();
@@ -354,6 +371,7 @@ public final class BrokenAccord {
     }
 
     private int kit(CommandSourceStack source, ServerPlayer p, boolean override) {
+        if (override && menu.quickPlay()) return fail(source, "Use Edit Loadout to choose your next NATO weapon.");
         if (battle == null || battle.team(p) == null) return fail(source, "Join a faction first.");
         var result = battle.supply(p, override);
         return result.issued() ? ok(source, result.message()) : fail(source, result.message());

@@ -11,7 +11,12 @@ public final class PlayerGunPack {
     private PlayerGunPack() {}
 
     public static PlayerKit effective(PlayerKit kit) {
-        return kit == null || supports(kit) ? kit : PlayerKit.BOW;
+        if (kit == null || kit == PlayerKit.BOW || supports(kit)) return kit;
+        // A missing optional model must not overwrite a saved preference or cross faction.
+        var role = PlayerKit.choices(BattleMenu.Role.NATO, true).contains(kit)
+                ? BattleMenu.Role.NATO : BattleMenu.Role.EDC;
+        return PlayerKit.choices(role, true).stream().filter(PlayerGunPack::supports)
+                .findFirst().orElse(PlayerKit.BOW);
     }
 
     static boolean supports(PlayerKit kit) {
@@ -33,7 +38,7 @@ public final class PlayerGunPack {
             try {
                 return new Access();
             } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-                BrokenAccord.LOG.warn("Could not check TaCZ player weapons, using bow", error);
+                BrokenAccord.LOG.warn("Could not check TaCZ player weapons", error);
                 return null;
             }
         }

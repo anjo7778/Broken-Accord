@@ -33,8 +33,8 @@ enum HostedRifle {
 
     static List<PlayerKit> offered(Role role) {
         List<PlayerKit> expected = switch (role) {
-            case NATO -> List.of(PlayerKit.M4A1, PlayerKit.MK18, PlayerKit.HK416D, PlayerKit.BOW);
-            case EDC -> List.of(PlayerKit.AK47, PlayerKit.AK74M, PlayerKit.AK12, PlayerKit.BOW);
+            case NATO -> List.of(PlayerKit.M4A1, PlayerKit.MK18, PlayerKit.HK416D);
+            case EDC -> List.of(PlayerKit.AK47, PlayerKit.AK74M, PlayerKit.AK12);
             default -> throw new IllegalArgumentException("No weapons for " + role);
         };
         require(PlayerLoadouts.choices(role).equals(expected), "stock weapon list changed");
@@ -62,7 +62,17 @@ enum HostedRifle {
                         && ((Component)label.invoke(row)).getString().equals(expected.get(i).label())
                         && Boolean.valueOf(i == 0).equals(on.invoke(row)), "wrong weapon row " + i);
             }
-            // Do not issue Home at row zero. An unhandled key is not evidence of a move.
+            // Inspect the last row and return without changing the draft.
+            int last = expected.size() - 1;
+            require(options.visible && options.active && options.isFocused()
+                    && mc.screen.keyPressed(GLFW.GLFW_KEY_END, 0, 0) && mc.screen.getFocused() == options
+                    && Integer.valueOf(last).equals(cursor.invoke(options)), "End missed the final rifle");
+            chosen(mc, expected.getFirst());
+            for (int i = last - 1; i >= 0; --i) {
+                require(mc.screen.keyPressed(GLFW.GLFW_KEY_UP, 0, 0) && mc.screen.getFocused() == options
+                        && Integer.valueOf(i).equals(cursor.invoke(options)), "Up missed rifle row " + i);
+                chosen(mc, expected.getFirst());
+            }
             for (int i = 1; i <= index; i++)
                 require(mc.screen.keyPressed(GLFW.GLFW_KEY_DOWN, 0, 0) && mc.screen.getFocused() == options
                         && Integer.valueOf(i).equals(cursor.invoke(options)), "failed to reach weapon row " + i);
