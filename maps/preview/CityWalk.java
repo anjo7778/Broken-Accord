@@ -28,7 +28,9 @@ public final class CityWalk {
             && "github-hosted".equals(System.getenv("RUNNER_ENVIRONMENT"))
             && "Linux".equals(System.getenv("RUNNER_OS"));
     private static final boolean SOHO = !"quays".equals(System.getProperty("citywalk.layout"));
-    private static final String WORLD = SOHO ? "Greene-Street-10" : "Alder-Quays-10";
+    private static final boolean CITY=SOHO && (HOSTED ? "city".equals(System.getenv("BA_GREENE_LAYOUT"))
+            : !"greene".equals(System.getProperty("citywalk.layout")));
+    private static final String WORLD = CITY ? "SoHo-District-11" : SOHO ? "Greene-Street-11" : "Alder-Quays-10";
     private static final int Y = -60;
     private volatile Path target;
     private boolean started, built;
@@ -36,7 +38,12 @@ public final class CityWalk {
     private Runnable finish;
     private volatile int shot;
     private int frames, waitTicks;
-    private static final double[][] VIEWS = SOHO ? new double[][] {
+    private static final double[][] VIEWS = CITY ? new double[][] {
+        {0.5,24,65.5,180,48}, {-85.5,-14,-79.5,-90,34}, {86.5,-17,80.5,90,32},
+        {0.5,-60,46.5,173,-9}, {86.5,-60,0.5,-90,-5}, {-85.5,-60,0.5,90,-7},
+        {0.5,-60,-159.5,120,-22}, {-85.5,-60,-159.5,-55,-4}, {86.5,-60,-159.5,55,-6},
+        {-85.5,-60,160.5,125,-4}, {0.5,-60,160.5,40,-9}, {86.5,-60,160.5,130,-8}
+    } : SOHO ? new double[][] {
         {0.5,-18,88.5,180,37}, {-4.5,-49,20.5,-90,1}, {3.5,-47,-52.5,90,6},
         {0.5,-60,68.5,180,-10}, {5.5,-60,19.5,-90,-21}, {9.5,-60,19.5,-90,4},
         {0.5,-60,46.5,173,-9},
@@ -149,10 +156,16 @@ public final class CityWalk {
         if (finish == null && SOHO) {
             level.setDayTime(8500);
             player.teleportTo(0.5,Y,0.5);
-            SohoStreet.enqueue(level,Y,level.getSeed(),edits);
+            if(CITY) SohoStreet.enqueueCity(level,Y,level.getSeed(),edits);
+            else SohoStreet.enqueue(level,Y,level.getSeed(),edits);
             finish = () -> {
+                if(CITY) {
+                    player.sendSystemMessage(Component.literal("SoHo | Gardens east, lofts west, offices north. Double-tap Space to fly."));
+                    LogUtils.getLogger().info("CITY_WALK_READY revision=11 layout=city origin={}",target.getFileName());
+                    return;
+                }
                 player.sendSystemMessage(Component.literal("Greene Street | Broome behind you, Spring ahead. G toggles lighting."));
-                LogUtils.getLogger().info("CITY_WALK_READY revision=10 layout=greene origin={}",target.getFileName());
+                LogUtils.getLogger().info("CITY_WALK_READY revision=11 layout=greene origin={}",target.getFileName());
             };
         }
         if (finish == null) {

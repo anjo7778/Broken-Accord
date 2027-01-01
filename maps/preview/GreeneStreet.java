@@ -39,6 +39,39 @@ final class GreeneStreet {
         }
     }
     private static int meters(double feet) { return (int)Math.round(feet*0.3048); }
+    // Synthetic neighbors use the same frontage coordinates as the surveyed center.
+    static List<Lot> lots(CityDistrict.Block block) {
+        if(block.use()==CityDistrict.Use.GREENE) return lots();
+        var lots=new ArrayList<Lot>();
+        for(int side:new int[]{-1,1}) {
+            var rng=new Random(block.seed() ^ (side*0xd1b54a32d192ed03L));
+            int alley=block.use()==CityDistrict.Use.GARDENS?12:3;
+            for(int half:new int[]{0,1}) {
+                int south=half==0?72:-alley-1, remaining=72-alley;
+                while(remaining>0) {
+                    int width=switch(block.use()){
+                        case DEPOT,WORKSHOPS -> rng.nextInt(22,32);
+                        case OFFICES,STUDIOS -> rng.nextInt(16,26);
+                        default -> rng.nextInt(10,19);
+                    };
+                    if(remaining-width<10) width=remaining;
+                    int floors=switch(block.use()){
+                        case OFFICES -> rng.nextInt(7,11);
+                        case WORKSHOPS,DEPOT -> rng.nextInt(2,4);
+                        case GARDENS -> rng.nextInt(3,6);
+                        default -> rng.nextInt(4,7);
+                    };
+                    int h=6+(floors-1)*4,depth=rng.nextInt(18,32);
+                    var p=new Parcel(block.use()+" "+side+"/"+south,width/0.3048,
+                            (int)Math.round(depth/0.3048),floors,h/0.3048);
+                    lots.add(new Lot(p,side,south,width,depth,h));
+                    south-=width;
+                    remaining-=width;
+                }
+            }
+        }
+        return List.copyOf(lots);
+    }
     static List<Lot> lots() {
         List<Lot> lots=new ArrayList<>();
         for(int side:new int[]{1,-1}) {

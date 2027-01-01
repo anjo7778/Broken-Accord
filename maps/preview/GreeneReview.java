@@ -7,7 +7,10 @@ import javax.imageio.ImageIO;
 
 /** Run only on the isolated client evidence. No claim about design quality or gameplay. */
 class GreeneReview {
-    private static final String[] labels={
+    private static final String[] labels="city".equals(System.getenv("BA_GREENE_LAYOUT"))?new String[]{
+        "City overview","North cross street","South cross street","Greene","Gardens","Lofts",
+        "Offices","Workshops","Market","Depot","Studios","Retail"
+    }:new String[]{
         "Broome overview","62 Greene facade","West elevations",
         "Northbound","62 Greene entrance","Ground floor",
         "Street perspective","Southbound","West storefront",
