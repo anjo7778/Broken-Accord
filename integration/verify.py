@@ -137,7 +137,7 @@ def inspect_jar(project):
                 "client/mapview/MapLayout", "client/mapview/MapState", "client/mapview/TacticalMapPanel",
                 "client/BrokenAccordClient", "equipment/KitCatalog", "equipment/Blockout") if main else
                ("TargetingApi", "TargetingEngine", "TargetingEngine$Validation", "PerformancePolicy", "TargetSearch",
-                "TacticalPlan", "VisibilityMemo"))
+                "TacticalPlan", "SquadRoutes", "VisibilityMemo"))
     with ZipFile(path) as jar:
         require(jar.testzip() is None, f"Corrupt {filename}")
         entries = jar.namelist()
@@ -428,6 +428,17 @@ def controlled_combat(log, suite):
             "defense": fields(defense), "neutralTicks": neutral_checkpoints(log)}
 
 
+def squad_routes(log):
+    """Additional evidence for the optional two-worker GameTest after normal targeting checks."""
+    oracle = "PASS shared route fields, directed oracle, movement, replacement and targeting"
+    live = "BA_SQUAD_ROUTE PASS actors=2 steps=2 replay=false"
+    rows = [line.strip() for line in re.findall(r"\bBA_SQUAD_ROUTE\b[^\r\n]*", log)]
+    require(oracle in log and rows == [live], "Missing or inconsistent squad route observations")
+    require(log.index(oracle) < log.index(live) < log.find("BA_VALIDATION passed "),
+            "Unexpected squad route phase order")
+    return {"actors": 2, "steps": 2, "replay": False, "scope": "stationary API comparison"}
+
+
 def targeting(log, marker):
     require("PASS targeting geometry," in log and "PASS indexed ranking," in log
             and "PASS optional timing for delivered batches and worker tasks" in log
@@ -642,6 +653,8 @@ def review(suite, compat, record):
     record["marker"] = marker
     if suite == "performance":
         record["metrics"] = targeting(log, marker)
+        if os.environ.get("BA_ROUTE_CHECK") == "true":
+            record["squad_routes"] = squad_routes(log)
     else:
         lifecycle = Path(path).with_name("lifecycle.txt").read_text(encoding="utf-8").strip()
         require(record["game_tests"] >= 4 and lifecycle in log

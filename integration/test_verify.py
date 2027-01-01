@@ -13,6 +13,21 @@ from replay import describe, matched
 
 verify.hosted()
 
+class SquadRouteEvidence(unittest.TestCase):
+    def test_route_pair(self):
+        oracle = "PASS shared route fields, directed oracle, movement, replacement and targeting"
+        live = "BA_SQUAD_ROUTE PASS actors=2 steps=2 replay=false"
+        end = "BA_VALIDATION passed workers=2"
+        rows = [oracle, "[Server thread/INFO] " + live, end]
+        self.assertEqual(verify.squad_routes("\n".join(rows))["steps"], 2)
+        for bad in (rows[1:], [oracle, end], [oracle, end, live], [oracle, live, live, end],
+                    [oracle, live.replace("false", "true"), end], [oracle, live.replace("steps=2", "steps=1"), end],
+                    [oracle, "BA_SQUAD_ROUTE fallback=true workers=1", end],
+                    [oracle, "BA_SQUAD_ROUTE fallback=true workers=0", live, end]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify.squad_routes("\n".join(bad))
+
+
 COMBINED = (
     "BA_GAME_TEST PASS botsPerSide=8 compat=true parallel=true NATO wins | All sectors taken | "
     "Sector 2/2 | hits=119 deaths=14 TaCZ=true rifleShots=37 arrows=0 soldierFallbacks=0 "
@@ -55,7 +70,7 @@ class EvidenceTests(unittest.TestCase):
             archive = directory / verify.PROVIDER
             with ZipFile(archive, "w") as jar:
                 for cls in ("TargetingApi", "TargetingEngine", "TargetingEngine$Validation",
-                            "PerformancePolicy", "TargetSearch", "TacticalPlan", "VisibilityMemo"):
+                            "PerformancePolicy", "TargetSearch", "TacticalPlan", "SquadRoutes", "VisibilityMemo"):
                     jar.writestr(f"dev/brokenaccord/performance/{cls}.class", b"fixture")
                 jar.writestr("META-INF/neoforge.mods.toml",
                              '[[mods]]\nmodId="brokenaccord_performance"\n'

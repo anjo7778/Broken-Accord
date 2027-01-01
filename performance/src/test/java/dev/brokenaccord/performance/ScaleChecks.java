@@ -12,6 +12,7 @@ final class ScaleChecks {
         prunedNeighborhoods();
         indexed();
         planning();
+        sharedRoutes();
         positionRanking();
         passCadence();
         regions();
@@ -117,6 +118,83 @@ final class ScaleChecks {
                 require(submitted >= 1 && submitted <= (seed == 0 ? 1 : 4), "Pressure bound");
             }
         }
+    }
+
+    private static void sharedRoutes() {
+        // Independent all-pairs oracle on directed graphs. Integer lengths and
+        // integer exposure penalties keep the equality checks exact.
+        var random = new Random(19783);
+        for (int run = 0; run < 12; run++) {
+            int n = 16;
+            var actors = new ArrayList<UUID>();
+            var origins = new ArrayList<Integer>();
+            var nodes = new ArrayList<TacticalPlan.Node>();
+            for (int i = 0; i < n; i++) {
+                actors.add(key(i).match());
+                origins.add(i);
+                var links = new ArrayList<Integer>();
+                for (int j = 0; j < n && links.size() < 8; j++)
+                    if (i != j && random.nextInt(5) == 0) links.add(j);
+                nodes.add(new TacticalPlan.Node(i, i, 0, 0, random.nextInt(11) * 10, links));
+                links.clear();
+            }
+            var distance = new double[n][n];
+            for (int i = 0; i < n; i++) {
+                Arrays.fill(distance[i], Double.POSITIVE_INFINITY);
+                distance[i][i] = 0;
+                for (int j : nodes.get(i).links())
+                    distance[i][j] = Math.abs(i - j) + nodes.get(j).exposure() / 10;
+            }
+            for (int via = 0; via < n; via++) for (int i = 0; i < n; i++) for (int j = 0; j < n; j++)
+                distance[i][j] = Math.min(distance[i][j], distance[i][via] + distance[via][j]);
+            var graph = TacticalPlan.freeze(nodes);
+            nodes.clear();
+            for (int goal : new int[]{0, 15, 15, 6, 0}) {
+                var expected = new HashMap<UUID,TacticalPlan.Step>();
+                for (int i = 0; i < n; i++) {
+                    if (i == goal || !Double.isFinite(distance[i][goal])) continue;
+                    int best = n;
+                    for (int j : graph.get(i).links()) {
+                        double cost = Math.abs(i - j) + graph.get(j).exposure() / 10 + distance[j][goal];
+                        if (cost == distance[i][goal]) best = Math.min(best, j);
+                    }
+                    require(best < n, "No shortest edge in reference");
+                    expected.put(actors.get(i), new TacticalPlan.Step(i, best));
+                }
+                var input = new TacticalPlan.Input(77, 0, goal, graph, actors, origins);
+                var result = TacticalPlan.compute(input);
+                require(input.nodes() == graph && result.steps().equals(expected), "Directed field mismatch");
+            }
+        }
+
+        var graph = List.of(new TacticalPlan.Node(0, 0, 0, 0, 0, List.of(2, 1)),
+                new TacticalPlan.Node(1, 1, 1, 0, 0, List.of(3)),
+                new TacticalPlan.Node(2, 1, -1, 0, 0, List.of(3)),
+                new TacticalPlan.Node(3, 2, 0, 0, 0, List.of()),
+                new TacticalPlan.Node(4, 4, 0, 0, 0, List.of()));
+        var a = key(101).match();
+        var b = key(102).match();
+        var c = key(103).match();
+        var starts = new ArrayList<>(List.of(0, 1, 4));
+        var input = new TacticalPlan.Input(15, 0, 3, graph, List.of(a, b, c), starts);
+        starts.clear();
+        try (var engine = new TargetingEngine(2)) {
+            require(engine.plan(key(1), 1, input), "No route admission");
+            require(engine.submit(key(1), 1, roster(16, 5), 32), "Urgent targeting admission");
+            require(await(engine, key(1), 2).equals(search(roster(16, 5), 0, 16, 1024)), "Lost targeting");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!engine.planReady(key(1))) {
+                require(System.nanoTime() < deadline, "No route completion");
+                LockSupport.parkNanos(50_000);
+            }
+            var advice = engine.takePlan(key(1), 2, 15).orElseThrow();
+            require(TacticalPlan.currentSteps(advice, Map.of(a, 0, b, 1, c, 4)).equals(Map.of(a, 1, b, 3)),
+                    "Tie order, member step or unreachable cell");
+            require(TacticalPlan.currentSteps(advice, Map.of(a, 2, key(104).match(), 1)).isEmpty(),
+                    "Stale position or replacement accepted");
+            require(engine.takePlan(key(1), 2, 15).isEmpty(), "Route replay");
+        }
+        System.out.println("PASS shared route fields, directed oracle, movement, replacement and targeting");
     }
 
     private static void planning() {

@@ -158,6 +158,13 @@ public class TargetingGameTests {
         UUID veto = UUID.randomUUID(), reset = UUID.randomUUID();
         // In ranked mode d has two candidates (c then b). Its removal must count
         // once as a missing seeker, and once as c's only target. b and a still match.
+        boolean routeTrial = "true".equals(System.getenv("BA_ROUTE_CHECK"));
+        if (routeTrial && workers < 2) {
+            var graph = new SquadRoutes(9, 1, new double[]{0, 1}, new double[]{0, 0},
+                    new int[2], new int[][]{{1}, {}});
+            helper.assertTrue(!graph.submit(level, good, Map.of(a.getUUID(), 0)), "Missing spare lane");
+            System.out.println("BA_SQUAD_ROUTE fallback=true workers=" + workers);
+        }
         boolean accepted = TargetingApi.submit(level, good, List.of(d,c,b,a), groupTeams, 4);
         if (workers == 0) {
             helper.assertTrue(!accepted && TargetingApi.stats(level).isEmpty(), "Expected fallback");
@@ -185,6 +192,7 @@ public class TargetingGameTests {
         helper.onEachTick(new Runnable() {
             private Comparison comparison;
             private int ticks;
+            private RouteCheck route;
 
             @Override public void run() {
                 if (++ticks < 3) return;
@@ -211,13 +219,64 @@ public class TargetingGameTests {
                                 && stats.get("outsideRange") == 2 && stats.get("predicateVeto") == 2
                                 && stats.get("alternateApplied") == 0,
                         "Validation counts incorrect " + stats);
-                checkLaterTick.run();
+                if (route == null) {
+                    checkLaterTick.run();
+                    if (routeTrial && workers >= 2) route = new RouteCheck(helper, a, b);
+                }
+                if (route != null && !route.observe()) return;
                 for (var pig : List.of(a,b,c)) pig.discard();
                 System.out.println("BA_VALIDATION passed " + stats);
                 comparison = new Comparison(helper, size, rounds);
                 NeoForge.EVENT_BUS.register(comparison);
             }
         });
+    }
+
+    // Internal API check only. Main owns real walking and live clearance.
+    private static final class RouteCheck {
+        private final GameTestHelper helper;
+        private final LivingEntity first, second;
+        private final SquadRoutes routes, control;
+        private final UUID match = UUID.randomUUID();
+        private final Map<UUID, Integer> expected;
+        private boolean submitted;
+        private int waited;
+
+        RouteCheck(GameTestHelper helper, LivingEntity first, LivingEntity second) {
+            this.helper = helper;
+            this.first = first;
+            this.second = second;
+            double x = first.getX(), z = first.getZ();
+            double[] xs = {x, x + 1, second.getX(), x + 3};
+            double[] zs = {z, z, second.getZ(), z};
+            int[][] links = {{1}, {2}, {3}, {}};
+            routes = new SquadRoutes(9, 3, xs, zs, new int[4], links);
+            control = new SquadRoutes(9, 3, xs, zs, new int[4], links);
+            links[0][0] = 3;
+            xs[0] = Double.NaN;
+            expected = Map.of(first.getUUID(), 1, second.getUUID(), 3);
+        }
+
+        boolean observe() {
+            var level = helper.getLevel();
+            helper.assertTrue(++waited <= 140, "Route trial timed out under load");
+            helper.assertTrue(level.getEntity(first.getUUID()) == first && first.isAlive()
+                    && level.getEntity(second.getUUID()) == second && second.isAlive(), "Lost route actors");
+            var current = new HashMap<>(Map.of(first.getUUID(), 0, second.getUUID(), 2));
+            if (!submitted) {
+                submitted = routes.submit(level, match, current);
+                current.clear();
+                return false;
+            }
+            var result = routes.poll(level, match, current);
+            if (result.isEmpty()) return false;
+            helper.assertTrue(result.get().equals(expected) && control.reference(current).equals(expected),
+                    "Shared route changed or disagrees with control");
+            helper.assertTrue(routes.poll(level, match, current).isEmpty(), "Route replay");
+            TargetingApi.cancel(level, match);
+            System.out.println("BA_SQUAD_ROUTE PASS actors=2 steps=2 replay=false");
+            return true;
+        }
     }
 
     /** Record server pre/post time separately from the synthetic benchmark. */

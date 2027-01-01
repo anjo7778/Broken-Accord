@@ -101,6 +101,12 @@ jobs:
         run: python3 -B integration/verify.py ${{ matrix.suite }}
         env:
           START_SCALE: ${{ inputs.scale || 'full' }}
+          BA_ROUTE_CHECK: >-
+            ${{ matrix.suite == 'performance' && github.repository == 'anjo7778/Broken-Accord' &&
+                github.event_name == 'push' && github.ref == 'refs/heads/integration/next' &&
+                startsWith(github.event.head_commit.message, '[squad-routes] ') &&
+                !contains(github.event.head_commit.message, '[capacity]') &&
+                !contains(github.event.head_commit.message, '[capacity-search]') && 'true' || 'false' }}
       - name: Compile the isolated observer against the inspected gameplay jar
         if: matrix.suite == 'main'
         run: |
