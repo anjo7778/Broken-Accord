@@ -3,7 +3,7 @@
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_OS:-}" == Linux && -n "${RUNNER_TEMP:-}" ]]
 [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${GITHUB_REPOSITORY:-}" == anjo7778/Broken-Accord ]]
-[[ "${GITHUB_REF:-}" == refs/heads/test/client-menu-v05-* && "${GITHUB_EVENT_NAME:-}" == push ]]
+[[ "${GITHUB_REF:-}" == refs/heads/test/client-menus-v05-c2ce3fa-rifle-hk416d && "${GITHUB_EVENT_NAME:-}" == push ]]
 [[ $# == 1 && -z "${BA_LOADOUT_BOW+x}" && -z "${BA_LOADOUT_RIFLE+x}" ]]
 export BA_QUICK_ONLY=true
 variant=${1:?expected standalone or mods}
