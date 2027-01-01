@@ -131,7 +131,7 @@ public final class HostedClientSmoke {
     // Ordinary smoke, player fights and Quick Play retain their original sizes.
     private static final boolean EDC_BOW_REPLAY = MODS && !ISOLATED_MODE
             && "EDC".equals(System.getenv("BA_LOADOUT_BOW"));
-    private static final Settings OBSERVER = new Settings(EDC_BOW_REPLAY ? 4 : 8, 30, MODS ? 15 : 10);
+    private static final Settings OBSERVER = new Settings(EDC_BOW_REPLAY ? 1 : 8, 30, MODS ? 15 : 10);
     private static final Settings DUEL = new Settings(CONTROL_MODE || (COMBAT_MODE && !ROSTER_COMBAT) ? 0 : 1, 30, 30);
     private static Step step = Step.TITLE;
     private static long started = Util.getMillis();
@@ -728,7 +728,7 @@ public final class HostedClientSmoke {
                 var selected = DEADLINE_MODE ? HostedDeadline.SETTINGS : ISOLATED_MODE ? DUEL : OBSERVER;
                 if (ISOLATED_MODE || EDC_BOW_REPLAY)
                     typeSetting(mc, "Bots per side", 8, selected.botsPerSide());
-                if (EDC_BOW_REPLAY) LOG.info("BA_CLIENT EDC_BOW spectatorPair=4v4 quick=8v8");
+                if (EDC_BOW_REPLAY) LOG.info("BA_CLIENT EDC_BOW spectatorPair=1v1 quick=8v8");
                 typeSetting(mc, "Seconds per sector", 120, selected.secondsPerSector());
                 next(Step.SHORT_CLOCK);
             }
