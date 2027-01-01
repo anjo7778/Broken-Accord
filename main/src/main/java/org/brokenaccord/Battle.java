@@ -333,6 +333,15 @@ final class Battle {
             return;
         }
         Soldier bot = new Soldier(this, slot.side);
+        // Only the isolated four-per-side HUD diagnostic. Preserve scripted damage
+        // and real respawns, but ensure free fire cannot wipe the witness roster.
+        if (slots.size() == 8 && Boolean.getBoolean("brokenaccord.clientSmoke")
+                && "true".equals(System.getenv("BA_HOTBAR"))
+                && "refs/heads/test/client-hud-hotbar-82550fd-hud3".equals(System.getenv("GITHUB_REF"))) {
+            bot.cooldown = 2400;
+            BrokenAccord.LOG.info("BA_CLIENT HUD_WITNESS match={} side={} slot={} cooldown={}",
+                    matchId, slot.side, slot.number, bot.cooldown);
+        }
         bot.moveTo(point.x, point.y, point.z, 0, 0);
         if (!level.addFreshEntity(bot)) {
             countFailedAttempt(slot.side);

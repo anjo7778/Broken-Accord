@@ -1,7 +1,7 @@
 name: Broken Accord hud trial
 on:
   push:
-    branches: [test/client-hud-hotbar-82550fd-hud2]
+    branches: [test/client-hud-hotbar-82550fd-hud3]
 permissions:
   contents: read
 concurrency:
